@@ -126,8 +126,9 @@ class AzureVectorIndex:
     def stats(self) -> IndexStats:
         s = self._index_client.get_index_statistics(self._name)
         get = s.get if isinstance(s, dict) else lambda k, d=0: getattr(s, k, d)
+        # The statistics endpoint lags minutes behind writes; the document count call does not.
         return IndexStats(
-            document_count=int(get("document_count", 0)),
+            document_count=int(self._search_client.get_document_count()),
             storage_bytes=int(get("storage_size", 0)),
             vector_bytes=int(get("vector_index_size", 0)),
         )

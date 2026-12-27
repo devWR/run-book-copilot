@@ -40,7 +40,7 @@ def main() -> None:
     print(f"upserted: {report.upserted}")
     print(f"deleted: {report.deleted}")
     print(f"llm_calls: {report.llm_calls}")
-    # Statistics lag behind writes by a few seconds; re-run to see settled numbers.
+    # Storage sizes lag behind writes by minutes on the Free tier; re-run later to see them.
     print(f"index_documents: {stats.document_count}")
     print(f"index_storage_mb: {stats.storage_bytes / 1_000_000:.2f}")
     print(f"index_vector_mb: {stats.vector_bytes / 1_000_000:.2f}")
