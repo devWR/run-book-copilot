@@ -11,7 +11,7 @@ index_name = "runbooks"
 mode = "hybrid"
 top_k = 5
 # Hybrid fuses keyword and vector ranks; with only top_k vector candidates, chunks found by both
-# searches always beat keyword-only ones, so hybrid collapsed to vector results.
+# searches nearly always beat keyword-only ones, so hybrid collapsed to vector results.
 vector_candidates = 50
 
 [chunking]

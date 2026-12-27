@@ -29,9 +29,14 @@ from rag.answering import answer_question
 MODES: tuple[SearchMode, ...] = ("hybrid", "vector")
 # CallLimitExceeded is deliberately absent: it must stop the grid, not fail one case.
 _CASE_ERRORS = (openai.APIError, AzureError, ModelOutputError)
+DROP_FAILED_NOTE = "drop_index failed: "
 
 
 class IndexNotReady(RuntimeError):
+    pass
+
+
+class IndexDropFailed(RuntimeError):
     pass
 
 
@@ -205,7 +210,7 @@ def _run_setting(
 def run_grid(
     config: GridConfig, cases: list[EvalCase], llm, judge_llm, index: DroppableIndex
 ) -> Iterator[SettingResult]:
-    failure: Exception | None = None
+    failure: BaseException | None = None
     try:
         for max_chars in config.chunk_sizes:
             chunking = _chunking(max_chars)
@@ -217,14 +222,20 @@ def run_grid(
             for mode in MODES:
                 key = SettingKey(max_chars=max_chars, mode=mode)
                 yield _run_setting(key, config, cases, headings, llm, judge_llm, index)
-    except Exception as error:
+    except GeneratorExit:
+        # The caller stopped early; there is no error to attach a note to.
+        raise
+    except BaseException as error:
         failure = error
         raise
     finally:
         try:
             index.drop_index()
         except AzureError as drop_error:
-            if failure is None:
-                raise
             # Only the type: messages can contain endpoints.
-            failure.add_note(f"drop_index failed: {type(drop_error).__name__}")
+            note = f"{DROP_FAILED_NOTE}{type(drop_error).__name__}"
+            if failure is None:
+                failure = IndexDropFailed("could not drop the index")
+                failure.add_note(note)
+                raise failure from drop_error
+            failure.add_note(note)

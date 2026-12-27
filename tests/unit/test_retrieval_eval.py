@@ -1,10 +1,14 @@
+import sys
+
 import pytest
 
-from adapters.azure.llm_client import CallLimitExceeded
+from adapters.azure.llm_client import CallLimitExceeded, ModelOutputError
+from adapters.azure.vector_index import IndexOperationError
 from core.settings import Settings, SettingsError
 from evals import retrieval_eval
 from evals.cases import EvalCase
 from evals.retrieval_eval import check_config, run
+from evals.runner import DROP_FAILED_NOTE, IndexDropFailed
 from evals.scoring import CaseResult, SettingKey, SettingResult
 
 CURRENT = SettingKey(2000, "hybrid")
@@ -17,7 +21,7 @@ def make_settings(eval_index="runbooks-eval", sizes=(300, 800, 2000), live="runb
                 "endpoint": "https://o.example.com",
                 "api_key": "k",
                 "api_version": "v",
-                "chat_deployment": "c",
+                "chat_deployment": "answers-model",
                 "embedding_deployment": "e",
                 "embedding_dimensions": 8,
             },
@@ -34,7 +38,7 @@ def make_settings(eval_index="runbooks-eval", sizes=(300, 800, 2000), live="runb
             "ingestion": {"corpus_dir": "corpus/docs", "embed_batch_size": 16},
             "answer": {"temperature": 0.0},
             "eval": {
-                "judge_deployment": "j",
+                "judge_deployment": "judge-model",
                 "index_name": eval_index,
                 "chunk_sizes": list(sizes),
                 "max_calls": 10,
@@ -119,6 +123,65 @@ def test_run_stops_on_call_limit(tmp_path, capsys):
     assert len(list(tmp_path.glob("*.jsonl"))) == 1
 
 
+@pytest.mark.parametrize("error", [IndexOperationError, ModelOutputError])
+def test_run_keeps_finished_results_on_index_and_embedding_errors(tmp_path, capsys, error):
+    code = run(
+        grid(setting(CURRENT), error("https://secret.example.com")), CURRENT, False, tmp_path
+    )
+    out = capsys.readouterr().out
+    assert code == 1
+    assert f"run stopped early: {error.__name__}; no winner" in out
+    assert "example.com" not in out
+    assert "may still exist" not in out
+    assert len(list(tmp_path.glob("*.jsonl"))) == 1
+
+
+def with_notes(error, *notes):
+    for note in notes:
+        error.add_note(note)
+    return error
+
+
+DROP_NOTE = f"{DROP_FAILED_NOTE}ServiceRequestError"
+
+
+@pytest.mark.parametrize("finished", [[], [setting(CURRENT)]])
+def test_run_reports_a_failed_drop_after_another_error(tmp_path, capsys, finished):
+    error = with_notes(CallLimitExceeded("limit"), DROP_NOTE, "see https://secret.example.com")
+    code = run(grid(*finished, error), CURRENT, False, tmp_path)
+    out = capsys.readouterr().out
+    assert code == 1
+    assert "CallLimitExceeded" in out
+    assert DROP_NOTE in out
+    assert "eval index may still exist" in out
+    # Only our own note is safe to print; a library's note could contain an endpoint.
+    assert "example.com" not in out
+
+
+def test_run_says_when_only_the_drop_failed(tmp_path, capsys):
+    error = with_notes(IndexDropFailed("https://secret.example.com"), DROP_NOTE)
+    code = run(grid(*keys(), error), CURRENT, False, tmp_path)
+    out = capsys.readouterr().out
+    assert code == 1
+    assert "every setting finished; only dropping the eval index failed; no winner" in out
+    assert DROP_NOTE in out
+    assert "eval index may still exist" in out
+    assert "stopped early" not in out
+    assert "winner:" not in out
+    assert "example.com" not in out
+    assert len(list(tmp_path.glob("*.jsonl"))) == 1
+
+
+def test_run_reports_case_errors_and_a_failed_drop(tmp_path, capsys):
+    error = with_notes(IndexDropFailed("x"), DROP_NOTE)
+    code = run(grid(setting(CURRENT, error="APIError"), error), CURRENT, False, tmp_path)
+    out = capsys.readouterr().out
+    assert code == 1
+    assert "only dropping" not in out
+    assert "some cases have errors" in out
+    assert "eval index may still exist" in out
+
+
 def test_run_with_nothing_finished(tmp_path, capsys):
     code = run(grid(CallLimitExceeded("x")), CURRENT, False, tmp_path)
     assert code == 1
@@ -145,5 +208,53 @@ def test_run_other_exception_propagates(tmp_path):
         run(grid(setting(CURRENT), KeyError("x")), CURRENT, False, tmp_path)
 
 
-def test_module_exposes_main():
-    assert callable(retrieval_eval.main)
+def test_wire_never_points_at_the_live_index():
+    wiring = retrieval_eval.wire(make_settings(), retrieval_only=True)
+    assert wiring.config.search.index_name == "runbooks-eval"
+    assert wiring.index._name == "runbooks-eval"
+    assert wiring.config.retrieval_only is True
+    assert wiring.current == CURRENT
+
+
+def test_wire_rejects_an_eval_index_equal_to_the_live_one():
+    with pytest.raises(SettingsError, match="index"):
+        retrieval_eval.wire(make_settings(eval_index="runbooks"), retrieval_only=False)
+
+
+def test_wire_gives_each_client_its_own_deployment():
+    wiring = retrieval_eval.wire(make_settings(), retrieval_only=False)
+    assert wiring.llm._chat_deployment == "answers-model"
+    assert wiring.judge_llm._chat_deployment == "judge-model"
+
+
+@pytest.fixture
+def grid_calls(monkeypatch, tmp_path):
+    calls = []
+
+    def fake_grid(config, cases, llm, judge_llm, index):
+        calls.append((config, llm, judge_llm, index))
+        yield from keys()
+
+    monkeypatch.setattr(retrieval_eval, "run_grid", fake_grid)
+    monkeypatch.setattr(retrieval_eval, "OUTPUT_DIR", tmp_path)
+    monkeypatch.setattr(sys, "argv", ["retrieval_eval"])
+    return calls
+
+
+def test_main_runs_the_grid_on_the_eval_index(monkeypatch, grid_calls):
+    monkeypatch.setattr(retrieval_eval, "load_settings", make_settings)
+    with pytest.raises(SystemExit) as info:
+        retrieval_eval.main()
+    assert info.value.code == 0
+    [(config, llm, judge_llm, index)] = grid_calls
+    assert config.search.index_name == index._name == "runbooks-eval"
+    assert judge_llm._chat_deployment == "judge-model"
+
+
+def test_main_refuses_to_run_on_the_live_index(monkeypatch, grid_calls):
+    monkeypatch.setattr(
+        retrieval_eval, "load_settings", lambda: make_settings(eval_index="runbooks")
+    )
+    with pytest.raises(SettingsError):
+        retrieval_eval.main()
+    assert grid_calls == []

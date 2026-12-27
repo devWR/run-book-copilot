@@ -1,8 +1,15 @@
 import re
+from types import SimpleNamespace
 
 import pytest
+from azure.core.exceptions import HttpResponseError
 
-from adapters.azure.vector_index import AzureVectorIndex, decode_key, encode_key
+from adapters.azure.vector_index import (
+    AzureVectorIndex,
+    IndexOperationError,
+    decode_key,
+    encode_key,
+)
 from core.index import VectorIndex
 from core.models import Chunk, IndexedChunk
 from core.settings import SearchSettings
@@ -71,6 +78,30 @@ def test_drop_index_ignores_missing_index():
     client = _StubIndexClient(["runbooks"])
     _azure_index(client).drop_index()
     assert client.deleted == []
+
+
+def test_failed_index_creation_raises_a_named_error():
+    class Rejecting(_StubIndexClient):
+        def create_or_update_index(self, index):
+            raise HttpResponseError("schema rejected")
+
+    with pytest.raises(IndexOperationError, match="could not create or update index"):
+        _azure_index(Rejecting([])).ensure_index()
+
+
+def test_partly_failed_upload_raises_a_named_error():
+    class PartlyFailing:
+        def merge_or_upload_documents(self, docs):
+            return [
+                SimpleNamespace(key="a", succeeded=True),
+                SimpleNamespace(key="b", succeeded=False),
+            ]
+
+    index = _azure_index(_StubIndexClient([]))
+    index._search_client = PartlyFailing()
+    chunk = IndexedChunk(Chunk("d.md#0#abcdef012345", "d.md", 0, "T", "body"), [0.0] * 3)
+    with pytest.raises(IndexOperationError, match="1 index operations failed"):
+        index.upsert([chunk])
 
 
 def test_fake_index_drop_clears_chunks():

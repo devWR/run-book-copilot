@@ -1,4 +1,5 @@
 import re
+from functools import partial
 
 import httpx
 import openai
@@ -10,7 +11,13 @@ from adapters.azure.llm_client import CallLimitExceeded, ModelOutputError
 from core.settings import SearchSettings
 from evals.cases import EvalCase
 from evals.judge import Verdict
-from evals.runner import GridConfig, IndexNotReady, run_grid, wait_until_ready
+from evals.runner import (
+    GridConfig,
+    IndexDropFailed,
+    IndexNotReady,
+    run_grid,
+    wait_until_ready,
+)
 from fakes import FakeIndex, FakeLlm
 from rag.models import Citation, ModelAnswer
 
@@ -83,10 +90,15 @@ class RecordingIndex(FakeIndex):
     def __init__(self):
         super().__init__()
         self.recreations = 0
+        self.search_modes = []
 
     def ensure_index(self, recreate=False):
         super().ensure_index(recreate)
         self.recreations += recreate
+
+    def search(self, text, vector, k, mode):
+        self.search_modes.append(mode)
+        return super().search(text, vector, k, mode)
 
 
 @pytest.fixture
@@ -124,6 +136,47 @@ def test_yields_every_size_and_mode(corpus):
         (600, "vector"),
     ]
     assert index.recreations == 2
+
+
+@pytest.mark.parametrize("retrieval_only", [False, True])
+def test_each_setting_searches_with_its_own_mode(corpus, retrieval_only):
+    index = RecordingIndex()
+    cfg = config(corpus, retrieval_only=retrieval_only)
+    seen = []
+    for result in run_grid(cfg, [ANSWERABLE], ScriptedLlm(), ScriptedLlm(), index):
+        seen.append((result.key.max_chars, result.key.mode, tuple(index.search_modes)))
+        index.search_modes.clear()
+    assert seen == [
+        (300, "hybrid", ("hybrid",)),
+        (300, "vector", ("vector",)),
+        (600, "hybrid", ("hybrid",)),
+        (600, "vector", ("vector",)),
+    ]
+
+
+def test_grid_waits_for_every_chunk_before_searching(corpus, monkeypatch):
+    class Lagging(RecordingIndex):
+        def __init__(self):
+            super().__init__()
+            self.lag = 0
+
+        def upsert(self, chunks):
+            super().upsert(chunks)
+            self.lag = 3
+
+        def list_chunk_ids(self):
+            if self.lag:
+                self.lag -= 1
+                return set(list(self.chunks)[:1])
+            return super().list_chunk_ids()
+
+        def search(self, text, vector, k, mode):
+            assert self.lag == 0, "searched before every chunk was visible"
+            return super().search(text, vector, k, mode)
+
+    monkeypatch.setattr(runner, "wait_until_ready", partial(wait_until_ready, poll_s=0))
+    results, *_ = grid(corpus, [ANSWERABLE], index=Lagging())
+    assert len(results) == 4
 
 
 def test_each_size_is_ingested_once(corpus, monkeypatch):
@@ -312,14 +365,24 @@ def test_drop_failure_keeps_the_original_error_with_a_note(corpus):
 
 
 def test_drop_failure_is_raised_when_nothing_else_failed(corpus):
-    with pytest.raises(ServiceRequestError):
+    with pytest.raises(IndexDropFailed) as info:
         list(run_grid(config(corpus), [ANSWERABLE], ScriptedLlm(), ScriptedLlm(), FailingDrop()))
+    assert info.value.__notes__ == ["drop_index failed: ServiceRequestError"]
+    assert "example.com" not in str(info.value)
+
+
+def test_drop_failure_does_not_replace_an_interrupt(corpus):
+    judge = ScriptedLlm()
+    judge.chat_structured = lambda *_: (_ for _ in ()).throw(KeyboardInterrupt())
+    with pytest.raises(KeyboardInterrupt) as info:
+        list(run_grid(config(corpus), [ANSWERABLE], ScriptedLlm(), judge, FailingDrop()))
+    assert info.value.__notes__ == ["drop_index failed: ServiceRequestError"]
 
 
 def test_drop_failure_on_early_close_is_raised(corpus):
     gen = run_grid(config(corpus), [ANSWERABLE], ScriptedLlm(), ScriptedLlm(), FailingDrop())
     next(gen)
-    with pytest.raises(ServiceRequestError):
+    with pytest.raises(IndexDropFailed):
         gen.close()
 
 

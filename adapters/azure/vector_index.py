@@ -35,6 +35,10 @@ def decode_key(key: str) -> str:
     return base64.urlsafe_b64decode(key.encode("ascii")).decode("utf-8")
 
 
+class IndexOperationError(RuntimeError):
+    pass
+
+
 class AzureVectorIndex:
     def __init__(self, settings: SearchSettings, embedding_dimensions: int) -> None:
         # AWS: Amazon OpenSearch Service (k-NN plus BM25), or Bedrock Knowledge Bases
@@ -81,7 +85,7 @@ class AzureVectorIndex:
         try:
             self._index_client.create_or_update_index(self._schema())
         except HttpResponseError as e:
-            raise RuntimeError(
+            raise IndexOperationError(
                 f"could not create or update index '{self._name}' "
                 f"(schema change?); re-run ingestion with --recreate: {e.message}"
             ) from e
@@ -149,4 +153,4 @@ class AzureVectorIndex:
     def _check(results) -> None:
         failed = [r.key for r in results if not r.succeeded]
         if failed:
-            raise RuntimeError(f"{len(failed)} index operations failed")
+            raise IndexOperationError(f"{len(failed)} index operations failed")
