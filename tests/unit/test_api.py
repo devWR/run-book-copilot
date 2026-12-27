@@ -1,0 +1,83 @@
+import pytest
+from fastapi.testclient import TestClient
+
+from api.app import app, get_index, get_llm, get_prompt, get_settings
+from core.models import Chunk, IndexedChunk
+from core.settings import load_settings
+from fakes import FakeIndex, FakeLlm
+from rag.models import Citation, ModelAnswer
+
+CID = "r.md#0#aaaaaaaaaaaa"
+GOOD = ModelAnswer(
+    answerable=True, answer="Restart.", citations=[Citation(chunk_id=CID, quote="restart")]
+)
+
+
+@pytest.fixture
+def fake_llm() -> FakeLlm:
+    return FakeLlm(max_calls=3, chat=[GOOD])
+
+
+def _client(llm: FakeLlm, full_env) -> TestClient:
+    idx = FakeIndex()
+    idx.upsert([IndexedChunk(Chunk(CID, "r.md", 0, "Orders", "Restart the pod."), [0.0])])
+    app.dependency_overrides = {
+        get_settings: lambda: load_settings(env=full_env),
+        get_llm: lambda: llm,
+        get_index: lambda: idx,
+        get_prompt: lambda: "system prompt",
+    }
+    return TestClient(app)
+
+
+@pytest.fixture
+def client_with_fakes(fake_llm, full_env):
+    yield _client(fake_llm, full_env)
+    app.dependency_overrides = {}
+
+
+@pytest.fixture
+def client_with_limit_1(full_env):
+    yield _client(FakeLlm(max_calls=1, chat=[GOOD]), full_env)
+    app.dependency_overrides = {}
+
+
+def test_chat_returns_answer(client_with_fakes):
+    r = client_with_fakes.post("/chat", json={"question": "why is orders slow?"})
+    assert r.status_code == 200
+    body = r.json()
+    assert set(body) == {
+        "answerable",
+        "answer",
+        "citations",
+        "refusal_reason",
+        "retrieved_chunk_ids",
+        "top_score",
+    }
+    assert body["answerable"] is True and body["citations"] == [
+        {"chunk_id": CID, "quote": "restart"}
+    ]
+    assert body["retrieved_chunk_ids"] == [CID]
+
+
+@pytest.mark.parametrize("q", ["", "   ", "x" * 2001])
+def test_bad_question_422_and_no_model_call(client_with_fakes, fake_llm, q):
+    assert client_with_fakes.post("/chat", json={"question": q}).status_code == 422
+    assert fake_llm.calls == 0
+
+
+def test_call_limit_maps_to_503(client_with_limit_1):
+    r = client_with_limit_1.post("/chat", json={"question": "q"})
+    assert r.status_code == 503
+    assert r.json()["detail"] == "LLM call limit reached for this request"
+
+
+def test_health_needs_no_env(monkeypatch):
+    for v in (
+        "AZURE_OPENAI_ENDPOINT",
+        "AZURE_OPENAI_API_KEY",
+        "AZURE_SEARCH_ENDPOINT",
+        "AZURE_SEARCH_API_KEY",
+    ):
+        monkeypatch.delenv(v, raising=False)
+    assert TestClient(app).get("/health").json() == {"status": "ok"}

@@ -1,0 +1,98 @@
+import logging
+import sys
+from functools import lru_cache
+from typing import Annotated, Any
+
+from fastapi import Depends, FastAPI, HTTPException
+from pydantic import BaseModel, StringConstraints
+
+from adapters.azure.llm_client import CallLimitExceeded, LlmClient, build_sdk_client
+from adapters.azure.vector_index import AzureVectorIndex
+from core.index import VectorIndex
+from core.settings import Settings, load_settings
+from rag.answering import answer_question, load_prompt
+from rag.models import Citation, RefusalReason
+
+logging.basicConfig(level=logging.INFO, stream=sys.stderr)
+
+app = FastAPI(title="Runbook Copilot")
+
+
+class ChatRequest(BaseModel):
+    question: Annotated[
+        str, StringConstraints(strip_whitespace=True, min_length=1, max_length=2000)
+    ]
+
+
+class ChatResponse(BaseModel):
+    answerable: bool
+    answer: str
+    citations: list[Citation]
+    refusal_reason: RefusalReason | None
+    retrieved_chunk_ids: list[str]
+    top_score: float | None
+
+
+# Built lazily on first request, so importing the app (and /health) needs no environment.
+@lru_cache(maxsize=1)
+def get_settings() -> Settings:
+    return load_settings()
+
+
+@lru_cache(maxsize=1)
+def _sdk_client() -> Any:
+    return build_sdk_client(get_settings().azure_openai)
+
+
+@lru_cache(maxsize=1)
+def _index() -> AzureVectorIndex:
+    settings = get_settings()
+    return AzureVectorIndex(settings.search, settings.azure_openai.embedding_dimensions)
+
+
+def get_llm(settings: Annotated[Settings, Depends(get_settings)]) -> LlmClient:
+    # A fresh client per request: the call limit is per question, not per process.
+    oai = settings.azure_openai
+    return LlmClient(
+        _sdk_client(),
+        oai.chat_deployment,
+        oai.embedding_deployment,
+        oai.embedding_dimensions,
+        max_calls=settings.limits.chat_max_calls,
+        temperature=settings.answer.temperature,
+    )
+
+
+def get_index() -> VectorIndex:
+    return _index()
+
+
+@lru_cache(maxsize=1)
+def get_prompt() -> str:
+    return load_prompt()
+
+
+@app.get("/health")
+def health() -> dict[str, str]:
+    return {"status": "ok"}
+
+
+@app.post("/chat")
+def chat(
+    request: ChatRequest,
+    settings: Annotated[Settings, Depends(get_settings)],
+    llm: Annotated[LlmClient, Depends(get_llm)],
+    index: Annotated[VectorIndex, Depends(get_index)],
+    prompt: Annotated[str, Depends(get_prompt)],
+) -> ChatResponse:
+    try:
+        result = answer_question(request.question, llm, index, settings.search, prompt)
+    except CallLimitExceeded:
+        raise HTTPException(
+            status_code=503, detail="LLM call limit reached for this request"
+        ) from None
+    return ChatResponse(
+        **result.answer.model_dump(),
+        retrieved_chunk_ids=result.retrieved_chunk_ids,
+        top_score=result.top_score,
+    )
