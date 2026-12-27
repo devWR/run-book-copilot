@@ -33,6 +33,14 @@ az deployment group create -g <resource-group> \
   --template-file infra/main.bicep --parameters infra/main.local.bicepparam
 ```
 
+## Verifying a deployment
+
+1. `az deployment group create` should end with `provisioningState: Succeeded`.
+2. Run what-if again. Only the noise below should remain. Any other change means the template and the live resources still differ.
+3. Run the app checks: `uv run --env-file .env python -m evals.m1_check` should still pass.
+
+The first deployment, on 2026-12-27, took 5 seconds and touched 6 resources. Its only real change was the new 50% budget alert. The what-if afterwards showed only `currentCapacity` noise, and `m1_check` passed 10/10.
+
 ## Known what-if noise
 
 - `deployments/*: Delete properties.currentCapacity` is a read-only value that the service reports. Nothing changes.

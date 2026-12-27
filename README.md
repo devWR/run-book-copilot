@@ -116,6 +116,35 @@ uv run --env-file .env uvicorn api.app:app           # serve POST /chat and GET 
 Settings that are not secret (deployment names, limits, chunk size, search mode) live in `config/settings.toml`.
 The corpus and its sources are described in `corpus/MANIFEST.md`.
 
+## Deploying the infrastructure
+
+`infra/main.bicep` describes the Azure resources the app uses: the Azure OpenAI account with its three model deployments, the Azure AI Search service, and the monthly budget with its alerts.
+
+How it works:
+- **Bicep is declarative.** The file says what should exist, not the steps to create it. Azure Resource Manager compares the file with what is live and changes only what differs.
+- **It adopts existing resources.** The resources were first created by hand. The template uses the same names and the live property values, so deploying it changes nothing unless a value in the file differs.
+- **Incremental mode.** A deployment never deletes resources that are not in the file. The resource group, and anything else in it, stays as it is.
+- **Parameters stay local.** Real names and the alert email live in `infra/main.local.bicepparam`, which git ignores. `infra/main.example.bicepparam` shows the shape. Keys never go in parameters or outputs.
+
+Deploy in three steps. You need the Azure CLI, signed in with `az login`, and Contributor access to the resource group.
+
+```bash
+cp infra/main.example.bicepparam infra/main.local.bicepparam   # once, then fill in real values
+
+# 1. Check the template compiles
+az bicep build --file infra/main.bicep --stdout > /dev/null
+
+# 2. Preview: lists every create, modify and delete without changing anything
+az deployment group what-if -g <resource-group> \
+  --template-file infra/main.bicep --parameters infra/main.local.bicepparam
+
+# 3. Deploy, only after reading every change in the preview
+az deployment group create -g <resource-group> -n runbook-copilot \
+  --template-file infra/main.bicep --parameters infra/main.local.bicepparam
+```
+
+To check that the deployment worked, run the what-if again. It should show no real changes. `currentCapacity` on the model deployments always shows up as a delete. It is a read-only value Azure reports, and nothing changes. `infra/README.md` lists this and the other known noise.
+
 ## Secrets
 
 Never commit keys or connection strings.
