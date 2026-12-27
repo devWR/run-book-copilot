@@ -42,3 +42,9 @@ CLAUDE.local.md
 .idea/
 .vscode/
 *.swp
+
+# Link-only public documents, downloaded locally
+corpus/external/
+
+# Local Bicep parameters (real names, ids, emails)
+infra/*.local.bicepparam

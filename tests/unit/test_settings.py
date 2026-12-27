@@ -1,0 +1,55 @@
+from pathlib import Path
+
+import pytest
+
+from core.settings import SettingsError, load_settings
+
+TOML = Path("config/settings.toml")
+
+
+def _variant(tmp_path: Path, old: str, new: str) -> Path:
+    text = TOML.read_text()
+    assert old in text
+    bad = tmp_path / "settings.toml"
+    bad.write_text(text.replace(old, new))
+    return bad
+
+
+def test_loads_toml_and_env(full_env):
+    s = load_settings(TOML, full_env)
+    assert s.azure_openai.chat_deployment == "gpt-4.1-mini"
+    assert s.azure_openai.embedding_dimensions == 1536
+    assert s.search.mode == "hybrid" and s.search.top_k == 5
+    assert s.azure_openai.endpoint == "https://oai.example.com"
+    assert s.azure_openai.api_key.get_secret_value() == "test-key"
+    assert s.search.api_key.get_secret_value() == "search-test-key"
+
+
+def test_missing_env_var_names_the_variable(full_env):
+    del full_env["AZURE_SEARCH_API_KEY"]
+    with pytest.raises(SettingsError, match="AZURE_SEARCH_API_KEY"):
+        load_settings(TOML, full_env)
+
+
+def test_secret_value_not_in_repr(full_env):
+    s = load_settings(TOML, full_env)
+    assert "test-key" not in repr(s)
+
+
+def test_toml_may_not_hold_api_keys(tmp_path, full_env):
+    bad = _variant(tmp_path, 'index_name = "runbooks"', 'index_name = "runbooks"\napi_key = "x"')
+    with pytest.raises(SettingsError, match="api_key"):
+        load_settings(bad, full_env)
+
+
+def test_overlap_must_be_below_half_of_max(tmp_path, full_env):
+    bad = _variant(tmp_path, "max_chars = 2000", "max_chars = 100")
+    bad.write_text(bad.read_text().replace("overlap_chars = 200", "overlap_chars = 60"))
+    with pytest.raises(SettingsError):
+        load_settings(bad, full_env)
+
+
+def test_unknown_search_mode_rejected(tmp_path, full_env):
+    bad = _variant(tmp_path, 'mode = "hybrid"', 'mode = "semantic"')
+    with pytest.raises(SettingsError):
+        load_settings(bad, full_env)

@@ -45,5 +45,13 @@ The `superpowers` plugin is enabled for this project. Use these skills:
 ## Commands
 
 - Hook tests: `python3 -m unittest discover -s tests -t .`
+- Install: `uv sync`
+- Unit tests: `uv run pytest`
+- Lint: `uv run ruff check .` and `uv run ruff format --check .`
+- Ingest: `uv run --env-file .env python -m ingestion` (add `--recreate` after an index schema or embedding change)
+- Milestone 1 check: `uv run --env-file .env python -m evals.m1_check`
+- API: `uv run --env-file .env uvicorn api.app:app`
+- Re-import public documents: `uv run python -m scripts.import_public_docs`
+- Infra: `az deployment group what-if -g <rg> --template-file infra/main.bicep --parameters infra/main.local.bicepparam` (deploy only after review)
 
-Add setup and eval commands here when they exist.
+Add eval commands here when they exist.

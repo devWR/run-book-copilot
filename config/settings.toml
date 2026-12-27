@@ -1,0 +1,27 @@
+# Non-secret settings. Endpoints and keys come from environment variables (see .env.example).
+
+[azure_openai]
+api_version = "2024-10-21"   # must support structured outputs
+chat_deployment = "gpt-4.1-mini"
+embedding_deployment = "text-embedding-ada-002"
+embedding_dimensions = 1536
+
+[search]
+index_name = "runbooks"
+mode = "hybrid"
+top_k = 5
+
+[chunking]
+max_chars = 2000
+overlap_chars = 200
+
+[limits]
+chat_max_calls = 3          # 1 embedding + 1 answer + 1 retry
+ingestion_max_calls = 60    # ~450 chunks / batch 16 = ~29 calls, with headroom
+
+[ingestion]
+corpus_dir = "corpus/docs"
+embed_batch_size = 16
+
+[answer]
+temperature = 0.0

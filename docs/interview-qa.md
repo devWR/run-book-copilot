@@ -1,0 +1,159 @@
+# Interview Q&A: Runbook Copilot
+
+These are likely interview questions that this project prepares you for.
+The answers are drafts based on the decisions in `decisions.md`.
+They contain no results yet. Rewrite each answer in your own words after you build the part it covers.
+Fill in the numbers from your real runs. An answer with your own numbers is stronger than any draft.
+
+Rules for good answers:
+- Start with the decision, then give the reason, then name the trade-off.
+- Say what failed and what you changed.
+- Say "I measured" only when you did.
+
+---
+
+## The project
+
+**1. Describe the project in one minute.**
+Draft: Runbook Copilot is an on-call assistant. An engineer asks why a service returns 503 errors. The system finds runbooks and past incidents, and it queries live metrics, logs and traces through read-only tools. It answers with citations. I tested it on a demo system with five injected faults whose root causes I knew. That gave me ground truth for evals.
+
+**2. Why did you build a demo system instead of using real data?**
+Draft: Injected faults give a known root cause. With a known cause I can score the agent's diagnosis automatically. Real incidents rarely come with a verified cause. The weakness is realism. A demo system is easier than production, so I treat scores as relative. They compare my changes. They are not production accuracy.
+
+**3. What would you change if this went to production?**
+Draft: Fill in after you build. Start from these points: redact prompts and tool results in traces, sample traces, add Entra ID auth between the agent and the servers, add real access control, use a paid search tier, and add CI evals.
+
+---
+
+## Retrieval (RAG)
+
+**4. How does your retrieval work, and how did you pick chunk size?**
+Draft: I chunk markdown by heading with a real markdown parser, so a `# comment` inside a bash block is not a heading. A section over 2000 characters is split on markdown blocks with 200 characters of overlap, never inside a code fence. Each chunk is embedded together with its heading path and a document line such as "Last reviewed: 2022-10-14". In milestone 1 the corpus of 40 documents gave 281 chunks: 103 from my own runbooks and service docs, 178 from public noise documents.
+What failed: my first splitter cut on blank lines. A review of the real chunks showed YAML front matter turned into headings in 17 of 28 public files, and about 20 code blocks cut in half. My unit tests had passed, because my own documents had neither. I now test against the shapes real documents have.
+Fill in after milestone 2: the three chunk sizes, hybrid versus vector-only, hit rate at 5, and why the winner won.
+
+**5. How do you evaluate retrieval?**
+Draft: Each case names the expected documents. A hit at 5 means one of the top 5 chunks comes from an expected document. I label documents, not chunks, because chunk ids change when I change chunking. The 10 key cases also name an expected heading.
+
+**6. How do you stop the system from inventing answers?**
+Draft: The answer schema has `answerable`, `answer` and citations. Code checks that every cited chunk was retrieved in this request. An answer with no valid citation becomes a refusal. I also have unanswerable questions in the eval set. They check that the system refuses, cites nothing and says what is missing. I log the top search score but I do not use it as a threshold. Hybrid scores are reciprocal-rank-fusion values around 0.03, so a threshold would be hard to set anyway.
+What failed: in the first live run a correct answer became a refusal. The model shortened a long quote with "...", joining two verbatim fragments, and my exact-substring check rejected it. I changed the rule: each fragment must still appear verbatim in the cited chunk, in order. Both unanswerable questions were refused with no citations.
+Fill in: whether the eval later showed a threshold would help.
+
+**7. Why did you write documents for your own fault scenarios?**
+Draft: Public documents do not mention my services. Without matching runbooks the agent could never combine documents with telemetry. I mixed in public documents as noise and wrong documents to test whether the agent is fooled.
+
+**8. What happens when you re-run ingestion?**
+Draft: Ingestion is idempotent. Document ids come from file paths, and a chunk id is path, number and a hash of the chunk text. Ingestion uploads by id (an existing id is overwritten), then deletes every id in the index that this run did not produce. Upload comes before delete, so a crash leaves extra chunks for one run, never gaps.
+I verified it live: two runs over 40 documents both gave 281 chunks with 0 deleted, and the index held 281 documents, not 562. Unit tests cover an edited section (old chunk replaced) and a deleted file (its chunks removed).
+The trade-off: the chunk number is part of the id, so inserting a section near the top re-embeds every later chunk. Fine at 281 chunks. At millions I would skip chunks whose hash did not change.
+
+---
+
+## Agents and MCP
+
+**9. How does your agent work?**
+Draft: It is a loop I wrote on the `openai` SDK. The model chooses a tool or answers. A tool call goes to an MCP server, and the result goes back to the model. The loop has four limits: max steps, a token budget, capped tool results and repeat detection. When a limit hits, one last call without tools gives a partial answer that says what is missing.
+
+**10. Why no framework such as Semantic Kernel or LangChain?**
+Draft: The loop is short, and a framework hides it. When the agent misbehaved I wanted to debug my logic, not a framework. I kept `LlmClient` as an interface, so I could add a framework later. Fill in: what you learned from writing the loop.
+
+**11. What is MCP, and why did you use it?**
+Draft: MCP is a standard way to give a model tools. A server describes its tools, and any MCP client can call them. I used two servers: runbook search and read-only telemetry. The tools are separate from the agent, so I can move them to another process or another team without changing the agent.
+
+**12. How did you prepare for moving from stdio to remote MCP?**
+Draft: I followed seven rules so the switch changes only configuration. The agent reads a server list from config. Each server is its own package and reads only its own environment variables. The transport is a startup option. Servers hold no session state. In stdio mode they write logs to stderr, because stdout carries the protocol. One contract test runs against every transport. Fill in: what broke when you switched.
+
+**13. How do you keep the agent safe?**
+Draft: The agent has no write tools. The telemetry server allows only read endpoints. It caps the time range, the result size and the query cost in code, not in the prompt, because a prompt can be bypassed. Remote servers use a bearer token first. Entra ID with managed identity is the next step.
+
+**14. What about prompt injection?**
+Draft: Documents and log lines can contain instructions. I treat all retrieved text and tool results as untrusted data. Fill in after milestone 8: the poisoned runbook and log-line tests, and what happened.
+
+---
+
+## Evals
+
+**15. How do you know your judge is right?**
+Draft: I labelled 30 real answers by hand: 10 clearly good, 10 clearly bad and 10 borderline. I used 10 to tune the judge prompt and 20 to measure agreement. I never measured on the tuning set, because that would inflate the number. Fill in: the agreement rate, the disagreements, and what you changed in the judge prompt.
+
+**16. What does the judge see, and why not the full transcript?**
+Draft: The judge gets the final diagnosis, a short evidence summary and the expected root cause. Raw telemetry can be 20K to 40K tokens per call. That is slow at my rate limit and expensive. Fill in: the token and cost difference you measured.
+
+**17. How do you test an agent that depends on live systems?**
+Draft: I run it against a demo system with known faults. Each case triggers a fault, asks a question and checks the tool choice, the evidence cited and the final diagnosis. Live runs are flaky, so I wait for a warm-up check and run each case 3 times. I compare scores as relative changes. Fill in: how much the three repeats varied.
+
+**18. What are the weaknesses of LLM-as-judge?**
+Draft: The judge can favour its own style, drift when the model version changes, and cost money on every run. I pin the judge version, keep a hand-labelled set and use a stronger model than the one answering. Fill in: whether you saw self-preference.
+
+**19. How do you compare two prompt versions?**
+Draft: Each eval run saves a record with model names, prompt text, config, scores and failed cases. The run name is the service version plus a timestamp. I compare two records. I treat small differences as noise unless repeated runs agree.
+
+---
+
+## Observability and cost
+
+**20. How do you monitor an LLM application?**
+Draft: One trace per question. Spans cover retrieval, each model call, each tool call and the citation check. I record tokens, cost and latency per span. Resource attributes are the service name, the version and the environment. The per-request attribute is the session id. Everything else is span data. I keep 100% of traces because volume is small. A bigger system would sample.
+
+**21. What drove your cost?**
+Draft: Fill in with real numbers. My expectation before building: input tokens from tool results, because logs and traces are large. The control is to cap and summarise results in the MCP server.
+
+**22. How did you control a 50 USD budget?**
+Draft: An Azure budget only sends alerts. It does not stop spending. So I used four brakes: budget alerts, a call counter in `LlmClient`, moderate tokens-per-minute limits and a cost check after each milestone. Quota is a speed limit, not a spending limit.
+The counter is per run: one `/chat` request may make 3 calls (one embedding, one answer, one retry), and one ingestion 60. A run past its limit stops with an error. Real numbers from milestone 1: a full ingestion of 281 chunks takes 18 embedding calls (batches of 16), and a question takes 2 calls. The 10-question check costs 20 calls.
+
+**23. What is quota in Azure OpenAI?**
+Draft: Quota is tokens per minute, assigned per subscription, region, model and deployment type. You split it across deployments. Going over gives a 429 error and the SDK retries. Holding quota is free. You pay for tokens used.
+
+**24. What is the difference between a model and a deployment?**
+Draft: A model is an entry in the catalog. A deployment is a named copy of a model version in your resource, with a deployment type and a share of quota. Code calls the deployment name. I keep names in config, so I can swap a model without changing code.
+
+**25. What did you do when a model had no quota?**
+Draft: The TPM slider for `gpt-4.1` was disabled at 0, so I used `gpt-4o` as the judge. Options were another deployment type, another region, a quota request or another model. A quota request has an unknown wait.
+
+---
+
+## Azure and operations
+
+**26. Why Container Apps and not Kubernetes?**
+Draft: The workload is small and idle most of the time. Container Apps scales to zero, so idle cost is near zero. I had no GPU workload after I dropped fine-tuning, so I did not need AKS.
+
+**27. What are the downsides of scale to zero for this system?**
+Draft: A cold start wipes the telemetry, so the agent sees no history. Scale to zero wakes on traffic, so a load generator that never stops keeps everything awake. I run the load as a manual job that ends after 15 minutes. Fill in: how long a cold start took and what OTLP through ingress did.
+
+**28. How do you trigger the faults?**
+Draft: Each service has an admin endpoint protected by a secret. A helper script starts the load job, sets the fault and prints the question. Environment variables would need a redeploy per fault.
+
+**29. Why did you replace the crash-loop fault?**
+Draft: A crashed service sends no telemetry over OTLP, because push has no built-in "is it alive" signal. The agent would see only silence. I replaced it with connection pool exhaustion, which leaves clear evidence in metrics and logs.
+
+**30. How did you keep secrets out of the repository?**
+Draft: Keys live in environment variables or Key Vault. `.env` is in `.gitignore` and GitHub secret scanning is on. The repository may be public, so it holds no real data.
+
+---
+
+## Judgement questions
+
+**31. What was your biggest mistake or surprise?**
+Fill in after you build. Keep a list during the project. Interviewers like a real failure and a clear fix.
+
+**32. What would you do next with more time?**
+Draft: Move the MCP servers to remote HTTP with Entra ID. Add guardrails and a red-team set. Tune cost with a cache and model routing. Add CI evals. Compare Langfuse with LangSmith. Fill in the order based on what hurt most.
+
+**33. Which decision would you reverse?**
+Fill in after you build. Reread `decisions.md` and pick one honestly.
+
+---
+
+## Numbers to fill in
+
+Collect these during the project. Use them in your answers.
+
+- Hit rate at 5 for each chunk size and for hybrid versus vector-only search.
+- Judge agreement rate on the 20 measurement answers.
+- Agent diagnosis score for each of the five faults, over 3 runs.
+- Tokens and cost per answer, and the share from tool results.
+- Cold start time and the time until telemetry is useful.
+- How often each agent limit ended a run.
+- Total spend per milestone against the 50 USD budget.
