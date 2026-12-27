@@ -5,14 +5,23 @@
   "hooks": {
     "PreToolUse": [
       {
-        "matcher": "Read|Edit|Write",
+        "matcher": "Read|Edit|MultiEdit|Write|NotebookEdit|Grep",
         "hooks": [
           {
             "type": "command",
-            "command": "python3 \"$CLAUDE_PROJECT_DIR/.claude/hooks/block-secret-files.py\""
+            "command": "python3 \"$CLAUDE_PROJECT_DIR/.claude/hooks/block-secret-files.py\" || exit 2"
           }
         ]
       }
+    ]
+  },
+  "permissions": {
+    "deny": [
+      "Read(**/.env)",
+      "Read(**/.env.local)",
+      "Read(**/.env.*.local)",
+      "Read(**/*.pem)",
+      "Read(**/*.key)"
     ]
   }
 }

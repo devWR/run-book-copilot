@@ -18,7 +18,7 @@ The README describes the design. This file lists the rules for working on the co
 - Limits on time range, result size and query cost live in the MCP server code. A prompt is not a limit.
 - Never read, print or commit secrets. Keys come from environment variables or Key Vault. `.env` is ignored by git.
 - Keep deployment names, endpoints and thresholds in config, not in code.
-- Every model call goes through `LlmClient`. It counts calls and stops a run that exceeds its limit.
+- Every model call goes through `LlmClient`, once it exists. It counts calls and stops a run that exceeds its limit.
 - Answers use the pydantic schema with `answerable`, `answer` and `citations`. An answer with no valid citation becomes a refusal.
 - Each MCP server is its own package. It reads only its own environment variables, keeps no session state and logs to stderr. The transport is a startup option.
 - The repository is public. Never add real customer data or internal company information.
@@ -26,10 +26,9 @@ The README describes the design. This file lists the rules for working on the co
 
 ## Workflow
 
-- Work on a branch named like `feat/ingestion` or `docs/readme`. Do not push to `main`.
+- Work on a branch named like `feat/ingestion` or `docs/readme`. Never push to `main` and never force-push it. Changes reach `main` through a pull request.
 - Commit messages use Conventional Commits with a scope: `type(scope): description`. Use the imperative, lowercase, no trailing period, at most 72 characters.
 - Before merging, run `/code-review` and `/security-review` on the branch.
-- Never force-push `main`.
 
 ## Skills
 
@@ -45,4 +44,6 @@ The `superpowers` plugin is enabled for this project. Use these skills:
 
 ## Commands
 
-None yet. Add setup, test and eval commands here when they exist.
+- Hook tests: `python3 -m unittest discover -s tests -t .`
+
+Add setup and eval commands here when they exist.
