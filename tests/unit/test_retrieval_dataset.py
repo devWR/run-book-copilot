@@ -44,7 +44,7 @@ def test_ids_are_unique(cases: list[EvalCase]) -> None:
     assert len({c.id for c in cases}) == len(cases)
 
 
-def test_milestone_1_cases_are_unchanged(cases: list[EvalCase]) -> None:
+def test_milestone_1_cases_keep_question_and_documents(cases: list[EvalCase]) -> None:
     lines = (DATASET.parent / "m1_questions.jsonl").read_text(encoding="utf-8").splitlines()
     m1 = [json.loads(line) for line in lines if line.strip()]
     by_id = {c.id: c for c in cases}
@@ -52,7 +52,8 @@ def test_milestone_1_cases_are_unchanged(cases: list[EvalCase]) -> None:
     for row in m1:
         case = by_id[row["id"]]
         assert case.question == row["question"]
-        assert case.expected_documents == tuple(row["expected_documents"])
+        # Later review may add supporting documents, never drop one.
+        assert set(case.expected_documents) >= set(row["expected_documents"])
         assert case.answerable is row["answerable"]
 
 
