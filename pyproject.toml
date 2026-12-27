@@ -28,7 +28,7 @@ packages = ["core", "adapters", "ingestion", "rag", "api"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests/unit"]
-pythonpath = ["tests/unit"]
+pythonpath = ["tests/unit", "."]
 addopts = "--import-mode=importlib"
 
 [tool.ruff]
@@ -39,4 +39,4 @@ target-version = "py312"
 select = ["E", "F", "I", "B", "UP"]
 
 [tool.ruff.lint.isort]
-known-first-party = ["core", "adapters", "ingestion", "rag", "api", "evals", "fakes"]
+known-first-party = ["core", "adapters", "ingestion", "rag", "api", "evals", "fakes", "scripts"]
