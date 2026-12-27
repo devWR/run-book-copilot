@@ -4,7 +4,15 @@ from collections.abc import Mapping
 from pathlib import Path
 from typing import Any
 
-from pydantic import BaseModel, ConfigDict, Field, SecretStr, ValidationError, model_validator
+from pydantic import (
+    BaseModel,
+    ConfigDict,
+    Field,
+    SecretStr,
+    ValidationError,
+    field_validator,
+    model_validator,
+)
 
 from core.models import SearchMode
 
@@ -69,6 +77,21 @@ class AnswerSettings(_Strict):
     temperature: float = Field(ge=0.0, le=2.0)
 
 
+class EvalSettings(_Strict):
+    judge_deployment: str
+    index_name: str
+    chunk_sizes: tuple[int, ...]
+    max_calls: int = Field(gt=0)
+    judge_max_calls: int = Field(gt=0)
+
+    @field_validator("chunk_sizes")
+    @classmethod
+    def _sizes_positive_and_unique(cls, v: tuple[int, ...]) -> tuple[int, ...]:
+        if not v or any(n <= 0 for n in v) or len(set(v)) != len(v):
+            raise ValueError("chunk_sizes must be a non-empty list of unique positive integers")
+        return v
+
+
 class Settings(_Strict):
     azure_openai: AzureOpenAISettings
     search: SearchSettings
@@ -76,6 +99,7 @@ class Settings(_Strict):
     limits: LimitSettings
     ingestion: IngestionSettings
     answer: AnswerSettings
+    eval: EvalSettings
 
 
 def load_settings(

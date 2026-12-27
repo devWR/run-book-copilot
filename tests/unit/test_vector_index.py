@@ -2,9 +2,10 @@ import re
 
 import pytest
 
-from adapters.azure.vector_index import decode_key, encode_key
+from adapters.azure.vector_index import AzureVectorIndex, decode_key, encode_key
 from core.index import VectorIndex
 from core.models import Chunk, IndexedChunk
+from core.settings import SearchSettings
 from fakes import FakeIndex
 
 
@@ -32,3 +33,47 @@ def test_fake_index_satisfies_protocol():
     assert [h.chunk_id for h in hits] == [chunk.chunk_id]
     idx.delete([chunk.chunk_id])
     assert idx.list_chunk_ids() == set()
+
+
+class _StubIndexClient:
+    def __init__(self, names: list[str]) -> None:
+        self.names = names
+        self.deleted: list[str] = []
+
+    def list_index_names(self):
+        return iter(self.names)
+
+    def delete_index(self, name: str) -> None:
+        self.deleted.append(name)
+
+
+def _azure_index(client: _StubIndexClient) -> AzureVectorIndex:
+    settings = SearchSettings(
+        endpoint="https://search.example.com",
+        api_key="k",
+        index_name="runbooks-eval",
+        mode="hybrid",
+        top_k=5,
+    )
+    index = AzureVectorIndex(settings, 3)
+    index._index_client = client
+    return index
+
+
+def test_drop_index_deletes_existing_index():
+    client = _StubIndexClient(["runbooks", "runbooks-eval"])
+    _azure_index(client).drop_index()
+    assert client.deleted == ["runbooks-eval"]
+
+
+def test_drop_index_ignores_missing_index():
+    client = _StubIndexClient(["runbooks"])
+    _azure_index(client).drop_index()
+    assert client.deleted == []
+
+
+def test_fake_index_drop_clears_chunks():
+    idx = FakeIndex()
+    idx.upsert([IndexedChunk(Chunk("d.md#0#abcdef012345", "d.md", 0, "T", "body"), [0.0] * 3)])
+    idx.drop_index()
+    assert idx.chunks == {} and idx.dropped

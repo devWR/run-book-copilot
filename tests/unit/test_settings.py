@@ -53,3 +53,19 @@ def test_unknown_search_mode_rejected(tmp_path, full_env):
     bad = _variant(tmp_path, 'mode = "hybrid"', 'mode = "semantic"')
     with pytest.raises(SettingsError):
         load_settings(bad, full_env)
+
+
+def test_loads_eval_section(full_env):
+    e = load_settings(TOML, full_env).eval
+    assert e.judge_deployment == "gpt-4o"
+    assert e.index_name == "runbooks-eval"
+    assert e.chunk_sizes == (300, 800, 2000)
+    assert e.max_calls == 700
+    assert e.judge_max_calls == 300
+
+
+@pytest.mark.parametrize("sizes", ["[300, 300]", "[0]", "[]"])
+def test_eval_chunk_sizes_must_be_positive_and_unique(tmp_path, full_env, sizes):
+    bad = _variant(tmp_path, "chunk_sizes = [300, 800, 2000]", f"chunk_sizes = {sizes}")
+    with pytest.raises(SettingsError):
+        load_settings(bad, full_env)

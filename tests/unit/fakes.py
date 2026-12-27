@@ -11,11 +11,16 @@ class FakeIndex:
     def __init__(self) -> None:
         self.chunks: dict[str, IndexedChunk] = {}
         self.recreated = False
+        self.dropped = False
 
     def ensure_index(self, recreate: bool = False) -> None:
         if recreate:
             self.chunks.clear()
             self.recreated = True
+
+    def drop_index(self) -> None:
+        self.chunks.clear()
+        self.dropped = True
 
     def upsert(self, chunks: Sequence[IndexedChunk]) -> None:
         for c in chunks:

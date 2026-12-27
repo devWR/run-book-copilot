@@ -70,9 +70,13 @@ class AzureVectorIndex:
             ),
         )
 
-    def ensure_index(self, recreate: bool = False) -> None:
-        if recreate and self._name in set(self._index_client.list_index_names()):
+    def drop_index(self) -> None:
+        if self._name in set(self._index_client.list_index_names()):
             self._index_client.delete_index(self._name)
+
+    def ensure_index(self, recreate: bool = False) -> None:
+        if recreate:
+            self.drop_index()
         try:
             self._index_client.create_or_update_index(self._schema())
         except HttpResponseError as e:

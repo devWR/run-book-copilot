@@ -25,3 +25,10 @@ embed_batch_size = 16
 
 [answer]
 temperature = 0.0
+
+[eval]
+judge_deployment = "gpt-4o"
+index_name = "runbooks-eval"   # separate from the live index so a grid run never touches it
+chunk_sizes = [300, 800, 2000]
+max_calls = 700
+judge_max_calls = 300
