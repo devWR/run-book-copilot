@@ -1,0 +1,49 @@
+from evals.cases import EvalCase
+from evals.judge import Verdict, judge_answer, load_judge_prompt
+from tests.unit.fakes import FakeLlm
+
+CASE = EvalCase(
+    id="c1",
+    question="Why is checkout failing?",
+    type="ambiguous",
+    expected_documents=("doc-a",),
+    reference_answer="Either the pool is exhausted or the cache is down.",
+    notes="SECRET-NOTE",
+)
+
+
+def test_returns_verdict_and_makes_one_call():
+    verdict = Verdict(reason="ok", correct=True)
+    llm = FakeLlm(max_calls=5, chat=[verdict])
+    result = judge_answer(CASE, "The pool is full.", llm, "PROMPT")
+    assert result is verdict
+    assert llm.calls == 1
+
+
+def test_user_message_has_case_fields_but_not_hidden_ones():
+    llm = FakeLlm(max_calls=5, chat=[Verdict(reason="ok", correct=False)])
+    judge_answer(CASE, "The pool is full.", llm, "PROMPT")
+    user = llm.last_messages[1]["content"]
+    assert "Why is checkout failing?" in user
+    assert "ambiguous" in user
+    assert CASE.reference_answer in user
+    assert "The pool is full." in user
+    assert "SECRET-NOTE" not in user
+    assert "doc-a" not in user
+
+
+def test_answer_is_delimited_and_system_message_is_prompt():
+    llm = FakeLlm(max_calls=5, chat=[Verdict(reason="ok", correct=True)])
+    judge_answer(CASE, "ANSWER-TEXT", llm, "PROMPT")
+    system, user = llm.last_messages
+    assert system == {"role": "system", "content": "PROMPT"}
+    assert user["role"] == "user"
+    assert "<answer>\nANSWER-TEXT\n</answer>" in user["content"]
+
+
+def test_verdict_puts_reason_before_decision():
+    assert list(Verdict.model_fields) == ["reason", "correct"]
+
+
+def test_prompt_loads():
+    assert "<answer>" in load_judge_prompt()

@@ -53,5 +53,4 @@ The `superpowers` plugin is enabled for this project. Use these skills:
 - API: `uv run --env-file .env uvicorn api.app:app`
 - Re-import public documents: `uv run python -m scripts.import_public_docs`
 - Infra: `az deployment group what-if -g <rg> --template-file infra/main.bicep --parameters infra/main.local.bicepparam` (deploy only after review)
-
-Add eval commands here when they exist.
+- Retrieval eval: `uv run --env-file .env python -m evals.retrieval_eval` (add `--retrieval-only` to skip answers and the judge)

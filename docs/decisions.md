@@ -296,8 +296,8 @@ Each scenario has a root cause in one service and a symptom the user reports.
 ### D25. Hybrid search is the default on the Free tier
 - **Decision.** `mode = "hybrid"`: BM25 plus a vector query, fused by Azure with reciprocal rank fusion. Scores are RRF values around 0.016 to 0.033, not similarities.
 - **Alternatives.** Vector-only, if hybrid had failed on Free.
-- **Why.** A throwaway test confirmed hybrid works on Free. Milestone 2 compares it with vector-only.
-- **Status.** Decided.
+- **Why.** A throwaway test confirmed hybrid works on Free. Milestone 2 compared it with vector-only: hybrid was better at 2000 characters, but only after a fix (D31, D33).
+- **Status.** Decided. Kept in milestone 2 for the current chunk size. The evidence is one run and a judge that is not calibrated (D34).
 
 ### D26. Index key is the base64 of the chunk id
 - **Decision.** The search key is the URL-safe base64 of the chunk id. `chunk_id` is stored as its own field.
@@ -329,10 +329,112 @@ Each scenario has a root cause in one service and a symptom the user reports.
 - **Why.** Dropped: a CloudNativePG page whose "default pool size is 10" matches the q02 answer and would make that eval ambiguous; three GitLab runbooks with internal hostnames and IP addresses; etcd and cluster-admin pages nothing competes with. Kept on purpose: a Prometheus page with "95% within 300ms", a hard distractor for the orders "p95 below 400 ms" question.
 - **Status.** Decided. No public document competes with the memory-leak questions yet.
 
+---
+
+## Milestone 2: first eval set
+
+### D31. Keep 2000-character chunks with hybrid search
+- **Decision.** Keep `max_chars = 2000` and `mode = "hybrid"`. The full run compared 3 chunk sizes with 2 search modes on 40 cases (D35), after the fix in D33.
+
+| Chunk size | Mode | hit@5 | heading@5 | Correct | Refused ok |
+|---|---|---|---|---|---|
+| 300 | hybrid | 27/34 | 5/10 | 14/34 | 6/6 |
+| 300 | vector | 27/34 | 7/10 | 15/34 | 6/6 |
+| 800 | hybrid | 28/34 | 6/10 | 15/34 | 6/6 |
+| 800 | vector | 27/34 | 6/10 | 13/34 | 6/6 |
+| **2000** | **hybrid** (current) | **30/34** | 6/10 | **17/34** | 6/6 |
+| 2000 | vector | 26/34 | 6/10 | 14/34 | 6/6 |
+
+- **Alternatives.** The other five settings in the table.
+- **Why.** The rule in D32 gives these results:
+  - 800 with hybrid tied with the current setting: 2 fewer correct and 2 fewer hits. A tie keeps the current setting.
+  - 300 with vector tied on correct answers (15) but lost on hits (27 against 30).
+  - 300 with hybrid, 800 with vector and 2000 with vector lost on correct answers: 14, 13 and 14 against 17.
+  - Hybrid beat vector at 2000 on both scores: 17 against 14 correct, 30 against 26 hits. At 800 the gaps were 2 and 1, which is a tie. At 300 hybrid was not better: 14 against 15 correct, and 27 hits each.
+  - Chunk size changes little for the project's own documents, because most of their sections are short. They give 141, 107 and 103 chunks at 300, 800 and 2000. The public documents change much more: 623, 270 and 178.
+- **Keep in mind.**
+  - There was one run per setting and only 34 answerable cases. Small gaps mean nothing.
+  - Four cases (q07, q14, q23, q32) depend on one section of `runbooks/orders-high-latency.md`. One chunking effect can move several cases.
+- **Cost.** The full run made 570 calls for embeddings and answers, and 190 judge calls. The cost in money was not measured.
+- **Status.** Decided. The config did not change, so the live index was not rebuilt.
+
+### D32. The winner rule was fixed before the run
+- **Decision.** A gap of 2 cases or fewer is a tie. The steps are:
+  1. Drop a setting with 2 or more fewer correct refusals than the current one.
+  2. Keep every setting within 2 of the best correct score.
+  3. Among those, keep every setting within 2 of the best hit@5.
+  4. If the current setting is still there, it stays. Otherwise the highest correct score wins, then hit@5, then the larger chunk size, then hybrid.
+- **Alternatives.** Take the highest score.
+- **Why.** With 34 cases, one or two can move by chance. A rule written after the run could be bent to fit the result. The margin of 2 is a judgement, not a statistical test.
+- **Status.** Decided. The rule is code in `evals/scoring.py`.
+
+### D33. Hybrid search asks for 50 vector candidates
+- **Decision.** `search.vector_candidates = 50`, in the live app and in the evals. The model still gets the top 5 chunks.
+- **What failed.** The first run scored retrieval only. Hybrid and vector had the same hit@5 at every chunk size: 27, 27 and 26 of 34. At 2000 they returned the same 5 chunks for 33 of 34 questions.
+- **Cause.** Hybrid asked for only 5 vector candidates, the same number as `top_k`. Reciprocal rank fusion adds the scores from both lists. A chunk found by both searches nearly always beats a chunk found by keywords only, so the 5 vector results filled the top 5.
+- **Alternatives.** Keep 5 and record it as a known limit. Try several values and keep the best one.
+- **Why.** Microsoft's [hybrid query guide](https://learn.microsoft.com/azure/search/hybrid-search-how-to-query) says to start with `k` from 30 to 50. Before the change was approved, one test on these same questions compared 5 with 50 candidates at 2000 characters: 26 against 30 of 34. No other value was tried, because picking the best of several would fit the value to these questions.
+- **Result.** Hybrid search before and after the change:
+
+| Chunk size | hit@5 with 5 | hit@5 with 50 | heading@5 with 5 | heading@5 with 50 |
+|---|---|---|---|---|
+| 300 | 27/34 | 27/34 | 7/10 | 5/10 |
+| 800 | 27/34 | 28/34 | 6/10 | 6/10 |
+| 2000 | 26/34 | 30/34 | 6/10 | 6/10 |
+
+- **Keep in mind.**
+  - The clear gain is only at 2000. At 300 and 800 the hits hardly changed, and at 300 the heading hits fell.
+  - The value was accepted and then measured on the same questions. The gain is not proven on new questions.
+  - All unit tests passed with the bug, because they use a fake index. Only a run against the real index showed it.
+- **Status.** Decided.
+
+### D34. The judge: `gpt-4o`, correct or incorrect, not calibrated
+- **Decision.** The judge compares each answer with a reference answer. It returns a short reason, then correct or incorrect. It does not see the chunks or the citations. A refusal on an answerable question is incorrect without a judge call. Code checks the refusals on unanswerable questions.
+- **Alternatives.** Score answers only for the current setting and the best one on hit rate. Calibrate the judge first.
+- **Why.** Hit rate shows that the right document was found, not that the answer is right. Judging all settings can also separate them when hit rates tie. Calibration was planned for a later milestone.
+- **First check.** The AI assistant that ran the evals read 21 verdicts: 8 of the 88 passes and 13 of the 102 fails that the judge decided.
+  - It found no error in the 8 passes.
+  - 5 fails were clearly too strict, and 1 was borderline. Three of the 5 punished extra detail, which the judge prompt allows. Two rejected a check that the answer did give.
+- **Final review.** AI reviewers found more errors, in both directions.
+  - 6 passes were wrong. 300 hybrid q15 lacks the limit "pool size times replicas under 60", and the judge failed close answers at 800 and 2000 hybrid for that. q07 lacks the handler and payments spans at 300, 800 and 2000 vector, and the payments span at 800 hybrid. 300 vector q30 does not name slow queries as a cause.
+  - 2 more fails were wrong. q28 at 300 and 2000 vector names all three causes and splits them by status code.
+  - 1 more fail was borderline. The judge said that 2000 hybrid q32 does not mention a configuration change, but it does. The answer still does not say how to tell the two causes apart.
+- **Effect on the winner.** None. Correcting the 13 clear errors gives these correct answers:
+
+| Setting | Judge | Corrected |
+|---|---|---|
+| 300 hybrid | 14 | 14 |
+| 300 vector | 15 | 14 |
+| 800 hybrid | 15 | 16 |
+| 800 vector | 13 | 13 |
+| 2000 hybrid (current) | 17 | 18 |
+| 2000 vector | 14 | 14 |
+
+The rule in D32 still keeps 2000 hybrid. Counting the 2 borderline fails as correct does not change that.
+- **Keep in mind.**
+  - These were not checks by a person, and most verdicts were not checked. This is not a calibration.
+  - The judge makes errors in both directions. The direction of the bias is not known, so the scores may be too low or too high.
+  - Use the scores to compare settings, not as absolute accuracy.
+  - The judge prompt says that a person reviewed the reference answer. That is not true for all cases (D35). Fix the wording when the judge is calibrated.
+- **Status.** Decided for comparing settings. Calibration against hand labels comes later (D14).
+
+### D35. The dataset: 40 cases, labelled and reviewed by AI agents
+- **Decision.** `evals/datasets/retrieval_cases.jsonl` holds 20 easy, 14 ambiguous and 6 unanswerable cases. The 10 questions from milestone 1 are included. Each answerable case names the expected documents (D16) and has a reference answer. Six cases also name an outdated or wrong document that competes with the right one.
+- **How it was labelled.** An AI agent drafted the 30 new cases and all 34 reference answers from the corpus. Independent AI reviewers with separate context checked them, and their fixes were applied before the first scored run. The author delegated this review and has not read all 40 cases.
+- **Alternatives.** The original plan: the author reads and corrects every case before the first scored run.
+- **Why.** The scored run needed checked labels, and a reviewer with separate context does not depend on the drafter's reasoning. The price is weaker ground truth: AI agents can share the same blind spots.
+- **Keep in mind.** For an ambiguous case, a correct answer must name every listed cause and give one way to tell them apart. One confident guess is not enough.
+- **Status.** Decided. Read the cases yourself before you call them hand-checked.
+
 ## Open items
 
 These were not decided. Decide them while you build.
 
+- Ambiguous questions score very low: 0 to 3 of 14 correct in every setting, although an expected document was in the top 5 for 11 to 13 of them. The main suspect is the answer prompt, which says "Lead with the most likely cause" and "Be brief". This was not tested. Try it first.
+- Three contradictions between correct documents stay in the corpus until a separate change:
+  - Does orders hold a database connection during the payments call? `runbooks/orders-connection-pool-exhaustion.md` says it can, `services/orders-overview.md` says no.
+  - What does an unset `PAYMENTS_FRAUD_CACHE_MAX_ENTRIES` mean? `runbooks/payments-memory-leak.md` and the table in `services/payments-configuration.md` say the default is 10000. The notes in that same configuration file say the cache has no bound.
+  - Does orders return 503 or 500 when it has no database connection? `runbooks/orders-503-from-payments.md` implies 503, `services/orders-overview.md` says 500.
 - Security of the admin endpoint and secrets handling, in detail.
 - Ingestion details and Python tooling: closed in milestone 1 (D21, D27, D29).
 - Which interview questions to add to `interview-qa.md` as you learn.

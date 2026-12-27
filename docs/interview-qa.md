@@ -2,7 +2,7 @@
 
 These are likely interview questions that this project prepares you for.
 The answers are drafts based on the decisions in `decisions.md`.
-They contain no results yet. Rewrite each answer in your own words after you build the part it covers.
+Only the parts for finished milestones contain results. Rewrite each answer in your own words after you build the part it covers.
 Fill in the numbers from your real runs. An answer with your own numbers is stronger than any draft.
 
 Rules for good answers:
@@ -30,10 +30,17 @@ Draft: Fill in after you build. Start from these points: redact prompts and tool
 **4. How does your retrieval work, and how did you pick chunk size?**
 Draft: I chunk markdown by heading with a real markdown parser, so a `# comment` inside a bash block is not a heading. A section over 2000 characters is split on markdown blocks with 200 characters of overlap, never inside a code fence. Each chunk is embedded together with its heading path and a document line such as "Last reviewed: 2022-10-14". In milestone 1 the corpus of 40 documents gave 281 chunks: 103 from my own runbooks and service docs, 178 from public noise documents.
 What failed: my first splitter cut on blank lines. A review of the real chunks showed YAML front matter turned into headings in 17 of 28 public files, and about 20 code blocks cut in half. My unit tests had passed, because my own documents had neither. I now test against the shapes real documents have.
-Fill in after milestone 2: the three chunk sizes, hybrid versus vector-only, hit rate at 5, and why the winner won.
+In milestone 2 I compared chunks of 300, 800 and 2000 characters, each with hybrid and vector-only search. There were 34 answerable questions and 6 that the system must refuse. I kept 2000 with hybrid: a right document was in the top 5 for 30 of 34 questions, 17 of 34 answers were correct, and all 6 refusals were right.
+I fixed the rule before the run: a gap of 2 cases or fewer is a tie, and a tie keeps the current setting. With hybrid, 300, 800 and 2000 got 14, 15 and 17 correct. So 800 tied with 2000, and 300 lost by one case more than the margin. I do not claim that 2000 is the best size. Most sections in my own documents are short, so they give 141, 107 and 103 chunks at the three sizes.
+Hybrid beat vector-only at 2000: 17 against 14 correct, and 30 against 26 hits. At 800 they tied, and at 300 hybrid was not better. The trade-off is that I had one run per setting and few cases, so small gaps mean nothing.
+What failed: in my first retrieval run, hybrid and vector-only had the same hit rate at every size. At 2000 they returned the same 5 chunks for 33 of 34 questions. That was suspicious. Hybrid asked the vector side for only 5 candidates, the same as the number of results. Reciprocal rank fusion adds the scores of both lists, so a chunk found by both nearly always beats a chunk found by keywords only. Keyword search could change the order, but almost never the chunks. I now ask for 50 vector candidates. The 50 comes from Microsoft's guidance to start between 30 and 50. Before I approved the change, one test on these same questions compared 5 with 50: 26 against 30 of 34. I tried no other value. In the full run, hybrid hits went from 27 to 27 at 300, from 27 to 28 at 800, and from 26 to 30 at 2000. The expected heading was found less often at 300, 5 times instead of 7 out of 10, and stayed at 6 for the other two sizes. So the clear gain is only at 2000, and I have not proven it on new questions. All my unit tests had passed with the bug, because they use a fake index.
+What is still weak: vague questions with several possible causes. Every setting got only 0 to 3 of 14 correct, although a right document was usually found. I suspect my answer prompt, which says "Lead with the most likely cause" and "Be brief". I have not tested that yet. It is the first thing I would try.
 
 **5. How do you evaluate retrieval?**
 Draft: Each case names the expected documents. A hit at 5 means one of the top 5 chunks comes from an expected document. I label documents, not chunks, because chunk ids change when I change chunking. The 10 key cases also name an expected heading.
+A hit does not prove that the answer is right, so I also score the answers. `gpt-4o` compares each answer with a reference answer and says correct or incorrect, with a reason. Code checks the refusals, not the judge.
+The judge is not calibrated yet. My AI assistant first read 21 of its verdicts: 8 of 88 passes and 13 of 102 fails. It found 5 fails that were clearly too strict, and most of them punished extra detail that my judge prompt allows. A final AI review found more errors, in both directions. In total I know of 7 wrong fails and 6 wrong passes. For example, one answer passed without the limit on pool size times replicas, and two close answers failed for missing it. Correcting all 13 does not change the winner: the current setting goes from 17 to 18, and the next best from 15 to 16. Most verdicts were not checked, so I do not know if the scores are too low or too high. I use them to compare settings, not as real accuracy.
+The weak point is the labels. An AI agent drafted the cases from my documents, and independent AI reviewers with separate context checked them. I delegated that review and have not read all 40 cases. Before I trusted the absolute numbers, I would check the cases myself and calibrate the judge against my own labels.
 
 **6. How do you stop the system from inventing answers?**
 Draft: The answer schema has `answerable`, `answer` and citations. Code checks that every cited chunk was retrieved in this request. An answer with no valid citation becomes a refusal. I also have unanswerable questions in the eval set. They check that the system refuses, cites nothing and says what is missing. I log the top search score but I do not use it as a threshold. Hybrid scores are reciprocal-rank-fusion values around 0.03, so a threshold would be hard to set anyway.
@@ -150,7 +157,7 @@ Fill in after you build. Reread `decisions.md` and pick one honestly.
 
 Collect these during the project. Use them in your answers.
 
-- Hit rate at 5 for each chunk size and for hybrid versus vector-only search.
+- Hit rate at 5 for each chunk size and for hybrid versus vector-only search. Done in milestone 2: question 4, and the full table in `decisions.md` (D31).
 - Judge agreement rate on the 20 measurement answers.
 - Agent diagnosis score for each of the five faults, over 3 runs.
 - Tokens and cost per answer, and the share from tool results.

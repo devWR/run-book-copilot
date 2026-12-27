@@ -1,10 +1,18 @@
 import re
+from types import SimpleNamespace
 
 import pytest
+from azure.core.exceptions import HttpResponseError
 
-from adapters.azure.vector_index import decode_key, encode_key
+from adapters.azure.vector_index import (
+    AzureVectorIndex,
+    IndexOperationError,
+    decode_key,
+    encode_key,
+)
 from core.index import VectorIndex
 from core.models import Chunk, IndexedChunk
+from core.settings import SearchSettings
 from fakes import FakeIndex
 
 
@@ -32,3 +40,103 @@ def test_fake_index_satisfies_protocol():
     assert [h.chunk_id for h in hits] == [chunk.chunk_id]
     idx.delete([chunk.chunk_id])
     assert idx.list_chunk_ids() == set()
+
+
+class _StubIndexClient:
+    def __init__(self, names: list[str]) -> None:
+        self.names = names
+        self.deleted: list[str] = []
+
+    def list_index_names(self):
+        return iter(self.names)
+
+    def delete_index(self, name: str) -> None:
+        self.deleted.append(name)
+
+
+def _azure_index(client: _StubIndexClient) -> AzureVectorIndex:
+    settings = SearchSettings(
+        endpoint="https://search.example.com",
+        api_key="k",
+        index_name="runbooks-eval",
+        mode="hybrid",
+        top_k=5,
+        vector_candidates=50,
+    )
+    index = AzureVectorIndex(settings, 3)
+    index._index_client = client
+    return index
+
+
+def test_drop_index_deletes_existing_index():
+    client = _StubIndexClient(["runbooks", "runbooks-eval"])
+    _azure_index(client).drop_index()
+    assert client.deleted == ["runbooks-eval"]
+
+
+def test_drop_index_ignores_missing_index():
+    client = _StubIndexClient(["runbooks"])
+    _azure_index(client).drop_index()
+    assert client.deleted == []
+
+
+def test_failed_index_creation_raises_a_named_error():
+    class Rejecting(_StubIndexClient):
+        def create_or_update_index(self, index):
+            raise HttpResponseError("schema rejected")
+
+    with pytest.raises(IndexOperationError, match="could not create or update index"):
+        _azure_index(Rejecting([])).ensure_index()
+
+
+def test_partly_failed_upload_raises_a_named_error():
+    class PartlyFailing:
+        def merge_or_upload_documents(self, docs):
+            return [
+                SimpleNamespace(key="a", succeeded=True),
+                SimpleNamespace(key="b", succeeded=False),
+            ]
+
+    index = _azure_index(_StubIndexClient([]))
+    index._search_client = PartlyFailing()
+    chunk = IndexedChunk(Chunk("d.md#0#abcdef012345", "d.md", 0, "T", "body"), [0.0] * 3)
+    with pytest.raises(IndexOperationError, match="1 index operations failed"):
+        index.upsert([chunk])
+
+
+def test_fake_index_drop_clears_chunks():
+    idx = FakeIndex()
+    idx.upsert([IndexedChunk(Chunk("d.md#0#abcdef012345", "d.md", 0, "T", "body"), [0.0] * 3)])
+    idx.drop_index()
+    assert idx.chunks == {} and idx.dropped
+
+
+class _StubSearchClient:
+    def __init__(self) -> None:
+        self.calls: list[dict] = []
+
+    def search(self, **kwargs):
+        self.calls.append(kwargs)
+        return iter([])
+
+
+def _search_calls(mode: str) -> dict:
+    index = _azure_index(_StubIndexClient([]))
+    stub = _StubSearchClient()
+    index._search_client = stub
+    index.search("why slow?", [0.0] * 3, 5, mode)
+    return stub.calls[0]
+
+
+def test_hybrid_search_asks_for_vector_candidates():
+    call = _search_calls("hybrid")
+    assert call["vector_queries"][0].k_nearest_neighbors == 50
+    assert call["top"] == 5
+    assert call["search_text"] == "why slow?"
+
+
+def test_vector_search_asks_for_k_neighbours():
+    call = _search_calls("vector")
+    assert call["vector_queries"][0].k_nearest_neighbors == 5
+    assert call["top"] == 5
+    assert call["search_text"] is None

@@ -4,7 +4,15 @@ from collections.abc import Mapping
 from pathlib import Path
 from typing import Any
 
-from pydantic import BaseModel, ConfigDict, Field, SecretStr, ValidationError, model_validator
+from pydantic import (
+    BaseModel,
+    ConfigDict,
+    Field,
+    SecretStr,
+    ValidationError,
+    field_validator,
+    model_validator,
+)
 
 from core.models import SearchMode
 
@@ -42,6 +50,13 @@ class SearchSettings(_Strict):
     index_name: str
     mode: SearchMode
     top_k: int = Field(ge=1, le=50)
+    vector_candidates: int = Field(ge=1, le=1000)
+
+    @model_validator(mode="after")
+    def _candidates_at_least_top_k(self) -> "SearchSettings":
+        if self.vector_candidates < self.top_k:
+            raise ValueError("vector_candidates must be at least top_k")
+        return self
 
 
 class ChunkingSettings(_Strict):
@@ -69,6 +84,21 @@ class AnswerSettings(_Strict):
     temperature: float = Field(ge=0.0, le=2.0)
 
 
+class EvalSettings(_Strict):
+    judge_deployment: str
+    index_name: str
+    chunk_sizes: tuple[int, ...]
+    max_calls: int = Field(gt=0)
+    judge_max_calls: int = Field(gt=0)
+
+    @field_validator("chunk_sizes")
+    @classmethod
+    def _sizes_positive_and_unique(cls, v: tuple[int, ...]) -> tuple[int, ...]:
+        if not v or any(n <= 0 for n in v) or len(set(v)) != len(v):
+            raise ValueError("chunk_sizes must be a non-empty list of unique positive integers")
+        return v
+
+
 class Settings(_Strict):
     azure_openai: AzureOpenAISettings
     search: SearchSettings
@@ -76,6 +106,7 @@ class Settings(_Strict):
     limits: LimitSettings
     ingestion: IngestionSettings
     answer: AnswerSettings
+    eval: EvalSettings
 
 
 def load_settings(

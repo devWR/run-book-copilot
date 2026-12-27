@@ -6,8 +6,8 @@ An engineer asks "why is service X returning 503s?" and gets a grounded answer.
 The answer cites runbooks and past incidents.
 The assistant also queries live metrics, logs and traces to find evidence.
 
-> **Status:** milestone 1 done: ingestion, retrieval and cited answers through `POST /chat`.
-> The agent, MCP servers, demo system and evals come in later milestones. Sections marked *planned* do not exist yet.
+> **Status:** milestones 1 and 2 done: ingestion, retrieval and cited answers through `POST /chat`, and a first eval set that compares chunk sizes and search modes.
+> The agent, MCP servers, demo system and agent evals come in later milestones. Sections marked *planned* do not exist yet.
 
 ## Overview
 
@@ -22,12 +22,12 @@ The project runs against a demo system with injected faults and uses no real cus
 
 ## What it does (planned)
 
-1. **Ask.** `POST /chat` takes a question and streams an answer.
+1. **Ask.** `POST /chat` takes a question and returns an answer as one JSON body.
 2. **Retrieve.** The service searches runbooks, postmortems and architecture notes. It answers only from what it finds, with citations.
 3. **Investigate.** An agent calls read-only tools through MCP. Examples: a PromQL query for the error rate, a Loki log search, a Tempo trace search.
 4. **Refuse.** If the sources do not support an answer, the system says so and names what is missing.
 5. **Observe.** Every request produces a trace with token cost and latency.
-6. **Evaluate.** Eval runs score retrieval and agent diagnoses against cases with a known root cause.
+6. **Evaluate.** Eval runs score retrieval and answers against labelled questions (this part exists), and later agent diagnoses against faults with a known root cause.
 
 ## Architecture (planned)
 
@@ -61,7 +61,7 @@ The copilot's own telemetry goes to Langfuse, so the investigator is never confu
 | Agent | A hand-written loop with step, token and repeat limits |
 | Tools | MCP servers, stdio first and remote HTTP later |
 | Search | Azure AI Search, Free tier |
-| Evals | RAGAS and DeepEval |
+| Evals | Own script for retrieval and answers; RAGAS and DeepEval *planned* |
 | LLM traces | OpenTelemetry and Langfuse Cloud |
 | Demo telemetry | `grafana/otel-lgtm` (Prometheus, Loki, Tempo, Grafana) |
 | Hosting | Azure Container Apps, scaled to zero when idle |
@@ -108,6 +108,15 @@ corpus/              documents the assistant answers from
 evals/               evaluation
   datasets/m1_questions.jsonl  10 hand-written questions with expected sources
   m1_check.py        asks the questions and checks the answers
+  datasets/retrieval_cases.jsonl  40 labelled cases: easy, ambiguous and unanswerable
+  retrieval_eval.py  CLI: compares 3 chunk sizes and 2 search modes
+  runner.py          rebuilds a separate eval index per chunk size, then runs every case
+  cases.py           case model and dataset loader
+  scoring.py         hit, heading and refusal checks, and the winner rule
+  judge.py           asks the judge model whether an answer is correct
+  prompts/judge.md   system prompt of the judge
+  report.py          prints the score table and writes the output file
+  output/            every answer and verdict of a run; ignored by git
 scripts/import_public_docs.py  re-downloads docs/public from GitHub at pinned commits
 infra/               Bicep for the Azure resources (see "Deploying the infrastructure")
 docs/                design notes: decisions.md and interview-qa.md
@@ -121,7 +130,7 @@ tests/hooks/         tests for the Claude Code hook
 ### How a question is answered
 
 1. `POST /chat` receives the question. It must be 1 to 2000 characters, otherwise the API returns 422.
-2. The question is embedded and sent to Azure AI Search as a hybrid query (keywords and vectors), which returns the top 5 chunks.
+2. The question is embedded and sent to Azure AI Search as a hybrid query (keywords plus 50 vector candidates), which returns the top 5 chunks.
 3. The model gets the chunks and returns a structured answer that quotes them.
 4. `rag/citations.py` checks each quote word for word against the chunks retrieved for this request. An answer with no valid citation becomes a refusal.
 5. A request uses at most 3 model calls. Azure failures return 503 with a short message.
@@ -164,7 +173,14 @@ uv run --env-file .env python -m evals.m1_check
 
 # 6. Start the API on http://127.0.0.1:8000
 uv run --env-file .env uvicorn api.app:app
+
+# 7. Optional: compare chunk sizes and search modes on the 40 eval cases
+uv run --env-file .env python -m evals.retrieval_eval
 ```
+
+Step 7 uses its own index, `runbooks-eval`, and deletes it at the end. The live index is not touched.
+A full run makes about 760 model calls. Add `--retrieval-only` to skip the answers and the judge.
+The results of milestone 2 are in `docs/decisions.md` (D31).
 
 Ask a question:
 

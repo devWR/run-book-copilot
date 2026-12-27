@@ -35,11 +35,16 @@ def decode_key(key: str) -> str:
     return base64.urlsafe_b64decode(key.encode("ascii")).decode("utf-8")
 
 
+class IndexOperationError(RuntimeError):
+    pass
+
+
 class AzureVectorIndex:
     def __init__(self, settings: SearchSettings, embedding_dimensions: int) -> None:
         # AWS: Amazon OpenSearch Service (k-NN plus BM25), or Bedrock Knowledge Bases
         credential = AzureKeyCredential(settings.api_key.get_secret_value())
         self._name = settings.index_name
+        self._vector_candidates = settings.vector_candidates
         self._dimensions = embedding_dimensions
         self._index_client = SearchIndexClient(settings.endpoint, credential)
         self._search_client = SearchClient(settings.endpoint, settings.index_name, credential)
@@ -70,13 +75,17 @@ class AzureVectorIndex:
             ),
         )
 
-    def ensure_index(self, recreate: bool = False) -> None:
-        if recreate and self._name in set(self._index_client.list_index_names()):
+    def drop_index(self) -> None:
+        if self._name in set(self._index_client.list_index_names()):
             self._index_client.delete_index(self._name)
+
+    def ensure_index(self, recreate: bool = False) -> None:
+        if recreate:
+            self.drop_index()
         try:
             self._index_client.create_or_update_index(self._schema())
         except HttpResponseError as e:
-            raise RuntimeError(
+            raise IndexOperationError(
                 f"could not create or update index '{self._name}' "
                 f"(schema change?); re-run ingestion with --recreate: {e.message}"
             ) from e
@@ -107,7 +116,11 @@ class AzureVectorIndex:
         return {r["chunk_id"] for r in results}
 
     def search(self, text: str, vector: list[float], k: int, mode: SearchMode) -> list[SearchHit]:
-        vector_query = VectorizedQuery(vector=vector, k_nearest_neighbors=k, fields="vector")
+        # Hybrid fuses ranks, so the vector side needs more candidates than the results returned.
+        neighbours = self._vector_candidates if mode == "hybrid" else k
+        vector_query = VectorizedQuery(
+            vector=vector, k_nearest_neighbors=neighbours, fields="vector"
+        )
         results = self._search_client.search(
             search_text=text if mode == "hybrid" else None,
             vector_queries=[vector_query],
@@ -140,4 +153,4 @@ class AzureVectorIndex:
     def _check(results) -> None:
         failed = [r.key for r in results if not r.succeeded]
         if failed:
-            raise RuntimeError(f"{len(failed)} index operations failed")
+            raise IndexOperationError(f"{len(failed)} index operations failed")

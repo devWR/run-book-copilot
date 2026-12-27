@@ -1,0 +1,31 @@
+from pathlib import Path
+
+from pydantic import BaseModel
+
+from evals.cases import EvalCase
+
+PROMPT_PATH = Path(__file__).parent / "prompts" / "judge.md"
+
+
+class Verdict(BaseModel):
+    # reason comes first so the model writes its reasoning before it decides
+    reason: str
+    correct: bool
+
+
+def load_judge_prompt() -> str:
+    return PROMPT_PATH.read_text(encoding="utf-8")
+
+
+def judge_answer(case: EvalCase, answer: str, llm, prompt: str) -> Verdict:
+    user = (
+        f"Question: {case.question}\n"
+        f"Type: {case.type}\n"
+        f"Reference answer: {case.reference_answer}\n\n"
+        f"<answer>\n{answer}\n</answer>"
+    )
+    messages = [
+        {"role": "system", "content": prompt},
+        {"role": "user", "content": user},
+    ]
+    return llm.chat_structured(messages, Verdict)
