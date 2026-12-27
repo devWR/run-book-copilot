@@ -88,3 +88,30 @@ def test_log_line_has_numbers_but_not_question(idx_two, prompt, caplog):
 
 def test_prompt_file_loads():
     assert "answerable" in load_prompt()
+
+
+CTX_ID = "old.md#0#cccccccccccc"
+
+
+@pytest.fixture
+def idx_with_context() -> FakeIndex:
+    idx = FakeIndex()
+    chunk = Chunk(
+        CTX_ID, "old.md", 0, "Fix", "Raise the pool to 200.", "Last reviewed: 2022-10-14."
+    )
+    idx.upsert([IndexedChunk(chunk, [0.0])])
+    return idx
+
+
+def test_prompt_shows_document_context_with_chunk(idx_with_context, prompt):
+    llm = FakeLlm(max_calls=3, chat=[REFUSAL_ANSWER])
+    answer_question("q", llm, idx_with_context, SEARCH, prompt)
+    block = f"[{CTX_ID}] (Fix)\nLast reviewed: 2022-10-14.\nRaise the pool to 200."
+    assert block in llm.last_messages[1]["content"]
+
+
+def test_quote_from_document_context_is_valid(idx_with_context, prompt):
+    cite = Citation(chunk_id=CTX_ID, quote="Last reviewed: 2022-10-14.")
+    llm = FakeLlm(max_calls=3, chat=[ModelAnswer(answerable=True, answer="Old.", citations=[cite])])
+    r = answer_question("q", llm, idx_with_context, SEARCH, prompt)
+    assert r.answer.answerable

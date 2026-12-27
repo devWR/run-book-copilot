@@ -34,7 +34,12 @@ class FakeIndex:
             ch = c.chunk
             hits.append(
                 SearchHit(
-                    ch.chunk_id, ch.document_id, ch.heading_path, ch.content, 1.0 / (rank + 1)
+                    ch.chunk_id,
+                    ch.document_id,
+                    ch.heading_path,
+                    ch.content,
+                    1.0 / (rank + 1),
+                    ch.context,
                 )
             )
         return hits

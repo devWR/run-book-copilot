@@ -11,13 +11,13 @@ class Chunk:
     number: int
     heading_path: str
     content: str
+    # Document-level line (owner, last reviewed) shown with every chunk of the document.
+    context: str = ""
 
     @property
     def embed_text(self) -> str:
-        # The heading path carries context that a short section body lacks.
-        if not self.heading_path:
-            return self.content
-        return f"{self.heading_path}\n\n{self.content}"
+        # Heading path and context carry meaning a short section body lacks on its own.
+        return "\n\n".join(p for p in (self.heading_path, self.context, self.content) if p)
 
 
 @dataclass(frozen=True)
@@ -33,3 +33,4 @@ class SearchHit:
     heading_path: str
     content: str
     score: float
+    context: str = ""

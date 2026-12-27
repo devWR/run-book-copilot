@@ -53,6 +53,7 @@ class AzureVectorIndex:
                 SimpleField(name="document_id", type=SearchFieldDataType.String, filterable=True),
                 SearchableField(name="heading_path", type=SearchFieldDataType.String),
                 SearchableField(name="content", type=SearchFieldDataType.String),
+                SearchableField(name="context", type=SearchFieldDataType.String),
                 SearchField(
                     name="vector",
                     type=SearchFieldDataType.Collection(SearchFieldDataType.Single),
@@ -88,6 +89,7 @@ class AzureVectorIndex:
                 "document_id": c.chunk.document_id,
                 "heading_path": c.chunk.heading_path,
                 "content": c.chunk.content,
+                "context": c.chunk.context,
                 "vector": c.vector,
             }
             for c in chunks
@@ -110,7 +112,7 @@ class AzureVectorIndex:
             search_text=text if mode == "hybrid" else None,
             vector_queries=[vector_query],
             top=k,
-            select=["chunk_id", "document_id", "heading_path", "content"],
+            select=["chunk_id", "document_id", "heading_path", "content", "context"],
         )
         return [
             SearchHit(
@@ -119,6 +121,7 @@ class AzureVectorIndex:
                 heading_path=r["heading_path"],
                 content=r["content"],
                 score=float(r["@search.score"]),
+                context=r.get("context") or "",
             )
             for r in results
         ]
