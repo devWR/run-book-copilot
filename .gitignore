@@ -48,3 +48,6 @@ corpus/external/
 
 # Local Bicep parameters (real names, ids, emails)
 infra/*.local.bicepparam
+
+# Eval run output
+evals/output/
