@@ -1,4 +1,7 @@
+import httpx2
+import openai
 import pytest
+from azure.core.exceptions import ResourceNotFoundError
 from fastapi.testclient import TestClient
 
 from api.app import app, get_index, get_llm, get_prompt, get_settings
@@ -9,7 +12,7 @@ from rag.models import Citation, ModelAnswer
 
 CID = "r.md#0#aaaaaaaaaaaa"
 GOOD = ModelAnswer(
-    answerable=True, answer="Restart.", citations=[Citation(chunk_id=CID, quote="restart")]
+    answerable=True, answer="Restart.", citations=[Citation(chunk_id=CID, quote="Restart the pod.")]
 )
 
 
@@ -55,7 +58,7 @@ def test_chat_returns_answer(client_with_fakes):
         "top_score",
     }
     assert body["answerable"] is True and body["citations"] == [
-        {"chunk_id": CID, "quote": "restart"}
+        {"chunk_id": CID, "quote": "Restart the pod."}
     ]
     assert body["retrieved_chunk_ids"] == [CID]
 
@@ -81,3 +84,46 @@ def test_health_needs_no_env(monkeypatch):
     ):
         monkeypatch.delenv(v, raising=False)
     assert TestClient(app).get("/health").json() == {"status": "ok"}
+
+
+class _MissingIndex(FakeIndex):
+    def search(self, *args, **kwargs):
+        raise ResourceNotFoundError("index 'runbooks' not found")
+
+
+class _FailingLlm(FakeLlm):
+    def embed(self, texts):
+        self._count()
+        raise openai.APIConnectionError(request=httpx2.Request("POST", "https://oai.example.com"))
+
+
+def _client_with(llm, index, full_env) -> TestClient:
+    app.dependency_overrides = {
+        get_settings: lambda: load_settings(env=full_env),
+        get_llm: lambda: llm,
+        get_index: lambda: index,
+        get_prompt: lambda: "system prompt",
+    }
+    return TestClient(app)
+
+
+def test_missing_index_maps_to_503_with_hint(full_env):
+    try:
+        r = _client_with(FakeLlm(3), _MissingIndex(), full_env).post(
+            "/chat", json={"question": "q"}
+        )
+    finally:
+        app.dependency_overrides = {}
+    assert r.status_code == 503
+    assert r.json()["detail"] == "Search index not found. Run ingestion first."
+
+
+def test_upstream_failure_maps_to_503(full_env):
+    try:
+        r = _client_with(_FailingLlm(3), FakeIndex(), full_env).post(
+            "/chat", json={"question": "q"}
+        )
+    finally:
+        app.dependency_overrides = {}
+    assert r.status_code == 503
+    assert r.json()["detail"] == "An upstream service failed. Try again later."

@@ -3,6 +3,8 @@ import sys
 from functools import lru_cache
 from typing import Annotated, Any
 
+import openai
+from azure.core.exceptions import HttpResponseError, ResourceNotFoundError
 from fastapi import Depends, FastAPI, HTTPException
 from pydantic import BaseModel, StringConstraints
 
@@ -90,6 +92,16 @@ def chat(
     except CallLimitExceeded:
         raise HTTPException(
             status_code=503, detail="LLM call limit reached for this request"
+        ) from None
+    except ResourceNotFoundError:
+        # Before the first ingestion, or after the Free tier deleted an idle service.
+        raise HTTPException(
+            status_code=503, detail="Search index not found. Run ingestion first."
+        ) from None
+    except (openai.APIError, HttpResponseError):
+        logging.getLogger(__name__).exception("upstream call failed")
+        raise HTTPException(
+            status_code=503, detail="An upstream service failed. Try again later."
         ) from None
     return ChatResponse(
         **result.answer.model_dump(),

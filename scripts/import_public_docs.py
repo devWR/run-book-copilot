@@ -10,6 +10,7 @@ Run: uv run python -m scripts.import_public_docs
 
 import json
 import re
+import urllib.error
 import urllib.parse
 import urllib.request
 from dataclasses import dataclass
@@ -252,6 +253,16 @@ def _get(url: str) -> bytes:
         return response.read()
 
 
+def _notice(repo: str, sha: str) -> str | None:
+    # Apache-2.0 section 4(d): a NOTICE file shipped by the project must travel with copies.
+    try:
+        return _get(f"https://raw.githubusercontent.com/{repo}/{sha}/NOTICE").decode("utf-8")
+    except urllib.error.HTTPError as e:
+        if e.code == 404:
+            return None
+        raise
+
+
 def _pinned_sha(source: Source) -> str:
     query = urllib.parse.urlencode({"path": source.path, "sha": source.branch, "per_page": 1})
     commits = json.loads(_get(f"https://api.github.com/repos/{source.repo}/commits?{query}"))
@@ -288,12 +299,14 @@ def main() -> None:
     OUT_DIR.mkdir(parents=True, exist_ok=True)
     rows = ["| File | Title | Source (pinned) | License | Author |", "|---|---|---|---|---|"]
     repos: dict[str, tuple[str, str, list[str]]] = {}
+    repo_sha: dict[str, str] = {}
     for source in SOURCES:
         sha, url = _import(source)
         rows.append(
             f"| `public/{source.slug}.md` | {source.title} | [{source.repo}@{sha[:7]}]({url}) "
             f"| {source.license_name} | {source.author} |"
         )
+        repo_sha.setdefault(source.repo, sha)
         repos.setdefault(source.repo, (source.license_name, source.author, []))[2].append(
             f"public/{source.slug}.md"
         )
@@ -320,10 +333,13 @@ def main() -> None:
             "",
             f"- Copyright: {author}",
             f"- License: {license_name} ({_LICENSE_URLS[license_name]})",
-            f"- Repository license file: https://github.com/{repo}",
+            f"- Repository (license file at its root): https://github.com/{repo}",
             f"- Files: {', '.join(f'`{f}`' for f in files)}",
             "",
         ]
+        notice = _notice(repo, repo_sha[repo])
+        if notice:
+            notices += [f"NOTICE file of {repo}:", "", "```text", notice.strip(), "```", ""]
     notices += [
         "## License texts",
         "",

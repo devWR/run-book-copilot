@@ -92,3 +92,17 @@ def test_non_utf8_file_names_the_path(tmp_path):
     (tmp_path / "bad.md").write_bytes(b"# T\n\n\xff\xfe broken")
     with pytest.raises(ValueError, match="bad.md"):
         ingest(tmp_path, FakeLlm(max_calls=5), FakeIndex(), CHUNKING, 16)
+
+
+def test_missing_corpus_dir_refuses_to_run(tmp_path):
+    idx = FakeIndex()
+    idx.upsert([IndexedChunk(Chunk("a.md#0#aaaaaaaaaaaa", "a.md", 0, "", "x"), [0.0])])
+    with pytest.raises(ValueError, match="does not exist"):
+        ingest(tmp_path / "nope", FakeLlm(max_calls=5), idx, CHUNKING, 16)
+    assert idx.list_chunk_ids() == {"a.md#0#aaaaaaaaaaaa"}
+
+
+def test_corpus_without_markdown_refuses_to_run(tmp_path):
+    (tmp_path / "notes.txt").write_text("x")
+    with pytest.raises(ValueError, match="no markdown"):
+        ingest(tmp_path, FakeLlm(max_calls=5), FakeIndex(), CHUNKING, 16)

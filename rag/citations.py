@@ -17,6 +17,8 @@ _LINE_MARKER = re.compile(r"^\s*(?:[#>]+|[-*+]|\d+\.)\s+", re.MULTILINE)
 _INLINE_MARKUP = re.compile(r"[*_`]")
 _WHITESPACE = re.compile(r"\s+")
 _ELLIPSIS = re.compile(r"\.{3}|…")
+# A fragment shorter than this ("the", "logs") matches almost any chunk and proves nothing.
+_MIN_FRAGMENT_CHARS = 10
 
 
 def normalise(text: str) -> str:
@@ -31,7 +33,7 @@ def normalise(text: str) -> str:
 def _quote_in(quote: str, normalised_text: str) -> bool:
     # Models shorten long quotes with an ellipsis; each fragment must still be verbatim, in order.
     fragments = [f for f in (normalise(part) for part in _ELLIPSIS.split(quote)) if f]
-    if not fragments:
+    if not fragments or any(len(f) < _MIN_FRAGMENT_CHARS for f in fragments):
         return False
     position = 0
     for fragment in fragments:

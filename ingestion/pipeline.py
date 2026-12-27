@@ -25,6 +25,9 @@ class IngestReport:
 
 
 def _read_corpus(corpus_dir: Path) -> list[tuple[str, str]]:
+    # An empty read would mark every indexed chunk stale and wipe the index.
+    if not corpus_dir.is_dir():
+        raise ValueError(f"corpus directory {corpus_dir} does not exist")
     docs = []
     for path in sorted(corpus_dir.rglob("*.md")):
         document_id = path.relative_to(corpus_dir).as_posix()
@@ -32,6 +35,8 @@ def _read_corpus(corpus_dir: Path) -> list[tuple[str, str]]:
             docs.append((document_id, path.read_text(encoding="utf-8")))
         except UnicodeDecodeError as e:
             raise ValueError(f"{document_id} is not valid UTF-8") from e
+    if not docs:
+        raise ValueError(f"no markdown files found in {corpus_dir}")
     return docs
 
 

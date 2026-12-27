@@ -1,5 +1,6 @@
 from types import SimpleNamespace
 
+import openai
 import pytest
 from pydantic import BaseModel
 
@@ -88,3 +89,14 @@ def test_wrong_vector_size_raises():
     llm = LlmClient(FakeSdk(dims=2), "chat", "emb", 3, max_calls=5)
     with pytest.raises(ModelOutputError):
         llm.embed(["a"])
+
+
+def test_content_filter_becomes_model_output_error():
+    sdk = FakeSdk()
+
+    def filtered(**kwargs):
+        raise openai.ContentFilterFinishReasonError()
+
+    sdk.chat.completions.parse = filtered
+    with pytest.raises(ModelOutputError):
+        LlmClient(sdk, "chat", "emb", 3, max_calls=2).chat_structured(MSG, Echo)

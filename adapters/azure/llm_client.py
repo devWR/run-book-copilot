@@ -64,7 +64,11 @@ class LlmClient:
                 response_format=response_model,
                 temperature=self._temperature,
             )
-        except (ValidationError, openai.LengthFinishReasonError) as e:
+        except (
+            ValidationError,
+            openai.LengthFinishReasonError,
+            openai.ContentFilterFinishReasonError,
+        ) as e:
             raise ModelOutputError(f"model output did not parse: {type(e).__name__}") from e
         parsed = completion.choices[0].message.parsed
         if parsed is None:

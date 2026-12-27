@@ -86,3 +86,13 @@ def test_elided_quote_rejected_when_a_fragment_is_missing_or_out_of_order():
     assert not check_answer(_answer((CID, "restart the orders pod...delete it")), RET).answerable
     assert not check_answer(_answer((CID, "check spans...restart the orders pod")), RET).answerable
     assert not check_answer(_answer((CID, "...")), RET).answerable
+
+
+def test_very_short_quote_is_invalid():
+    assert check_answer(_answer((CID, "the")), RET).refusal_reason == "no_valid_citation"
+
+
+def test_elided_quote_of_single_words_is_invalid():
+    assert check_answer(_answer((CID, "restart ... first")), RET).refusal_reason == (
+        "no_valid_citation"
+    )
