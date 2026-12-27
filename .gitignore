@@ -1,0 +1,38 @@
+# Secrets. Never commit keys, tokens or connection strings.
+.env
+.env.*
+!.env.example
+*.pem
+*.key
+secrets/
+
+# Python
+__pycache__/
+*.py[cod]
+.venv/
+venv/
+*.egg-info/
+build/
+dist/
+.pytest_cache/
+.ruff_cache/
+.mypy_cache/
+.coverage
+htmlcov/
+
+# Infrastructure as code state and variables (state and tfvars can hold secrets)
+.terraform/
+*.tfstate
+*.tfstate.*
+*.tfvars
+*.tfvars.json
+crash.log
+
+# Local data from the demo stack
+demo_system/data/
+
+# Editors and OS
+.DS_Store
+.idea/
+.vscode/
+*.swp

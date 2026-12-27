@@ -1,1 +1,115 @@
-# run-book-copilot
+# Runbook Copilot
+
+An on-call assistant for a platform team.
+
+An engineer asks "why is service X returning 503s?" and gets a grounded answer.
+The answer cites runbooks and past incidents.
+The assistant also queries live metrics, logs and traces to find evidence.
+
+> **Status:** early stage. Implementation has not started.
+> This README describes the target design. Sections marked *planned* do not exist yet.
+
+## Overview
+
+Runbook Copilot combines document search with live telemetry.
+Retrieval-augmented generation (RAG) finds the relevant runbooks and past incidents.
+An agent then checks metrics, logs and traces through read-only MCP tools.
+The answer cites its sources, and the system refuses when the sources do not support an answer.
+Evals score both retrieval and the agent's diagnoses against faults with a known root cause.
+Traces record cost and latency for every request.
+
+The project runs against a demo system with injected faults and uses no real customer data.
+
+## What it does (planned)
+
+1. **Ask.** `POST /chat` takes a question and streams an answer.
+2. **Retrieve.** The service searches runbooks, postmortems and architecture notes. It answers only from what it finds, with citations.
+3. **Investigate.** An agent calls read-only tools through MCP. Examples: a PromQL query for the error rate, a Loki log search, a Tempo trace search.
+4. **Refuse.** If the sources do not support an answer, the system says so and names what is missing.
+5. **Observe.** Every request produces a trace with token cost and latency.
+6. **Evaluate.** Eval runs score retrieval and agent diagnoses against cases with a known root cause.
+
+## Architecture (planned)
+
+```
+ Engineer -----> FastAPI gateway
+                      |
+                 Agent (own loop on the openai SDK)
+                   |                       |
+        MCP: runbook search       MCP: telemetry (read-only)
+                   |                       |
+          Azure AI Search       Prometheus, Loki, Tempo
+                                           ^
+                                           | OTLP
+                               Demo system: 3 small Python services
+                               (frontend, orders, payments) with fault injection
+
+ Azure OpenAI: answer model, judge model, embedding model
+ Langfuse Cloud: traces of the copilot itself
+```
+
+Two separate telemetry flows exist.
+The demo system's telemetry is what the agent investigates.
+The copilot's own telemetry goes to Langfuse, so the investigator is never confused with the system under investigation.
+
+## Tech stack
+
+| Area | Choice |
+|---|---|
+| Language | Python 3.12 |
+| LLM access | Azure OpenAI through the plain `openai` SDK |
+| Agent | A hand-written loop with step, token and repeat limits |
+| Tools | MCP servers, stdio first and remote HTTP later |
+| Search | Azure AI Search, Free tier |
+| Evals | RAGAS and DeepEval |
+| LLM traces | OpenTelemetry and Langfuse Cloud |
+| Demo telemetry | `grafana/otel-lgtm` (Prometheus, Loki, Tempo, Grafana) |
+| Hosting | Azure Container Apps, scaled to zero when idle |
+
+## The demo system and its faults (planned)
+
+Each fault has a known root cause, which gives the evals ground truth.
+
+| # | Root cause | Reported symptom |
+|---|---|---|
+| 1 | `orders`: added latency | "frontend is slow" |
+| 2 | `payments`: random 500 errors | "orders returns 503" |
+| 3 | `orders`: slow database query | "orders timeouts" |
+| 4 | `payments`: memory leak | "payments restarts sometimes" |
+| 5 | `orders`: connection pool exhausted | "orders hangs under load" |
+
+## Repository layout (planned)
+
+```
+api/            FastAPI app, routes, auth
+agent/          agent loop, MCP client config, prompts
+mcp_servers/    runbook_search/, telemetry_readonly/
+demo_system/    docker-compose.yml, 3 services, load generator, fault scenarios
+ingestion/      parsers, chunkers, embedding job
+adapters/       azure/ (default), aws/ (stubs with comments)
+evals/          datasets/, runs/, judge prompts
+infra/          Bicep or Terraform for Container Apps and budget alerts
+docs/           eval reports
+tests/          unit and integration tests
+```
+
+## Scope limits
+
+- Telemetry tools are read-only. There are no write tools.
+- No real customer data. All documents are public or written for this project.
+- One tenant, no billing, no UI beyond a simple chat page or CLI.
+- A budget of 50 USD for Azure. An Azure budget only sends alerts, so the code also counts model calls and stops eval runs that exceed a limit.
+
+## Getting started
+
+*Planned.* Setup steps will be added when the first part is implemented.
+
+## Secrets
+
+Never commit keys or connection strings.
+Keep them in environment variables or Key Vault.
+`.env` files are ignored by git.
+
+## License
+
+Released under the [MIT License](LICENSE).
