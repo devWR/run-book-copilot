@@ -78,20 +78,53 @@ Each fault has a known root cause, which gives the evals ground truth.
 | 4 | `payments`: memory leak | "payments restarts sometimes" |
 | 5 | `orders`: connection pool exhausted | "orders hangs under load" |
 
-## Repository layout (planned)
+## Repository layout
 
 ```
-api/            FastAPI app, routes, auth
-agent/          agent loop, MCP client config, prompts
-mcp_servers/    runbook_search/, telemetry_readonly/
-demo_system/    docker-compose.yml, 3 services, load generator, fault scenarios
-ingestion/      parsers, chunkers, embedding job
-adapters/       azure/ (default), aws/ (stubs with comments)
-evals/          datasets/, runs/, judge prompts
-infra/          Bicep or Terraform for Container Apps and budget alerts
-docs/           eval reports
-tests/          unit and integration tests
+api/                 FastAPI app: POST /chat and GET /health
+rag/                 retrieval, answering and the citation check
+  answering.py       embed the question, search, ask the model, check citations
+  citations.py       verifies each quote against the retrieved chunks; no valid citation means a refusal
+  models.py          pydantic answer schema (answerable, answer, citations)
+  prompts/answer.md  system prompt that forces citations
+ingestion/           turns corpus/docs into search documents
+  chunker.py         splits markdown by heading; stable chunk ids
+  pipeline.py        embed, upsert, then delete stale chunks (safe to re-run)
+  __main__.py        CLI: python -m ingestion [--recreate]
+adapters/azure/      the only code that talks to Azure
+  llm_client.py      LlmClient: every model call, with a per-run call limit
+  vector_index.py    Azure AI Search index: schema, upsert, delete, hybrid search
+core/                shared types with no Azure dependency
+  settings.py        loads config/settings.toml plus endpoints and keys from the environment
+  models.py          Chunk, SearchHit and related types
+  index.py           VectorIndex interface, so tests can use a fake index
+config/settings.toml non-secret settings: deployment names, limits, chunk size, search mode
+corpus/              documents the assistant answers from
+  docs/runbooks/     synthetic runbooks, some deliberately outdated
+  docs/services/     synthetic service docs
+  docs/public/       permissively licensed public docs, pinned to upstream commits
+  MANIFEST.md        what each document is, where it came from, which ones are outdated
+  THIRD_PARTY_NOTICES.md  licenses and notices for docs/public
+evals/               evaluation
+  datasets/m1_questions.jsonl  10 hand-written questions with expected sources
+  m1_check.py        asks the questions and checks the answers
+scripts/import_public_docs.py  re-downloads docs/public from GitHub at pinned commits
+infra/               Bicep for the Azure resources (see "Deploying the infrastructure")
+docs/                design notes: decisions.md and interview-qa.md
+tests/unit/          pytest suite; runs with fakes, no Azure needed
+tests/hooks/         tests for the Claude Code hook
+.claude/             Claude Code settings, a hook that blocks reading secret files, project skills
 ```
+
+*Planned* for later milestones: `agent/` (agent loop and MCP client), `mcp_servers/` (runbook search and read-only telemetry), `demo_system/` (services with injected faults), and Container Apps in `infra/`.
+
+### How a question is answered
+
+1. `POST /chat` receives the question. It must be 1 to 2000 characters, otherwise the API returns 422.
+2. The question is embedded and sent to Azure AI Search as a hybrid query (keywords and vectors), which returns the top 5 chunks.
+3. The model gets the chunks and returns a structured answer that quotes them.
+4. `rag/citations.py` checks each quote word for word against the chunks retrieved for this request. An answer with no valid citation becomes a refusal.
+5. A request uses at most 3 model calls. Azure failures return 503 with a short message.
 
 ## Scope limits
 
@@ -102,19 +135,64 @@ tests/          unit and integration tests
 
 ## Getting started
 
-You need Python 3.12 through [`uv`](https://docs.astral.sh/uv/), the Azure CLI, and access to an Azure OpenAI resource and an Azure AI Search service. `infra/` describes them in Bicep.
+### Prerequisites
+
+- [`uv`](https://docs.astral.sh/uv/). It installs Python 3.12 and the dependencies.
+- The Azure CLI, signed in with `az login`. You need it only to deploy `infra/`.
+- An Azure OpenAI resource with a chat deployment and an embedding deployment, and an Azure AI Search service. `infra/main.bicep` describes them. The deployment names live in `config/settings.toml`.
+
+Unit tests need none of the Azure resources.
+
+### Run it
 
 ```bash
-uv sync                                   # create .venv with Python 3.12 and dependencies
-cp .env.example .env                      # then fill in endpoints and keys in your editor
-uv run pytest                             # unit tests, no Azure needed
-uv run --env-file .env python -m ingestion           # index corpus/docs (add --recreate after a schema change)
-uv run --env-file .env python -m evals.m1_check      # ask the 10 milestone-1 questions
-uv run --env-file .env uvicorn api.app:app           # serve POST /chat and GET /health
+# 1. Install
+uv sync
+
+# 2. Configure: copy the template, then fill in the endpoints and keys in your editor
+cp .env.example .env
+
+# 3. Check the code (no Azure needed)
+uv run pytest
+uv run ruff check . && uv run ruff format --check .
+
+# 4. Index the documents in corpus/docs (safe to re-run; add --recreate after a schema or embedding change)
+uv run --env-file .env python -m ingestion
+
+# 5. Ask the 10 milestone-1 questions and check the answers
+uv run --env-file .env python -m evals.m1_check
+
+# 6. Start the API on http://127.0.0.1:8000
+uv run --env-file .env uvicorn api.app:app
 ```
 
-Settings that are not secret (deployment names, limits, chunk size, search mode) live in `config/settings.toml`.
-The corpus and its sources are described in `corpus/MANIFEST.md`.
+Ask a question:
+
+```bash
+curl -s http://127.0.0.1:8000/chat \
+  -H 'Content-Type: application/json' \
+  -d '{"question": "Why is orders returning 503s?"}'
+```
+
+The response looks like this:
+
+```json
+{
+  "answerable": true,
+  "answer": "...",
+  "citations": [{"chunk_id": "...", "quote": "..."}],
+  "refusal_reason": null,
+  "retrieved_chunk_ids": ["..."],
+  "top_score": 0.03
+}
+```
+
+When the documents don't support an answer, `answerable` is `false` and `refusal_reason` says why.
+`GET /health` returns `{"status": "ok"}` and needs no configuration.
+
+Other commands:
+- `uv run python -m scripts.import_public_docs` re-downloads `corpus/docs/public`. Ingest again afterwards.
+- `python3 -m unittest discover -s tests -t .` runs the hook tests.
 
 ## Deploying the infrastructure
 
