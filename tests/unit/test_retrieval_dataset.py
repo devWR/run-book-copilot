@@ -1,5 +1,6 @@
 import json
 import re
+import tomllib
 from collections import Counter
 from pathlib import Path
 
@@ -10,7 +11,8 @@ from ingestion.chunker import chunk_document
 
 ROOT = Path(__file__).parents[2]
 CORPUS = ROOT / "corpus" / "docs"
-CHUNK_SIZES = (300, 800, 2000)
+SETTINGS = tomllib.loads((ROOT / "config" / "settings.toml").read_text(encoding="utf-8"))
+CHUNK_SIZES = SETTINGS["eval"]["chunk_sizes"]
 
 
 @pytest.fixture(scope="module")
