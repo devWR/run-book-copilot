@@ -28,6 +28,7 @@ packages = ["core", "adapters", "ingestion", "rag", "api"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests/unit"]
+pythonpath = ["tests/unit"]
 addopts = "--import-mode=importlib"
 
 [tool.ruff]

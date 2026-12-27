@@ -1,0 +1,139 @@
+import base64
+from collections.abc import Iterable, Sequence
+
+from azure.core.credentials import AzureKeyCredential
+from azure.core.exceptions import HttpResponseError
+from azure.search.documents import SearchClient
+from azure.search.documents.indexes import SearchIndexClient
+from azure.search.documents.indexes.models import (
+    HnswAlgorithmConfiguration,
+    SearchableField,
+    SearchField,
+    SearchFieldDataType,
+    SearchIndex,
+    SimpleField,
+    VectorSearch,
+    VectorSearchProfile,
+)
+from azure.search.documents.models import VectorizedQuery
+
+from core.index import IndexStats
+from core.models import IndexedChunk, SearchHit, SearchMode
+from core.settings import SearchSettings
+
+_PROFILE = "hnsw-default"
+_ALGORITHM = "hnsw"
+_BATCH = 500
+
+
+def encode_key(chunk_id: str) -> str:
+    # Search keys allow only letters, digits, "_", "-" and "="; chunk ids contain "/" and "#".
+    return base64.urlsafe_b64encode(chunk_id.encode("utf-8")).decode("ascii")
+
+
+def decode_key(key: str) -> str:
+    return base64.urlsafe_b64decode(key.encode("ascii")).decode("utf-8")
+
+
+class AzureVectorIndex:
+    def __init__(self, settings: SearchSettings, embedding_dimensions: int) -> None:
+        # AWS: Amazon OpenSearch Service (k-NN plus BM25), or Bedrock Knowledge Bases
+        credential = AzureKeyCredential(settings.api_key.get_secret_value())
+        self._name = settings.index_name
+        self._dimensions = embedding_dimensions
+        self._index_client = SearchIndexClient(settings.endpoint, credential)
+        self._search_client = SearchClient(settings.endpoint, settings.index_name, credential)
+
+    def _schema(self) -> SearchIndex:
+        return SearchIndex(
+            name=self._name,
+            fields=[
+                SimpleField(name="key", type=SearchFieldDataType.String, key=True),
+                SimpleField(name="chunk_id", type=SearchFieldDataType.String, filterable=True),
+                SimpleField(name="document_id", type=SearchFieldDataType.String, filterable=True),
+                SearchableField(name="heading_path", type=SearchFieldDataType.String),
+                SearchableField(name="content", type=SearchFieldDataType.String),
+                SearchField(
+                    name="vector",
+                    type=SearchFieldDataType.Collection(SearchFieldDataType.Single),
+                    searchable=True,
+                    vector_search_dimensions=self._dimensions,
+                    vector_search_profile_name=_PROFILE,
+                ),
+            ],
+            vector_search=VectorSearch(
+                algorithms=[HnswAlgorithmConfiguration(name=_ALGORITHM)],
+                profiles=[
+                    VectorSearchProfile(name=_PROFILE, algorithm_configuration_name=_ALGORITHM)
+                ],
+            ),
+        )
+
+    def ensure_index(self, recreate: bool = False) -> None:
+        if recreate and self._name in set(self._index_client.list_index_names()):
+            self._index_client.delete_index(self._name)
+        try:
+            self._index_client.create_or_update_index(self._schema())
+        except HttpResponseError as e:
+            raise RuntimeError(
+                f"could not create or update index '{self._name}' "
+                f"(schema change?); re-run ingestion with --recreate: {e.message}"
+            ) from e
+
+    def upsert(self, chunks: Sequence[IndexedChunk]) -> None:
+        docs = [
+            {
+                "key": encode_key(c.chunk.chunk_id),
+                "chunk_id": c.chunk.chunk_id,
+                "document_id": c.chunk.document_id,
+                "heading_path": c.chunk.heading_path,
+                "content": c.chunk.content,
+                "vector": c.vector,
+            }
+            for c in chunks
+        ]
+        for i in range(0, len(docs), _BATCH):
+            self._check(self._search_client.merge_or_upload_documents(docs[i : i + _BATCH]))
+
+    def delete(self, chunk_ids: Iterable[str]) -> None:
+        keys = [{"key": encode_key(cid)} for cid in chunk_ids]
+        for i in range(0, len(keys), _BATCH):
+            self._check(self._search_client.delete_documents(keys[i : i + _BATCH]))
+
+    def list_chunk_ids(self) -> set[str]:
+        results = self._search_client.search(search_text="*", select=["chunk_id"])
+        return {r["chunk_id"] for r in results}
+
+    def search(self, text: str, vector: list[float], k: int, mode: SearchMode) -> list[SearchHit]:
+        vector_query = VectorizedQuery(vector=vector, k_nearest_neighbors=k, fields="vector")
+        results = self._search_client.search(
+            search_text=text if mode == "hybrid" else None,
+            vector_queries=[vector_query],
+            top=k,
+            select=["chunk_id", "document_id", "heading_path", "content"],
+        )
+        return [
+            SearchHit(
+                chunk_id=r["chunk_id"],
+                document_id=r["document_id"],
+                heading_path=r["heading_path"],
+                content=r["content"],
+                score=float(r["@search.score"]),
+            )
+            for r in results
+        ]
+
+    def stats(self) -> IndexStats:
+        s = self._index_client.get_index_statistics(self._name)
+        get = s.get if isinstance(s, dict) else lambda k, d=0: getattr(s, k, d)
+        return IndexStats(
+            document_count=int(get("document_count", 0)),
+            storage_bytes=int(get("storage_size", 0)),
+            vector_bytes=int(get("vector_index_size", 0)),
+        )
+
+    @staticmethod
+    def _check(results) -> None:
+        failed = [r.key for r in results if not r.succeeded]
+        if failed:
+            raise RuntimeError(f"{len(failed)} index operations failed")
