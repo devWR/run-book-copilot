@@ -28,6 +28,7 @@ The README describes the design. This file lists the rules for working on the co
 
 - Work on a branch named like `feat/ingestion` or `docs/readme`. Never push to `main` and never force-push it. Changes reach `main` through a pull request.
 - Commit messages use Conventional Commits with a scope: `type(scope): description`. Use the imperative, lowercase, no trailing period, at most 72 characters.
+- When creating a pull request, use the `show-me` skill to visualize the changes in its description. Use only markdown that GitHub renders: never HTML files or HTML tags.
 - Before merging, run `/code-review` and `/security-review` on the branch.
 
 ## Skills
@@ -40,6 +41,7 @@ The `superpowers` plugin is enabled for this project. Use these skills:
 - `verification-before-completion` before claiming that something works or that a score improved.
 - `requesting-code-review` before merging.
 - `grill-me` to stress-test a design.
+- `show-me` to explain a change visually, always when creating a pull request.
 - `/setup` to prepare a new machine before the first run.
 
 ## Commands
