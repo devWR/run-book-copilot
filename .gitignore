@@ -4,6 +4,8 @@
 !.env.example
 *.pem
 *.key
+*.pfx
+*.p12
 secrets/
 
 # Python
@@ -30,6 +32,10 @@ crash.log
 
 # Local data from the demo stack
 demo_system/data/
+
+# Personal Claude Code files
+CLAUDE.local.md
+.claude/settings.local.json
 
 # Editors and OS
 .DS_Store

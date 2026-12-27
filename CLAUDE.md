@@ -1,0 +1,49 @@
+# Runbook Copilot
+
+An on-call assistant. It answers "why is service X failing?" from runbooks and live telemetry, with citations.
+The README describes the design. This file lists the rules for working on the code.
+
+## Stack
+
+- Python 3.12.
+- The plain `openai` SDK talks to Azure OpenAI. The `mcp` Python SDK handles MCP.
+- The agent loop is hand-written. Do not add an agent framework.
+- Azure AI Search for retrieval. Langfuse Cloud and OpenTelemetry for traces.
+- RAGAS and DeepEval for evals.
+- Hosting is Azure Container Apps.
+
+## Hard rules
+
+- Telemetry tools are read-only. Never add a write tool.
+- Limits on time range, result size and query cost live in the MCP server code. A prompt is not a limit.
+- Never read, print or commit secrets. Keys come from environment variables or Key Vault. `.env` is ignored by git.
+- Keep deployment names, endpoints and thresholds in config, not in code.
+- Every model call goes through `LlmClient`, once it exists. It counts calls and stops a run that exceeds its limit.
+- Answers use the pydantic schema with `answerable`, `answer` and `citations`. An answer with no valid citation becomes a refusal.
+- Each MCP server is its own package. It reads only its own environment variables, keeps no session state and logs to stderr. The transport is a startup option.
+- The repository is public. Never add real customer data or internal company information.
+- Write comments only to explain why. Do not restate what the code does.
+
+## Workflow
+
+- Work on a branch named like `feat/ingestion` or `docs/readme`. Never push to `main` and never force-push it. Changes reach `main` through a pull request.
+- Commit messages use Conventional Commits with a scope: `type(scope): description`. Use the imperative, lowercase, no trailing period, at most 72 characters.
+- Before merging, run `/code-review` and `/security-review` on the branch.
+
+## Skills
+
+The `superpowers` plugin is enabled for this project. Use these skills:
+- `brainstorming` before adding a new part.
+- `writing-plans` for work with several steps.
+- `test-driven-development` for logic that can be tested: citation checks, refusal rules, agent limits and tool limits.
+- `systematic-debugging` before fixing a bug.
+- `verification-before-completion` before claiming that something works or that a score improved.
+- `requesting-code-review` before merging.
+- `grill-me` to stress-test a design.
+- `/setup` to prepare a new machine before the first run.
+
+## Commands
+
+- Hook tests: `python3 -m unittest discover -s tests -t .`
+
+Add setup and eval commands here when they exist.
