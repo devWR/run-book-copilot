@@ -27,6 +27,7 @@ def make_settings(eval_index="runbooks-eval", sizes=(300, 800, 2000), live="runb
                 "index_name": live,
                 "mode": "hybrid",
                 "top_k": 5,
+                "vector_candidates": 50,
             },
             "chunking": {"max_chars": 2000, "overlap_chars": 200},
             "limits": {"chat_max_calls": 3, "ingestion_max_calls": 60},

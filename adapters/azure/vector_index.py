@@ -40,6 +40,7 @@ class AzureVectorIndex:
         # AWS: Amazon OpenSearch Service (k-NN plus BM25), or Bedrock Knowledge Bases
         credential = AzureKeyCredential(settings.api_key.get_secret_value())
         self._name = settings.index_name
+        self._vector_candidates = settings.vector_candidates
         self._dimensions = embedding_dimensions
         self._index_client = SearchIndexClient(settings.endpoint, credential)
         self._search_client = SearchClient(settings.endpoint, settings.index_name, credential)
@@ -111,7 +112,11 @@ class AzureVectorIndex:
         return {r["chunk_id"] for r in results}
 
     def search(self, text: str, vector: list[float], k: int, mode: SearchMode) -> list[SearchHit]:
-        vector_query = VectorizedQuery(vector=vector, k_nearest_neighbors=k, fields="vector")
+        # Hybrid fuses ranks, so the vector side needs more candidates than the results returned.
+        neighbours = self._vector_candidates if mode == "hybrid" else k
+        vector_query = VectorizedQuery(
+            vector=vector, k_nearest_neighbors=neighbours, fields="vector"
+        )
         results = self._search_client.search(
             search_text=text if mode == "hybrid" else None,
             vector_queries=[vector_query],

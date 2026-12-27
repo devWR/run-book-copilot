@@ -12,7 +12,12 @@ from rag.models import Citation, ModelAnswer
 FIRST_ID, SECOND_ID = "r.md#0#aaaaaaaaaaaa", "s.md#0#bbbbbbbbbbbb"
 FIRST_QUOTE = "restart the orders pod"
 SEARCH = SearchSettings(
-    endpoint="https://s.example.com", api_key="k", index_name="i", mode="hybrid", top_k=5
+    endpoint="https://s.example.com",
+    api_key="k",
+    index_name="i",
+    mode="hybrid",
+    top_k=5,
+    vector_candidates=50,
 )
 GOOD_ANSWER = ModelAnswer(
     answerable=True, answer="Restart.", citations=[Citation(chunk_id=FIRST_ID, quote=FIRST_QUOTE)]

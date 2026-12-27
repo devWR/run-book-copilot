@@ -54,6 +54,7 @@ def _azure_index(client: _StubIndexClient) -> AzureVectorIndex:
         index_name="runbooks-eval",
         mode="hybrid",
         top_k=5,
+        vector_candidates=50,
     )
     index = AzureVectorIndex(settings, 3)
     index._index_client = client
@@ -77,3 +78,34 @@ def test_fake_index_drop_clears_chunks():
     idx.upsert([IndexedChunk(Chunk("d.md#0#abcdef012345", "d.md", 0, "T", "body"), [0.0] * 3)])
     idx.drop_index()
     assert idx.chunks == {} and idx.dropped
+
+
+class _StubSearchClient:
+    def __init__(self) -> None:
+        self.calls: list[dict] = []
+
+    def search(self, **kwargs):
+        self.calls.append(kwargs)
+        return iter([])
+
+
+def _search_calls(mode: str) -> dict:
+    index = _azure_index(_StubIndexClient([]))
+    stub = _StubSearchClient()
+    index._search_client = stub
+    index.search("why slow?", [0.0] * 3, 5, mode)
+    return stub.calls[0]
+
+
+def test_hybrid_search_asks_for_vector_candidates():
+    call = _search_calls("hybrid")
+    assert call["vector_queries"][0].k_nearest_neighbors == 50
+    assert call["top"] == 5
+    assert call["search_text"] == "why slow?"
+
+
+def test_vector_search_asks_for_k_neighbours():
+    call = _search_calls("vector")
+    assert call["vector_queries"][0].k_nearest_neighbors == 5
+    assert call["top"] == 5
+    assert call["search_text"] is None

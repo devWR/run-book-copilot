@@ -15,7 +15,12 @@ from fakes import FakeIndex, FakeLlm
 from rag.models import Citation, ModelAnswer
 
 SEARCH = SearchSettings(
-    endpoint="https://s.example.com", api_key="k", index_name="i", mode="hybrid", top_k=5
+    endpoint="https://s.example.com",
+    api_key="k",
+    index_name="i",
+    mode="hybrid",
+    top_k=5,
+    vector_candidates=50,
 )
 QUOTE = "restart the orders pod now"
 ANSWERABLE = EvalCase(

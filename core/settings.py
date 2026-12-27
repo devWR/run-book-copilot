@@ -50,6 +50,13 @@ class SearchSettings(_Strict):
     index_name: str
     mode: SearchMode
     top_k: int = Field(ge=1, le=50)
+    vector_candidates: int = Field(ge=1, le=1000)
+
+    @model_validator(mode="after")
+    def _candidates_at_least_top_k(self) -> "SearchSettings":
+        if self.vector_candidates < self.top_k:
+            raise ValueError("vector_candidates must be at least top_k")
+        return self
 
 
 class ChunkingSettings(_Strict):

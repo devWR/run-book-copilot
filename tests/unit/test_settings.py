@@ -55,6 +55,16 @@ def test_unknown_search_mode_rejected(tmp_path, full_env):
         load_settings(bad, full_env)
 
 
+def test_loads_vector_candidates(full_env):
+    assert load_settings(TOML, full_env).search.vector_candidates == 50
+
+
+def test_vector_candidates_below_top_k_rejected(tmp_path, full_env):
+    bad = _variant(tmp_path, "vector_candidates = 50", "vector_candidates = 4")
+    with pytest.raises(SettingsError):
+        load_settings(bad, full_env)
+
+
 def test_loads_eval_section(full_env):
     e = load_settings(TOML, full_env).eval
     assert e.judge_deployment == "gpt-4o"
