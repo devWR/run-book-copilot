@@ -6,8 +6,8 @@ An engineer asks "why is service X returning 503s?" and gets a grounded answer.
 The answer cites runbooks and past incidents.
 The assistant also queries live metrics, logs and traces to find evidence.
 
-> **Status:** early stage. Implementation has not started.
-> This README describes the target design. Sections marked *planned* do not exist yet.
+> **Status:** milestone 1 done: ingestion, retrieval and cited answers through `POST /chat`.
+> The agent, MCP servers, demo system and evals come in later milestones. Sections marked *planned* do not exist yet.
 
 ## Overview
 
@@ -102,7 +102,19 @@ tests/          unit and integration tests
 
 ## Getting started
 
-*Planned.* Setup steps will be added when the first part is implemented.
+You need Python 3.12 through [`uv`](https://docs.astral.sh/uv/), the Azure CLI, and access to an Azure OpenAI resource and an Azure AI Search service. `infra/` describes them in Bicep.
+
+```bash
+uv sync                                   # create .venv with Python 3.12 and dependencies
+cp .env.example .env                      # then fill in endpoints and keys in your editor
+uv run pytest                             # unit tests, no Azure needed
+uv run --env-file .env python -m ingestion           # index corpus/docs (add --recreate after a schema change)
+uv run --env-file .env python -m evals.m1_check      # ask the 10 milestone-1 questions
+uv run --env-file .env uvicorn api.app:app           # serve POST /chat and GET /health
+```
+
+Settings that are not secret (deployment names, limits, chunk size, search mode) live in `config/settings.toml`.
+The corpus and its sources are described in `corpus/MANIFEST.md`.
 
 ## Secrets
 

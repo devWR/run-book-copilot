@@ -34,6 +34,8 @@ addopts = "--import-mode=importlib"
 [tool.ruff]
 line-length = 100
 target-version = "py312"
+# The secrets hook and its tests predate the app and run on the system Python.
+extend-exclude = [".claude", "tests/hooks", "docs"]
 
 [tool.ruff.lint]
 select = ["E", "F", "I", "B", "UP"]
