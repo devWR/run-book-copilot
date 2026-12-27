@@ -83,6 +83,7 @@ def _failed(case: EvalCase, error: str, retrieval_only: bool) -> CaseResult:
         correct=False if case.answerable and not retrieval_only else None,
         refused_ok=False if not case.answerable else None,
         trap_outranked=False,
+        retrieved_chunk_ids=(),
         answer="",
         refusal_reason=None,
         judge_reason="",
@@ -95,6 +96,7 @@ def _retrieval_result(case: EvalCase, ids: list[str], headings: dict[str, str]) 
         "hit": document_hit(case, ids),
         "heading_hit": heading_hit(case, ids, headings),
         "trap_outranked": trap_outranked(case, ids),
+        "retrieved_chunk_ids": tuple(ids),
     }
 
 

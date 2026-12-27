@@ -23,6 +23,7 @@ class CaseResult:
     correct: bool | None
     refused_ok: bool | None
     trap_outranked: bool
+    retrieved_chunk_ids: tuple[str, ...]
     answer: str
     refusal_reason: str | None
     judge_reason: str

@@ -116,6 +116,7 @@ def setting(
             correct=i < correct,
             refused_ok=i < refused_ok,
             trap_outranked=False,
+            retrieved_chunk_ids=(),
             answer="",
             refusal_reason=None,
             judge_reason="",

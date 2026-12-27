@@ -44,7 +44,7 @@ def format_table(results: list[SettingResult], current: SettingKey, retrieval_on
     )
 
 
-def format_details(results: list[SettingResult]) -> str:
+def format_details(results: list[SettingResult], retrieval_only: bool) -> str:
     lines: list[str] = []
     for r in results:
         lines.append(f"== {r.key.max_chars} {r.key.mode}")
@@ -56,12 +56,20 @@ def format_details(results: list[SettingResult]) -> str:
                 ok = sum(c.refused_ok is True for c in cases)
                 lines.append(f"  {type_}: refused ok {ok}/{len(cases)}")
             else:
-                hit = sum(c.hit for c in cases)
-                correct = sum(c.correct is True for c in cases)
-                lines.append(f"  {type_}: hit@5 {hit}/{len(cases)}, correct {correct}/{len(cases)}")
+                line = f"  {type_}: hit@5 {sum(c.hit for c in cases)}/{len(cases)}"
+                if not retrieval_only:
+                    line += f", correct {sum(c.correct is True for c in cases)}/{len(cases)}"
+                lines.append(line)
         for c in r.cases:
-            if c.correct is False and c.error is None:
+            if c.error is None and c.case.answerable:
+                if not c.hit:
+                    lines.append(f"  missed {c.case.id}: no expected document in the top 5")
+                elif c.heading_hit is False:
+                    lines.append(f"  missed {c.case.id}: expected heading not in the top 5")
+            if c.error is None and c.correct is False:
                 lines.append(f"  failed {c.case.id}: {c.judge_reason or c.refusal_reason}")
+            if c.error is None and c.refused_ok is False:
+                lines.append(f"  failed {c.case.id}: answered an unanswerable question")
             if c.trap_outranked:
                 lines.append(f"  trap outranked in {c.case.id}")
             if c.refusal_reason == "no_valid_citation":
@@ -88,6 +96,7 @@ def write_output(results: list[SettingResult], directory: Path, now: datetime) -
                     "correct": c.correct,
                     "refused_ok": c.refused_ok,
                     "trap_outranked": c.trap_outranked,
+                    "retrieved_chunk_ids": list(c.retrieved_chunk_ids),
                     "answer": c.answer,
                     "refusal_reason": c.refusal_reason,
                     "judge_reason": c.judge_reason,

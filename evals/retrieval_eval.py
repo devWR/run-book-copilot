@@ -49,7 +49,7 @@ def run(
 
     print(format_table(done, current, retrieval_only))
     print()
-    print(format_details(done))
+    print(format_details(done, retrieval_only))
     path = write_output(done, output_dir, datetime.now())
     print(f"\nresults written to {path}")
 

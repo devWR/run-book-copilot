@@ -75,6 +75,7 @@ def setting(key=CURRENT, error=None, correct=True):
         correct=correct,
         refused_ok=None,
         trap_outranked=False,
+        retrieved_chunk_ids=(),
         answer="a",
         refusal_reason=None,
         judge_reason="",

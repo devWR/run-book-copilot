@@ -281,3 +281,17 @@ def test_retrieval_only_makes_no_chat_or_judge_calls(corpus):
         assert (case.correct, case.refused_ok) == (None, None)
         assert case.hit is True
         assert case.heading_hit is True
+
+
+def test_retrieved_chunk_ids_are_kept_in_rank_order_in_both_modes(corpus):
+    expected = tuple(c.chunk_id for c in runner._chunks(config(corpus, sizes=(300,)), 300))[:5]
+    for retrieval_only in (False, True):
+        results, *_ = grid(corpus, [ANSWERABLE], sizes=(300,), retrieval_only=retrieval_only)
+        assert results[0].cases[0].retrieved_chunk_ids == expected
+
+
+def test_errored_case_has_no_retrieved_chunk_ids(corpus):
+    bad = ModelOutputError("x")
+    llm = ScriptedLlm(answers=[bad, bad, bad, bad])
+    results, *_ = grid(corpus, [ANSWERABLE], llm=llm, sizes=(300,))
+    assert results[0].cases[0].retrieved_chunk_ids == ()
