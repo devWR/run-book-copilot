@@ -82,7 +82,6 @@ class ScriptedLlm(FakeLlm):
 class RecordingIndex(FakeIndex):
     def __init__(self):
         super().__init__()
-        self.ingested_sizes = 0
         self.recreations = 0
 
     def ensure_index(self, recreate=False):
@@ -127,6 +126,21 @@ def test_yields_every_size_and_mode(corpus):
     assert index.recreations == 2
 
 
+def test_each_size_is_ingested_once(corpus, monkeypatch):
+    sizes = []
+    real = runner.ingest
+    monkeypatch.setattr(
+        runner,
+        "ingest",
+        lambda d, llm, idx, chunking, b: (
+            sizes.append(chunking.max_chars),
+            real(d, llm, idx, chunking, b),
+        )[1],
+    )
+    grid(corpus, [ANSWERABLE, UNANSWERABLE])
+    assert sizes == [300, 600]
+
+
 def test_overlap_is_ten_percent(corpus, monkeypatch):
     seen = []
     real = runner.ingest
@@ -145,6 +159,8 @@ def test_wait_times_out():
 
     def sleep(s):
         sleeps.append(s)
+        # A broken deadline check would otherwise loop forever.
+        assert len(sleeps) < 20, "wait_until_ready ignored its deadline"
         now[0] += s
 
     with pytest.raises(IndexNotReady):
@@ -201,6 +217,15 @@ def test_invalid_model_output_is_an_error_not_a_refusal(corpus):
     case = results[0].cases[0]
     assert case.error == "ModelOutputError"
     assert case.correct is False
+
+
+def test_unanswerable_case_with_invalid_model_output_is_an_error(corpus):
+    bad = ModelOutputError("x")
+    llm = ScriptedLlm(answers=[bad, bad, bad, bad])
+    results, *_ = grid(corpus, [UNANSWERABLE], llm=llm, sizes=(300,))
+    case = results[0].cases[0]
+    assert case.error == "ModelOutputError"
+    assert case.refused_ok is False
 
 
 def test_failed_case_is_retried_once_at_the_end(corpus):
@@ -273,6 +298,31 @@ def test_index_is_dropped_when_the_consumer_stops_early(corpus):
     assert index.dropped
 
 
+class FailingDrop(RecordingIndex):
+    def drop_index(self):
+        raise ServiceRequestError("https://secret.example.com failed")
+
+
+def test_drop_failure_keeps_the_original_error_with_a_note(corpus):
+    broken = ScriptedLlm()
+    broken.max_calls = 0
+    with pytest.raises(CallLimitExceeded) as info:
+        list(run_grid(config(corpus), [ANSWERABLE], broken, ScriptedLlm(), FailingDrop()))
+    assert info.value.__notes__ == ["drop_index failed: ServiceRequestError"]
+
+
+def test_drop_failure_is_raised_when_nothing_else_failed(corpus):
+    with pytest.raises(ServiceRequestError):
+        list(run_grid(config(corpus), [ANSWERABLE], ScriptedLlm(), ScriptedLlm(), FailingDrop()))
+
+
+def test_drop_failure_on_early_close_is_raised(corpus):
+    gen = run_grid(config(corpus), [ANSWERABLE], ScriptedLlm(), ScriptedLlm(), FailingDrop())
+    next(gen)
+    with pytest.raises(ServiceRequestError):
+        gen.close()
+
+
 def test_retrieval_only_makes_no_chat_or_judge_calls(corpus):
     llm, judge = ScriptedLlm(), ScriptedLlm()
     results, *_ = grid(
@@ -289,7 +339,9 @@ def test_retrieval_only_makes_no_chat_or_judge_calls(corpus):
 
 
 def test_retrieved_chunk_ids_are_kept_in_rank_order_in_both_modes(corpus):
-    expected = tuple(c.chunk_id for c in runner._chunks(config(corpus, sizes=(300,)), 300))[:5]
+    expected = tuple(
+        c.chunk_id for c in runner._chunks(config(corpus, sizes=(300,)), runner._chunking(300))
+    )[:5]
     for retrieval_only in (False, True):
         results, *_ = grid(corpus, [ANSWERABLE], sizes=(300,), retrieval_only=retrieval_only)
         assert results[0].cases[0].retrieved_chunk_ids == expected

@@ -26,7 +26,7 @@ class EvalCase(BaseModel):
     @model_validator(mode="after")
     def _check_consistency(self) -> Self:
         if self.answerable:
-            if not self.expected_documents or not self.reference_answer:
+            if not self.expected_documents or not self.reference_answer.strip():
                 raise ValueError(
                     "an answerable case needs expected documents and a reference answer"
                 )

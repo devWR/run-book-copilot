@@ -184,3 +184,8 @@ def test_missing_current_is_rejected() -> None:
     other = SettingKey(1000, "vector")
     with pytest.raises(ValueError):
         choose_winner([setting(other, 30, 30)], CURRENT)
+
+
+def test_duplicate_keys_are_rejected() -> None:
+    with pytest.raises(ValueError, match="duplicate"):
+        choose_winner([setting(CURRENT, 30, 30), setting(CURRENT, 28, 30)], CURRENT)

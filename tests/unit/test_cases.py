@@ -39,6 +39,11 @@ def test_answerable_without_reference_answer_is_rejected() -> None:
         make(reference_answer="")
 
 
+def test_answerable_with_blank_reference_answer_is_rejected() -> None:
+    with pytest.raises(ValidationError):
+        make(reference_answer="   \n")
+
+
 def test_unanswerable_with_documents_is_rejected() -> None:
     with pytest.raises(ValidationError):
         make(type="unanswerable", reference_answer="")

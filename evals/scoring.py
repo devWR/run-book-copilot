@@ -5,7 +5,8 @@ from evals.cases import EvalCase
 from rag.models import CheckedAnswer
 
 CORRECT_REFUSALS = {"model_refused", "no_documents", "no_valid_citation"}
-# Differences up to this size are noise on 40 cases, so they do not unseat the current setting.
+# Differences up to this many cases are noise on a small dataset, so they do not unseat the
+# current setting.
 TOLERANCE = 2
 
 
@@ -93,6 +94,8 @@ def choose_winner(results: list[SettingResult], current: SettingKey) -> SettingK
     if any(r.errors for r in results):
         raise ValueError("cannot choose a winner while some cases have errors")
     by_key = {r.key: r for r in results}
+    if len(by_key) != len(results):
+        raise ValueError("duplicate setting keys in the results")
     if current not in by_key:
         raise ValueError("the current setting is missing from the results")
 

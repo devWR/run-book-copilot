@@ -2,7 +2,7 @@ import time
 from collections.abc import Callable, Iterator
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Protocol
+from typing import Protocol, TypedDict
 
 import openai
 from azure.core.exceptions import AzureError
@@ -66,12 +66,16 @@ def wait_until_ready(
         sleep(poll_s)
 
 
-def _chunks(config: GridConfig, max_chars: int) -> list[Chunk]:
+def _chunking(max_chars: int) -> ChunkingSettings:
+    return ChunkingSettings(max_chars=max_chars, overlap_chars=max_chars // 10)
+
+
+def _chunks(config: GridConfig, chunking: ChunkingSettings) -> list[Chunk]:
     chunks: list[Chunk] = []
     for path in sorted(config.corpus_dir.rglob("*.md")):
         document_id = path.relative_to(config.corpus_dir).as_posix()
         text = path.read_text(encoding="utf-8")
-        chunks.extend(chunk_document(document_id, text, max_chars, max_chars // 10))
+        chunks.extend(chunk_document(document_id, text, chunking.max_chars, chunking.overlap_chars))
     return chunks
 
 
@@ -91,7 +95,14 @@ def _failed(case: EvalCase, error: str, retrieval_only: bool) -> CaseResult:
     )
 
 
-def _retrieval_result(case: EvalCase, ids: list[str], headings: dict[str, str]) -> dict:
+class _RetrievalResult(TypedDict):
+    hit: bool
+    heading_hit: bool | None
+    trap_outranked: bool
+    retrieved_chunk_ids: tuple[str, ...]
+
+
+def _retrieval_result(case: EvalCase, ids: list[str], headings: dict[str, str]) -> _RetrievalResult:
     return {
         "hit": document_hit(case, ids),
         "heading_hit": heading_hit(case, ids, headings),
@@ -151,6 +162,12 @@ def _run_case(
     )
 
 
+def _filled(result: CaseResult | None) -> CaseResult:
+    if result is None:
+        raise RuntimeError("a case slot was left unfilled")
+    return result
+
+
 def _run_setting(
     key: SettingKey,
     config: GridConfig,
@@ -181,27 +198,33 @@ def _run_setting(
         error = attempt(i)
         if error is not None:
             results[i] = _failed(selected[i], error, config.retrieval_only)
-    return SettingResult(key=key, cases=[r for r in results if r is not None])
+    # Every slot is filled: a case either succeeded or got a failure result above.
+    return SettingResult(key=key, cases=[_filled(r) for r in results])
 
 
 def run_grid(
     config: GridConfig, cases: list[EvalCase], llm, judge_llm, index: DroppableIndex
 ) -> Iterator[SettingResult]:
+    failure: Exception | None = None
     try:
         for max_chars in config.chunk_sizes:
-            chunks = _chunks(config, max_chars)
+            chunking = _chunking(max_chars)
+            chunks = _chunks(config, chunking)
             headings = {c.chunk_id: c.heading_path for c in chunks}
             index.ensure_index(recreate=True)
-            ingest(
-                config.corpus_dir,
-                llm,
-                index,
-                ChunkingSettings(max_chars=max_chars, overlap_chars=max_chars // 10),
-                config.batch_size,
-            )
+            ingest(config.corpus_dir, llm, index, chunking, config.batch_size)
             wait_until_ready(index, {c.chunk_id for c in chunks})
             for mode in MODES:
                 key = SettingKey(max_chars=max_chars, mode=mode)
                 yield _run_setting(key, config, cases, headings, llm, judge_llm, index)
+    except Exception as error:
+        failure = error
+        raise
     finally:
-        index.drop_index()
+        try:
+            index.drop_index()
+        except AzureError as drop_error:
+            if failure is None:
+                raise
+            # Only the type: messages can contain endpoints.
+            failure.add_note(f"drop_index failed: {type(drop_error).__name__}")
