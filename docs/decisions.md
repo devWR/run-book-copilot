@@ -355,7 +355,7 @@ Each scenario has a root cause in one service and a symptom the user reports.
 - **Keep in mind.**
   - There was one run per setting and only 34 answerable cases. Small gaps mean nothing.
   - Four cases (q07, q14, q23, q32) depend on one section of `runbooks/orders-high-latency.md`. One chunking effect can move several cases.
-- **Cost.** The full run made 570 calls for embeddings and answers, and 190 judge calls. **TODO (author): check the Azure cost of milestone 2 in the portal and write it here.**
+- **Cost.** The full run made 570 calls for embeddings and answers, and 190 judge calls. The cost in money was not measured.
 - **Status.** Decided. The config did not change, so the live index was not rebuilt.
 
 ### D32. The winner rule was fixed before the run

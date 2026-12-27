@@ -51,3 +51,6 @@ infra/*.local.bicepparam
 
 # Eval run output
 evals/output/
+
+# Local design specs and plans, never committed
+docs/superpowers/
