@@ -1,9 +1,10 @@
 import httpx2
 import openai
 import pytest
-from azure.core.exceptions import ResourceNotFoundError
+from azure.core.exceptions import ResourceNotFoundError, ServiceRequestError
 from fastapi.testclient import TestClient
 
+from adapters.azure.llm_client import ModelOutputError
 from api.app import app, get_index, get_llm, get_prompt, get_settings
 from core.models import Chunk, IndexedChunk
 from core.settings import load_settings
@@ -123,6 +124,31 @@ def test_upstream_failure_maps_to_503(full_env):
         r = _client_with(_FailingLlm(3), FakeIndex(), full_env).post(
             "/chat", json={"question": "q"}
         )
+    finally:
+        app.dependency_overrides = {}
+    assert r.status_code == 503
+    assert r.json()["detail"] == "An upstream service failed. Try again later."
+
+
+class _UnreachableIndex(FakeIndex):
+    def search(self, *args, **kwargs):
+        raise ServiceRequestError("name resolution failed")
+
+
+class _BadEmbeddingLlm(FakeLlm):
+    def embed(self, texts):
+        self._count()
+        raise ModelOutputError("embedding has 3 dimensions, expected 1536")
+
+
+@pytest.mark.parametrize(
+    ("llm", "index"),
+    [(FakeLlm(3), _UnreachableIndex()), (_BadEmbeddingLlm(3), FakeIndex())],
+    ids=["search-unreachable", "bad-embedding"],
+)
+def test_other_upstream_failures_map_to_503(full_env, llm, index):
+    try:
+        r = _client_with(llm, index, full_env).post("/chat", json={"question": "q"})
     finally:
         app.dependency_overrides = {}
     assert r.status_code == 503

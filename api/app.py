@@ -4,11 +4,16 @@ from functools import lru_cache
 from typing import Annotated, Any
 
 import openai
-from azure.core.exceptions import HttpResponseError, ResourceNotFoundError
+from azure.core.exceptions import AzureError, ResourceNotFoundError
 from fastapi import Depends, FastAPI, HTTPException
 from pydantic import BaseModel, StringConstraints
 
-from adapters.azure.llm_client import CallLimitExceeded, LlmClient, build_sdk_client
+from adapters.azure.llm_client import (
+    CallLimitExceeded,
+    LlmClient,
+    ModelOutputError,
+    build_sdk_client,
+)
 from adapters.azure.vector_index import AzureVectorIndex
 from core.index import VectorIndex
 from core.settings import Settings, load_settings
@@ -98,7 +103,9 @@ def chat(
         raise HTTPException(
             status_code=503, detail="Search index not found. Run ingestion first."
         ) from None
-    except (openai.APIError, HttpResponseError):
+    # AzureError also covers connection failures, which are not HttpResponseError.
+    # ModelOutputError here can only come from embedding; answer parsing is retried.
+    except (openai.APIError, AzureError, ModelOutputError):
         logging.getLogger(__name__).exception("upstream call failed")
         raise HTTPException(
             status_code=503, detail="An upstream service failed. Try again later."
