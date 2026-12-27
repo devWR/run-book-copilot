@@ -2,32 +2,36 @@
 
 An on-call assistant for a platform team.
 
-An engineer asks "why is service X returning 503s?" and gets a grounded answer.
-The answer cites runbooks and past incidents.
-The assistant also queries live metrics, logs and traces to find evidence.
+An engineer asks "why is service X returning 503s?" and gets an answer that cites runbooks and service docs.
+Later milestones add an agent that also checks live metrics, logs and traces.
 
-> **Status:** milestones 1 and 2 done: ingestion, retrieval and cited answers through `POST /chat`, and a first eval set that compares chunk sizes and search modes.
-> The agent, MCP servers, demo system and agent evals come in later milestones. Sections marked *planned* do not exist yet.
+> **Status:** milestones 1 and 2 are done. You can ask questions through `POST /chat` and get cited answers from the documents.
+> The assistant does not see live telemetry yet. Sections marked *planned* do not exist yet.
 
-## Overview
+## What works today
 
-Runbook Copilot combines document search with live telemetry.
-Retrieval-augmented generation (RAG) finds the relevant runbooks and past incidents.
-An agent then checks metrics, logs and traces through read-only MCP tools.
-The answer cites its sources, and the system refuses when the sources do not support an answer.
-Evals score both retrieval and the agent's diagnoses against faults with a known root cause.
-Traces record cost and latency for every request.
+- **Ask a question.** `POST /chat` takes one question and returns one JSON answer. Each question stands alone: there is no chat history, no streaming and no web page of its own.
+- **Search the documents.** Hybrid search (keywords and vectors) finds the 5 best chunks in 40 documents: 25 written for this project and 15 public ones.
+- **Cite the sources.** Every answer quotes the documents. Code checks each quote against the retrieved text.
+- **Refuse.** If the documents do not support an answer, the system says so.
+- **Measure quality.** An eval of 40 labelled questions compares chunk sizes and search modes.
 
-The project runs against a demo system with injected faults and uses no real customer data.
+The documents describe a made-up shop with three services: `frontend`, `orders` and `payments`. Questions about anything else should be refused, unless a public document covers them (Kubernetes, Prometheus, OpenTelemetry, Jaeger, incident response).
 
-## What it does (planned)
+### Known limits
 
-1. **Ask.** `POST /chat` takes a question and returns an answer as one JSON body.
-2. **Retrieve.** The service searches runbooks, postmortems and architecture notes. It answers only from what it finds, with citations.
-3. **Investigate.** An agent calls read-only tools through MCP. Examples: a PromQL query for the error rate, a Loki log search, a Tempo trace search.
-4. **Refuse.** If the sources do not support an answer, the system says so and names what is missing.
-5. **Observe.** Every request produces a trace with token cost and latency.
-6. **Evaluate.** Eval runs score retrieval and answers against labelled questions (this part exists), and later agent diagnoses against faults with a known root cause.
+- **Do not follow an answer blindly.** Only 17 of 34 answerable questions were judged correct in the milestone 2 eval. The judge itself makes mistakes in both directions.
+- **Questions with several possible causes are the weakest.** At most 3 of 14 were judged correct in any setting. Answers tend to name one cause and leave out the others.
+- **Outdated documents can leak into answers.** Five documents are wrong on purpose. For example, an answer about an exhausted connection pool can quote `runbooks/db-connection-errors.md` (last reviewed in 2022), which says to raise the pool size to 200. That is more than Postgres accepts.
+- **A valid citation is not proof of a correct answer.** The check proves that the quote exists, not that the answer follows from it.
+
+## What comes next (planned)
+
+1. **Investigate.** An agent calls read-only tools through MCP. Examples: a PromQL query for the error rate, a Loki log search, a Tempo trace search.
+2. **Observe.** Every request produces a trace with token cost and latency.
+3. **Evaluate diagnoses.** Eval runs score the agent against faults with a known root cause.
+
+The project will run against a demo system with injected faults. It uses no real customer data.
 
 ## Architecture (planned)
 
@@ -58,13 +62,13 @@ The copilot's own telemetry goes to Langfuse, so the investigator is never confu
 |---|---|
 | Language | Python 3.12 |
 | LLM access | Azure OpenAI through the plain `openai` SDK |
-| Agent | A hand-written loop with step, token and repeat limits |
-| Tools | MCP servers, stdio first and remote HTTP later |
+| Agent (*planned*) | A hand-written loop with step, token and repeat limits |
+| Tools (*planned*) | MCP servers, stdio first and remote HTTP later |
 | Search | Azure AI Search, Free tier |
 | Evals | Own script for retrieval and answers; RAGAS and DeepEval *planned* |
-| LLM traces | OpenTelemetry and Langfuse Cloud |
-| Demo telemetry | `grafana/otel-lgtm` (Prometheus, Loki, Tempo, Grafana) |
-| Hosting | Azure Container Apps, scaled to zero when idle |
+| LLM traces (*planned*) | OpenTelemetry and Langfuse Cloud |
+| Demo telemetry (*planned*) | `grafana/otel-lgtm` (Prometheus, Loki, Tempo, Grafana) |
+| Hosting (*planned*) | Azure Container Apps, scaled to zero when idle |
 
 ## The demo system and its faults (planned)
 
@@ -132,14 +136,14 @@ tests/hooks/         tests for the Claude Code hook
 1. `POST /chat` receives the question. It must be 1 to 2000 characters, otherwise the API returns 422.
 2. The question is embedded and sent to Azure AI Search as a hybrid query (keywords plus 50 vector candidates), which returns the top 5 chunks.
 3. The model gets the chunks and returns a structured answer that quotes them.
-4. `rag/citations.py` checks each quote word for word against the chunks retrieved for this request. An answer with no valid citation becomes a refusal.
+4. `rag/citations.py` checks each quote against the chunks retrieved for this request. The words must match exactly; formatting is ignored, and `...` may replace skipped text. An answer with no valid citation becomes a refusal.
 5. A request uses at most 3 model calls. Azure failures return 503 with a short message.
 
 ## Scope limits
 
 - Telemetry tools are read-only. There are no write tools.
 - No real customer data. All documents are public or written for this project.
-- One tenant, no billing, no UI beyond a simple chat page or CLI.
+- One tenant, no billing, no UI beyond a simple chat page or CLI (neither exists yet).
 - A budget of 50 USD for Azure. An Azure budget only sends alerts, so the code also counts model calls and stops eval runs that exceed a limit.
 
 ## Getting started
@@ -168,19 +172,11 @@ uv run ruff check . && uv run ruff format --check .
 # 4. Index the documents in corpus/docs (safe to re-run; add --recreate after a schema or embedding change)
 uv run --env-file .env python -m ingestion
 
-# 5. Ask the 10 milestone-1 questions and check the answers
-uv run --env-file .env python -m evals.m1_check
-
-# 6. Start the API on http://127.0.0.1:8000
+# 5. Start the API on http://127.0.0.1:8000
 uv run --env-file .env uvicorn api.app:app
-
-# 7. Optional: compare chunk sizes and search modes on the 40 eval cases
-uv run --env-file .env python -m evals.retrieval_eval
 ```
 
-Step 7 uses its own index, `runbooks-eval`, and deletes it at the end. The live index is not touched.
-A full run makes about 760 model calls. Add `--retrieval-only` to skip the answers and the judge.
-The results of milestone 2 are in `docs/decisions.md` (D31).
+Open `http://127.0.0.1:8000/docs` to try the API in the browser, or use `curl`.
 
 Ask a question:
 
@@ -204,7 +200,57 @@ The response looks like this:
 ```
 
 When the documents don't support an answer, `answerable` is `false` and `refusal_reason` says why.
-`GET /health` returns `{"status": "ok"}` and needs no configuration.
+`GET /health` returns `{"status": "ok"}` and needs no configuration. It does not check Azure.
+
+If something goes wrong:
+
+| Response | Meaning |
+|---|---|
+| 422 | The question is empty or longer than 2000 characters |
+| 503 "Search index not found" | Run the ingestion (step 4) |
+| 503 "An upstream service failed" | Azure OpenAI or Azure AI Search failed; the API log has the details |
+
+### Check that it works
+
+Start with the cheapest check. Each one covers more than the one before.
+
+| Check | Command | What to expect |
+|---|---|---|
+| Code | `uv run pytest` | All tests pass. No Azure needed |
+| Answers | `uv run --env-file .env python -m evals.m1_check` | `auto: 10/10 passed`, about 20 model calls |
+| Search | `uv run --env-file .env python -m evals.retrieval_eval --retrieval-only` | hit@5 of 30/34 on the row marked `<- current`, about 290 embedding calls |
+| Full eval | `uv run --env-file .env python -m evals.retrieval_eval` | The table below, about 760 model calls |
+
+`m1_check` only checks that an answer cites an expected document, or that it refuses. It always exits with 0, so read the last line. Read the answers too: it cannot tell whether they are correct.
+
+Also ask a few questions by hand:
+
+| Question | Expected |
+|---|---|
+| "Which index does the orders order-history query depend on?" | An answer that names `orders_customer_id_idx`, with a citation |
+| "Why is checkout slow?" | An answer that points to `orders`, with citations |
+| "What is the CEO phone number?" | A refusal: `answerable` is `false` and there are no citations |
+
+### Eval results
+
+Milestone 2 compared 3 chunk sizes and 2 search modes. The first row is the live configuration, and it won.
+
+| Chunk size | Search | Right document in top 5 | Judged correct | Refused correctly |
+|---|---|---|---|---|
+| **2000** | **hybrid** | **30/34** | **17/34** | **6/6** |
+| 2000 | vector | 26/34 | 14/34 | 6/6 |
+| 800 | hybrid | 28/34 | 15/34 | 6/6 |
+| 800 | vector | 27/34 | 13/34 | 6/6 |
+| 300 | hybrid | 27/34 | 14/34 | 6/6 |
+| 300 | vector | 27/34 | 15/34 | 6/6 |
+
+There was one run per setting, so gaps of 1 or 2 mean nothing. The reasoning is in `docs/decisions.md` (D31 to D35).
+
+Notes on running the eval:
+- It uses its own index, `runbooks-eval`, and deletes it at the end. The live index is not touched.
+- Run one eval at a time, because all runs share that index. A run stops if it sees that the index changed.
+- Results go to `evals/output/`. If a run stops early, or you press Ctrl+C, the finished settings are still saved.
+- `chunking.max_chars` must be one of `eval.chunk_sizes`, and `chunking.overlap_chars` must be 10% of it. Otherwise the eval refuses to start.
 
 Other commands:
 - `uv run python -m scripts.import_public_docs` re-downloads `corpus/docs/public`. Ingest again afterwards.
