@@ -4,7 +4,12 @@ from functools import partial
 import httpx
 import openai
 import pytest
-from azure.core.exceptions import ServiceRequestError
+from azure.core.exceptions import (
+    ClientAuthenticationError,
+    HttpResponseError,
+    ResourceNotFoundError,
+    ServiceRequestError,
+)
 
 import evals.runner as runner
 from adapters.azure.llm_client import CallLimitExceeded, ModelOutputError
@@ -13,6 +18,7 @@ from evals.cases import EvalCase
 from evals.judge import Verdict
 from evals.runner import (
     GridConfig,
+    IndexChanged,
     IndexDropFailed,
     IndexNotReady,
     run_grid,
@@ -308,6 +314,67 @@ def test_judge_error_retries_whole_case(corpus):
     assert case.judge_reason == "r"
 
 
+def openai_error(cls, status):
+    request = httpx.Request("POST", "https://x.example.com")
+    return cls("m", response=httpx.Response(status, request=request), body=None)
+
+
+def search_error(cls, status):
+    error = cls("m")
+    error.status_code = status
+    return error
+
+
+@pytest.mark.parametrize(
+    "error",
+    [
+        openai_error(openai.AuthenticationError, 401),
+        openai_error(openai.PermissionDeniedError, 403),
+        openai_error(openai.NotFoundError, 404),
+        search_error(ClientAuthenticationError, 401),
+        search_error(HttpResponseError, 403),
+        search_error(ResourceNotFoundError, 404),
+    ],
+)
+def test_permanent_error_stops_the_grid_at_the_first_case(corpus, error):
+    judge = ScriptedLlm(verdicts=[error])
+    index = RecordingIndex()
+    with pytest.raises(type(error)):
+        list(run_grid(config(corpus), [ANSWERABLE, ANSWERABLE], ScriptedLlm(), judge, index))
+    assert judge.chat_calls == 1
+    assert index.dropped
+
+
+@pytest.mark.parametrize(
+    "error",
+    [
+        openai_error(openai.RateLimitError, 429),
+        openai_error(openai.InternalServerError, 500),
+        search_error(HttpResponseError, 503),
+    ],
+)
+def test_temporary_error_is_retried(corpus, error):
+    judge = ScriptedLlm(verdicts=[error])
+    results, *_ = grid(corpus, [ANSWERABLE], judge=judge, sizes=(300,))
+    assert results[0].cases[0].error is None
+
+
+def test_grid_stops_when_another_run_replaces_the_index(corpus):
+    class Replaced(RecordingIndex):
+        def search(self, text, vector, k, mode):
+            hits = super().search(text, vector, k, mode)
+            if mode == "vector":
+                self.chunks.pop(next(iter(self.chunks)))
+            return hits
+
+    out = []
+    with pytest.raises(IndexChanged):
+        for r in run_grid(config(corpus), [ANSWERABLE], ScriptedLlm(), ScriptedLlm(), Replaced()):
+            out.append(r.key)
+    # The setting that was running when the index changed is not reported.
+    assert [(k.max_chars, k.mode) for k in out] == [(300, "hybrid")]
+
+
 def test_call_limit_stops_the_grid(corpus):
     judge = ScriptedLlm(verdicts=[CallLimitExceeded("limit")])
     llm = ScriptedLlm()
@@ -403,7 +470,7 @@ def test_retrieval_only_makes_no_chat_or_judge_calls(corpus):
 
 def test_retrieved_chunk_ids_are_kept_in_rank_order_in_both_modes(corpus):
     expected = tuple(
-        c.chunk_id for c in runner._chunks(config(corpus, sizes=(300,)), runner._chunking(300))
+        c.chunk_id for c in runner._chunks(config(corpus, sizes=(300,)), runner.grid_chunking(300))
     )[:5]
     for retrieval_only in (False, True):
         results, *_ = grid(corpus, [ANSWERABLE], sizes=(300,), retrieval_only=retrieval_only)

@@ -8,13 +8,13 @@ from core.settings import Settings, SettingsError
 from evals import retrieval_eval
 from evals.cases import EvalCase
 from evals.retrieval_eval import check_config, run
-from evals.runner import DROP_FAILED_NOTE, IndexDropFailed
+from evals.runner import DROP_FAILED_NOTE, IndexChanged, IndexDropFailed
 from evals.scoring import CaseResult, SettingKey, SettingResult
 
 CURRENT = SettingKey(2000, "hybrid")
 
 
-def make_settings(eval_index="runbooks-eval", sizes=(300, 800, 2000), live="runbooks"):
+def make_settings(eval_index="runbooks-eval", sizes=(300, 800, 2000), live="runbooks", overlap=200):
     return Settings.model_validate(
         {
             "azure_openai": {
@@ -33,7 +33,7 @@ def make_settings(eval_index="runbooks-eval", sizes=(300, 800, 2000), live="runb
                 "top_k": 5,
                 "vector_candidates": 50,
             },
-            "chunking": {"max_chars": 2000, "overlap_chars": 200},
+            "chunking": {"max_chars": 2000, "overlap_chars": overlap},
             "limits": {"chat_max_calls": 3, "ingestion_max_calls": 60},
             "ingestion": {"corpus_dir": "corpus/docs", "embed_batch_size": 16},
             "answer": {"temperature": 0.0},
@@ -61,6 +61,11 @@ def test_check_config_rejects_eval_index_equal_to_live(eval_index):
 def test_check_config_rejects_current_size_missing():
     with pytest.raises(SettingsError, match="chunk"):
         check_config(make_settings(sizes=(300, 800)))
+
+
+def test_check_config_rejects_a_live_overlap_the_grid_does_not_use():
+    with pytest.raises(SettingsError, match="overlap"):
+        check_config(make_settings(overlap=400))
 
 
 def setting(key=CURRENT, error=None, correct=True):
@@ -91,7 +96,7 @@ def setting(key=CURRENT, error=None, correct=True):
 
 def grid(*items):
     for item in items:
-        if isinstance(item, Exception):
+        if isinstance(item, BaseException):
             raise item
         yield item
 
@@ -123,7 +128,7 @@ def test_run_stops_on_call_limit(tmp_path, capsys):
     assert len(list(tmp_path.glob("*.jsonl"))) == 1
 
 
-@pytest.mark.parametrize("error", [IndexOperationError, ModelOutputError])
+@pytest.mark.parametrize("error", [IndexOperationError, ModelOutputError, IndexChanged])
 def test_run_keeps_finished_results_on_index_and_embedding_errors(tmp_path, capsys, error):
     code = run(
         grid(setting(CURRENT), error("https://secret.example.com")), CURRENT, False, tmp_path
@@ -203,9 +208,24 @@ def test_run_retrieval_only_names_no_winner(tmp_path, capsys):
     assert "winner:" not in out.lower()
 
 
-def test_run_other_exception_propagates(tmp_path):
-    with pytest.raises(KeyError):
-        run(grid(setting(CURRENT), KeyError("x")), CURRENT, False, tmp_path)
+@pytest.mark.parametrize("error", [KeyboardInterrupt, KeyError])
+def test_run_saves_finished_settings_before_an_unexpected_stop(tmp_path, capsys, error):
+    stop = with_notes(error("https://secret.example.com"), DROP_NOTE)
+    with pytest.raises(error):
+        run(grid(setting(CURRENT), stop), CURRENT, False, tmp_path)
+    out = capsys.readouterr().out
+    assert "2000" in out
+    assert f"run stopped early: {error.__name__}; no winner" in out
+    assert "winner:" not in out
+    assert "eval index may still exist" in out
+    assert "example.com" not in out
+    assert len(list(tmp_path.glob("*.jsonl"))) == 1
+
+
+def test_run_propagates_an_unexpected_stop_when_nothing_finished(tmp_path):
+    with pytest.raises(KeyboardInterrupt):
+        run(grid(KeyboardInterrupt()), CURRENT, False, tmp_path)
+    assert not list(tmp_path.glob("*.jsonl"))
 
 
 def test_wire_never_points_at_the_live_index():

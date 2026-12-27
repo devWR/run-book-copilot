@@ -21,13 +21,22 @@ from core.settings import Settings, SettingsError, load_settings
 from evals.cases import load_cases
 from evals.judge import load_judge_prompt
 from evals.report import format_details, format_table, write_output
-from evals.runner import DROP_FAILED_NOTE, GridConfig, IndexDropFailed, IndexNotReady, run_grid
+from evals.runner import (
+    DROP_FAILED_NOTE,
+    GridConfig,
+    IndexChanged,
+    IndexDropFailed,
+    IndexNotReady,
+    grid_chunking,
+    run_grid,
+)
 from evals.scoring import SettingKey, SettingResult, choose_winner
 from rag.answering import load_prompt
 
 OUTPUT_DIR = Path(__file__).parent / "output"
 _STOPPED_BY = (
     CallLimitExceeded,
+    IndexChanged,
     IndexDropFailed,
     IndexNotReady,
     IndexOperationError,
@@ -44,6 +53,12 @@ def check_config(settings: Settings) -> None:
         raise SettingsError("eval.index_name must differ from search.index_name")
     if settings.chunking.max_chars not in settings.eval.chunk_sizes:
         raise SettingsError("chunking.max_chars must be one of eval.chunk_sizes")
+    # Otherwise the row marked as current would measure a setting that is not live.
+    expected_overlap = grid_chunking(settings.chunking.max_chars).overlap_chars
+    if settings.chunking.overlap_chars != expected_overlap:
+        raise SettingsError(
+            f"chunking.overlap_chars must be {expected_overlap}: the eval uses 10% of max_chars"
+        )
 
 
 @dataclass(frozen=True)
@@ -108,18 +123,31 @@ def run(
     output_dir: Path,
 ) -> int:
     done: list[SettingResult] = []
-    stopped: str | None = None
-    only_drop_failed = False
-    drop_notes: list[str] = []
+    stop: BaseException | None = None
     try:
         for result in results:
             done.append(result)
-    except _STOPPED_BY as e:
-        # Only the type: messages can contain endpoints.
-        stopped = type(e).__name__
-        only_drop_failed = isinstance(e, IndexDropFailed)
-        # Only our own notes: a note added by a library could contain an endpoint.
-        drop_notes = [n for n in getattr(e, "__notes__", []) if n.startswith(DROP_FAILED_NOTE)]
+    except BaseException as e:
+        # Even Ctrl+C must not lose finished settings: each one cost paid model calls.
+        stop = e
+    code = _report(done, stop, current, retrieval_only, output_dir)
+    if stop is not None and not isinstance(stop, _STOPPED_BY):
+        raise stop
+    return code
+
+
+def _report(
+    done: list[SettingResult],
+    stop: BaseException | None,
+    current: SettingKey,
+    retrieval_only: bool,
+    output_dir: Path,
+) -> int:
+    # Only the type: messages can contain endpoints.
+    stopped = type(stop).__name__ if stop is not None else None
+    only_drop_failed = isinstance(stop, IndexDropFailed)
+    # Only our own notes: a note added by a library could contain an endpoint.
+    drop_notes = [n for n in getattr(stop, "__notes__", []) if n.startswith(DROP_FAILED_NOTE)]
 
     if not done:
         print(f"nothing finished{f' ({stopped})' if stopped else ''}")

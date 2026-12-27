@@ -5,7 +5,7 @@ from pathlib import Path
 from typing import Protocol, TypedDict
 
 import openai
-from azure.core.exceptions import AzureError
+from azure.core.exceptions import AzureError, HttpResponseError
 
 from adapters.azure.llm_client import ModelOutputError
 from core.index import VectorIndex
@@ -29,10 +29,16 @@ from rag.answering import answer_question
 MODES: tuple[SearchMode, ...] = ("hybrid", "vector")
 # CallLimitExceeded is deliberately absent: it must stop the grid, not fail one case.
 _CASE_ERRORS = (openai.APIError, AzureError, ModelOutputError)
+# Bad key, no permission, missing deployment or index: no retry or later case can succeed.
+_PERMANENT_STATUS = frozenset({401, 403, 404})
 DROP_FAILED_NOTE = "drop_index failed: "
 
 
 class IndexNotReady(RuntimeError):
+    pass
+
+
+class IndexChanged(RuntimeError):
     pass
 
 
@@ -71,7 +77,7 @@ def wait_until_ready(
         sleep(poll_s)
 
 
-def _chunking(max_chars: int) -> ChunkingSettings:
+def grid_chunking(max_chars: int) -> ChunkingSettings:
     return ChunkingSettings(max_chars=max_chars, overlap_chars=max_chars // 10)
 
 
@@ -167,6 +173,13 @@ def _run_case(
     )
 
 
+def _is_permanent(error: Exception) -> bool:
+    return (
+        isinstance(error, openai.APIStatusError | HttpResponseError)
+        and error.status_code in _PERMANENT_STATUS
+    )
+
+
 def _filled(result: CaseResult | None) -> CaseResult:
     if result is None:
         raise RuntimeError("a case slot was left unfilled")
@@ -192,6 +205,8 @@ def _run_setting(
         try:
             results[i] = _run_case(selected[i], config, search, headings, llm, judge_llm, index)
         except _CASE_ERRORS as e:
+            if _is_permanent(e):
+                raise
             return type(e).__name__
         return None
 
@@ -213,15 +228,20 @@ def run_grid(
     failure: BaseException | None = None
     try:
         for max_chars in config.chunk_sizes:
-            chunking = _chunking(max_chars)
+            chunking = grid_chunking(max_chars)
             chunks = _chunks(config, chunking)
             headings = {c.chunk_id: c.heading_path for c in chunks}
             index.ensure_index(recreate=True)
             ingest(config.corpus_dir, llm, index, chunking, config.batch_size)
-            wait_until_ready(index, {c.chunk_id for c in chunks})
+            expected = set(headings)
+            wait_until_ready(index, expected)
             for mode in MODES:
                 key = SettingKey(max_chars=max_chars, mode=mode)
-                yield _run_setting(key, config, cases, headings, llm, judge_llm, index)
+                result = _run_setting(key, config, cases, headings, llm, judge_llm, index)
+                # Every run uses the same index name, so a second run could have replaced it.
+                if index.list_chunk_ids() != expected:
+                    raise IndexChanged("the eval index changed during a setting")
+                yield result
     except GeneratorExit:
         # The caller stopped early; there is no error to attach a note to.
         raise
