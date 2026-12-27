@@ -16,6 +16,7 @@ _LINK = re.compile(r"\[([^\]]*)\]\([^)]*\)")
 _LINE_MARKER = re.compile(r"^\s*(?:[#>]+|[-*+]|\d+\.)\s+", re.MULTILINE)
 _INLINE_MARKUP = re.compile(r"[*_`]")
 _WHITESPACE = re.compile(r"\s+")
+_ELLIPSIS = re.compile(r"\.{3}|…")
 
 
 def normalise(text: str) -> str:
@@ -25,6 +26,20 @@ def normalise(text: str) -> str:
     text = _LINE_MARKER.sub("", text)
     text = _INLINE_MARKUP.sub("", text)
     return _WHITESPACE.sub(" ", text).strip()
+
+
+def _quote_in(quote: str, normalised_text: str) -> bool:
+    # Models shorten long quotes with an ellipsis; each fragment must still be verbatim, in order.
+    fragments = [f for f in (normalise(part) for part in _ELLIPSIS.split(quote)) if f]
+    if not fragments:
+        return False
+    position = 0
+    for fragment in fragments:
+        found = normalised_text.find(fragment, position)
+        if found < 0:
+            return False
+        position = found + len(fragment)
+    return True
 
 
 def refusal(reason: RefusalReason) -> CheckedAnswer:
@@ -46,7 +61,10 @@ def check_answer(answer: ModelAnswer, retrieved: Mapping[str, str]) -> CheckedAn
         quote = normalise(citation.quote)
         if not quote or chunk_id not in retrieved:
             continue
-        if quote not in normalise(retrieved[chunk_id]) or (chunk_id, quote) in seen:
+        if (
+            not _quote_in(citation.quote, normalise(retrieved[chunk_id]))
+            or (chunk_id, quote) in seen
+        ):
             continue
         seen.add((chunk_id, quote))
         valid.append(Citation(chunk_id=chunk_id, quote=citation.quote))

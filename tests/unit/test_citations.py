@@ -74,3 +74,15 @@ def test_refusal_texts():
     )
     r = refusal("no_valid_citation")
     assert r.answer == NO_CITATION and not r.answerable and r.citations == []
+
+
+def test_elided_quote_matches_when_each_fragment_is_in_chunk_in_order():
+    q = "Restart the **orders** pod...Check spans first."
+    assert check_answer(_answer((CID, q)), RET).answerable
+    assert check_answer(_answer((CID, "restart the orders pod … check spans")), RET).answerable
+
+
+def test_elided_quote_rejected_when_a_fragment_is_missing_or_out_of_order():
+    assert not check_answer(_answer((CID, "restart the orders pod...delete it")), RET).answerable
+    assert not check_answer(_answer((CID, "check spans...restart the orders pod")), RET).answerable
+    assert not check_answer(_answer((CID, "...")), RET).answerable
