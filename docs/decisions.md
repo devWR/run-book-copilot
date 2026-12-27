@@ -297,7 +297,7 @@ Each scenario has a root cause in one service and a symptom the user reports.
 - **Decision.** `mode = "hybrid"`: BM25 plus a vector query, fused by Azure with reciprocal rank fusion. Scores are RRF values around 0.016 to 0.033, not similarities.
 - **Alternatives.** Vector-only, if hybrid had failed on Free.
 - **Why.** A throwaway test confirmed hybrid works on Free. Milestone 2 compared it with vector-only: hybrid was better at 2000 characters, but only after a fix (D31, D33).
-- **Status.** Decided. Confirmed in milestone 2 for the current chunk size.
+- **Status.** Decided. Kept in milestone 2 for the current chunk size. The evidence is one run and a judge that is not calibrated (D34).
 
 ### D26. Index key is the base64 of the chunk id
 - **Decision.** The search key is the URL-safe base64 of the chunk id. `chunk_id` is stored as its own field.
@@ -373,21 +373,48 @@ Each scenario has a root cause in one service and a symptom the user reports.
 - **What failed.** The first run scored retrieval only. Hybrid and vector had the same hit@5 at every chunk size: 27, 27 and 26 of 34. At 2000 they returned the same 5 chunks for 33 of 34 questions.
 - **Cause.** Hybrid asked for only 5 vector candidates, the same number as `top_k`. Reciprocal rank fusion adds the scores from both lists. A chunk found by both searches nearly always beats a chunk found by keywords only, so the 5 vector results filled the top 5.
 - **Alternatives.** Keep 5 and record it as a known limit. Try several values and keep the best one.
-- **Why.** At 2000, hybrid went from 26 to 30 of 34. Microsoft's [hybrid query guide](https://learn.microsoft.com/azure/search/hybrid-search-how-to-query) says to start with `k` from 30 to 50. The value was not tuned on the eval questions, because that would fit it to them.
-- **Keep in mind.** All unit tests passed with the bug, because they use a fake index. Only a run against the real index showed it.
+- **Why.** Microsoft's [hybrid query guide](https://learn.microsoft.com/azure/search/hybrid-search-how-to-query) says to start with `k` from 30 to 50. Before the change was approved, one test on these same questions compared 5 with 50 candidates at 2000 characters: 26 against 30 of 34. No other value was tried, because picking the best of several would fit the value to these questions.
+- **Result.** Hybrid search before and after the change:
+
+| Chunk size | hit@5 with 5 | hit@5 with 50 | heading@5 with 5 | heading@5 with 50 |
+|---|---|---|---|---|
+| 300 | 27/34 | 27/34 | 7/10 | 5/10 |
+| 800 | 27/34 | 28/34 | 6/10 | 6/10 |
+| 2000 | 26/34 | 30/34 | 6/10 | 6/10 |
+
+- **Keep in mind.**
+  - The clear gain is only at 2000. At 300 and 800 the hits hardly changed, and at 300 the heading hits fell.
+  - The value was accepted and then measured on the same questions. The gain is not proven on new questions.
+  - All unit tests passed with the bug, because they use a fake index. Only a run against the real index showed it.
 - **Status.** Decided.
 
 ### D34. The judge: `gpt-4o`, correct or incorrect, not calibrated
 - **Decision.** The judge compares each answer with a reference answer. It returns a short reason, then correct or incorrect. It does not see the chunks or the citations. A refusal on an answerable question is incorrect without a judge call. Code checks the refusals on unanswerable questions.
 - **Alternatives.** Score answers only for the current setting and the best one on hit rate. Calibrate the judge first.
 - **Why.** Hit rate shows that the right document was found, not that the answer is right. Judging all settings can also separate them when hit rates tie. Calibration was planned for a later milestone.
-- **Check.** The AI assistant that ran the evals read 21 verdicts: 8 passes and 13 fails.
-  - All 8 passes were right.
+- **First check.** The AI assistant that ran the evals read 21 verdicts: 8 of the 88 passes and 13 of the 102 fails that the judge decided.
+  - It found no error in the 8 passes.
   - 5 fails were clearly too strict, and 1 was borderline. Three of the 5 punished extra detail, which the judge prompt allows. Two rejected a check that the answer did give.
-  - The 5 are spread over four settings. Correcting them does not change the winner.
+- **Final review.** AI reviewers found more errors, in both directions.
+  - 6 passes were wrong. 300 hybrid q15 lacks the limit "pool size times replicas under 60", and the judge failed close answers at 800 and 2000 hybrid for that. q07 lacks the handler and payments spans at 300, 800 and 2000 vector, and the payments span at 800 hybrid. 300 vector q30 does not name slow queries as a cause.
+  - 2 more fails were wrong. q28 at 300 and 2000 vector names all three causes and splits them by status code.
+  - 1 more fail was borderline. The judge said that 2000 hybrid q32 does not mention a configuration change, but it does. The answer still does not say how to tell the two causes apart.
+- **Effect on the winner.** None. Correcting the 13 clear errors gives these correct answers:
+
+| Setting | Judge | Corrected |
+|---|---|---|
+| 300 hybrid | 14 | 14 |
+| 300 vector | 15 | 14 |
+| 800 hybrid | 15 | 16 |
+| 800 vector | 13 | 13 |
+| 2000 hybrid (current) | 17 | 18 |
+| 2000 vector | 14 | 14 |
+
+The rule in D32 still keeps 2000 hybrid. Counting the 2 borderline fails as correct does not change that.
 - **Keep in mind.**
-  - This was not a check by a person, and it covered 13 of the 102 fails that the judge decided. It is not a calibration.
-  - Use the scores to compare settings. They probably understate the absolute accuracy.
+  - These were not checks by a person, and most verdicts were not checked. This is not a calibration.
+  - The judge makes errors in both directions. The direction of the bias is not known, so the scores may be too low or too high.
+  - Use the scores to compare settings, not as absolute accuracy.
   - The judge prompt says that a person reviewed the reference answer. That is not true for all cases (D35). Fix the wording when the judge is calibrated.
 - **Status.** Decided for comparing settings. Calibration against hand labels comes later (D14).
 
