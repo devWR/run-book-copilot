@@ -11,9 +11,8 @@ Keep the language plain and short.
 
 - Never ask the developer to paste a key, token or connection string into the chat.
 - Never read, print or echo the contents of `.env` or any other `.env*` file, including `.env.example` (a hook and a deny rule block it). Get variable names from the table in step 5. Tell the developer to edit `.env` in their own editor.
-- Never run a command that prints a key, secret or token. Examples: `az cognitiveservices account keys list`, `az search admin-key show`, `az search admin-key list` and `az account get-access-token`.
-- Do not install software or create Azure resources without an explicit yes for that action.
-- Never deploy `infra/` or delete Azure resources without an explicit yes for that action. Always show what-if first.
+- Never run a command that prints a key, secret or token. Examples: `az cognitiveservices account keys list`, `az search admin-key show`, `az search query-key list` and `az account get-access-token`.
+- Do not install software, create, deploy or delete Azure resources (including deploying `infra/`) without an explicit yes for that action. Show what-if before any deploy.
 - Say what a step costs before you run it. Tokens and deployments cost money. The AI Search Free tier does not.
 - Interactive logins need the developer's terminal. Tell them to type `! <command>` in the prompt so the output lands in the conversation.
 - If a step fails, show the shortest error line that explains it and suggest one fix. Do not retry in a loop.
@@ -60,7 +59,7 @@ Resource names are not in the repo. They are in `infra/main.local.bicepparam`, w
 Check read-only with `az`, using names the developer gave you: the resource group, the OpenAI account and its deployments (`az cognitiveservices account deployment list`), and the Search service (`az search service show`, expect `sku: free`).
 
 If something is missing, explain what it is and what it costs. Create it with the Bicep, not by hand:
-1. `cp infra/main.example.bicepparam infra/main.local.bicepparam`. The developer fills in real values in their editor.
+1. Only if `infra/main.local.bicepparam` does not exist: `cp -n infra/main.example.bicepparam infra/main.local.bicepparam`. Never overwrite an existing one. The developer fills in real values in their editor.
 2. `az bicep build --file infra/main.bicep --stdout > /dev/null`.
 3. `az deployment group what-if -g <resource-group> --template-file infra/main.bicep --parameters infra/main.local.bicepparam`. Show the changes. `currentCapacity` shown as a delete on the model deployments is known noise.
 4. Deploy with `az deployment group create` only after the developer says yes to the what-if.
@@ -100,8 +99,8 @@ Run the checks in this order. Stop at the first failure.
 
 1. Free, no Azure: `uv run pytest`, `uv run ruff check .` and `uv run ruff format --check .`.
 2. Free, no Azure: `python3 -m unittest discover -s tests -t .` (the secrets hook tests).
-3. Costs a little. Ask first. Indexes the 40 documents in `corpus/docs`: `uv run --env-file .env python -m ingestion`. It makes about 18 embedding calls, and it is safe to re-run. Expect about 281 chunks.
-4. Costs a little. Ask first. Asks 10 questions: `uv run --env-file .env python -m evals.m1_check`. It makes about 20 model calls. Expect `auto: 10/10 passed`. The developer reads the answers to judge them. The script only checks the citations.
+3. Costs a little. Ask first. Indexes the 40 documents in `corpus/docs`: `uv run --env-file .env python -m ingestion`. It makes roughly 20 embedding calls, and it is safe to re-run. The report prints the chunk count. It was 281 for the original corpus and changes when documents change.
+4. Costs a little. Ask first. Asks 10 questions: `uv run --env-file .env python -m evals.m1_check`. It makes about 20 model calls (2 per question). Expect `auto: 10/10 passed`. The developer reads the answers to judge them. The script only checks the citations.
 5. Optional: start the API with `uv run --env-file .env uvicorn api.app:app` and ask one question with `curl` (see "Getting started" in `README.md`). Stop the server afterwards.
 
 If a step fails:
