@@ -1,11 +1,11 @@
 import re
 
 import pytest
-from fakes import FakeIndex
 
 from adapters.azure.vector_index import decode_key, encode_key
 from core.index import VectorIndex
 from core.models import Chunk, IndexedChunk
+from fakes import FakeIndex
 
 
 @pytest.mark.parametrize(
