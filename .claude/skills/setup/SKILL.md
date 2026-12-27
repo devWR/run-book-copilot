@@ -10,9 +10,10 @@ Keep the language plain and short.
 ## Rules
 
 - Never ask the developer to paste a key, token or connection string into the chat.
-- Never read, print or echo the contents of `.env`. Tell the developer to edit it in their own editor.
-- Never run a command that prints a key, secret or token. Examples: `az cognitiveservices account keys list`, `az search admin-key show` and `az account get-access-token`.
+- Never read, print or echo the contents of `.env` or any other `.env*` file, including `.env.example` (a hook and a deny rule block it). Get variable names from the table in step 5. Tell the developer to edit `.env` in their own editor.
+- Never run a command that prints a key, secret or token. Examples: `az cognitiveservices account keys list`, `az search admin-key show`, `az search admin-key list` and `az account get-access-token`.
 - Do not install software or create Azure resources without an explicit yes for that action.
+- Never deploy `infra/` or delete Azure resources without an explicit yes for that action. Always show what-if first.
 - Say what a step costs before you run it. Tokens and deployments cost money. The AI Search Free tier does not.
 - Interactive logins need the developer's terminal. Tell them to type `! <command>` in the prompt so the output lands in the conversation.
 - If a step fails, show the shortest error line that explains it and suggest one fix. Do not retry in a loop.
@@ -25,12 +26,14 @@ Run each check and show a short table of found and missing tools.
 
 | Tool | Check | Needed for |
 |---|---|---|
-| Python 3.12 | `python3 --version` | the application and the secrets hook in `.claude/hooks/` |
+| uv | `uv --version` | installs Python 3.12 and the dependencies, runs the app, tests and lint |
+| Python 3 | `python3 --version` | the secrets hook in `.claude/hooks/` and its tests. The application itself runs on 3.12 under `uv`, whatever `python3` is. |
 | Git | `git --version` | version control |
 | GitHub CLI | `gh --version` | pull requests |
-| Azure CLI | `az --version` | Azure resources and sign-in |
-| Docker | `docker --version` and `docker info` | the local demo system |
+| Azure CLI | `az --version` | Azure resources, Bicep and sign-in |
 | Claude Code | `claude --version` | working on the project |
+
+Docker is not needed yet. It is for the demo system in a later milestone. Mention it only if the developer asks.
 
 For a missing tool, give the install command for the developer's operating system and ask before running it.
 
@@ -41,28 +44,47 @@ For a missing tool, give the install command for the developer's operating syste
 
 ### 3. Prepare the Python environment
 
-- Look for `pyproject.toml` in the repo root. If it does not exist, say the project has no Python setup yet and skip this step.
-- If it exists, follow what the project declares. A `uv.lock` file means use `uv`. Otherwise create a virtual environment in `.venv` and install the project from `pyproject.toml`.
-- Do not choose a package manager that the project does not use.
+- The project uses `uv` (`pyproject.toml` and `uv.lock`). Run `uv sync`. It creates `.venv` with Python 3.12 and installs the dependencies. It needs no Azure access and costs nothing.
+- Do not use `pip` or another package manager.
+- Check with `uv run pytest`. Expect all tests to pass. They use fakes, so they work without Azure or `.env`.
 
 ### 4. Check the Azure resources (read-only first)
 
-Read the names from the project config, not from memory. If the config does not exist yet, ask the developer.
-Check with `az` read-only commands that these exist:
-- a resource group,
-- an Azure OpenAI resource with the three deployments the config names (answer model, judge model, embedding model),
-- an Azure AI Search service on the Free tier.
+The app needs three things, all described in `infra/main.bicep`:
+- an Azure OpenAI resource with three deployments: the answer model, the judge model and the embedding model. Milestone 1 uses the answer and embedding deployments. The names are in `config/settings.toml`.
+- an Azure AI Search service on the Free tier,
+- a monthly budget with alerts at 50%, 80% and 100%. A budget only sends alerts. It does not stop spending.
 
-If something is missing, explain what it is and what it costs. Create it only after the developer agrees to that specific resource.
-Before the developer creates model deployments, recommend setting an Azure budget alert. A budget only sends alerts. It does not stop spending.
+Resource names are not in the repo. They are in `infra/main.local.bicepparam`, which is git-ignored and holds an email address. Ask the developer for the resource group and resource names instead of opening that file. `infra/main.example.bicepparam` shows the shape.
 
-Langfuse: the developer creates a free Cloud project in the browser and copies the keys into `.env` themselves.
+Check read-only with `az`, using names the developer gave you: the resource group, the OpenAI account and its deployments (`az cognitiveservices account deployment list`), and the Search service (`az search service show`, expect `sku: free`).
+
+If something is missing, explain what it is and what it costs. Create it with the Bicep, not by hand:
+1. `cp infra/main.example.bicepparam infra/main.local.bicepparam`. The developer fills in real values in their editor.
+2. `az bicep build --file infra/main.bicep --stdout > /dev/null`.
+3. `az deployment group what-if -g <resource-group> --template-file infra/main.bicep --parameters infra/main.local.bicepparam`. Show the changes. `currentCapacity` shown as a delete on the model deployments is known noise.
+4. Deploy with `az deployment group create` only after the developer says yes to the what-if.
+
+The resource group must already exist. The Bicep does not create it.
+Model deployments cost money per use. Recommend the budget alert before the developer creates them. The Search Free tier costs nothing, but Azure can delete an idle Free service. If it is gone, redeploy and re-run ingestion.
+
+Langfuse is not used yet. Do not ask for its keys until the tracing milestone.
 
 ### 5. Create the local `.env`
 
-- If `.env.example` exists, copy it to `.env`. Never overwrite an existing `.env`.
-- If `.env.example` does not exist, say so and stop this step.
-- List the variable names from `.env.example`. Do not open `.env`. Ask the developer which names they have already filled in.
+- If `.env` does not exist, copy `.env.example` to `.env` with `cp`. Never overwrite an existing `.env`.
+- Never open either file. The four variables are:
+
+| Variable | Where it comes from |
+|---|---|
+| `AZURE_OPENAI_ENDPOINT` | the OpenAI account's endpoint, shown in the Azure portal |
+| `AZURE_OPENAI_API_KEY` | the OpenAI account's keys page in the portal |
+| `AZURE_SEARCH_ENDPOINT` | the Search service's URL in the portal |
+| `AZURE_SEARCH_API_KEY` | the Search service's admin key in the portal |
+
+- The developer copies the values from the portal into `.env` in their own editor. Endpoints and keys come only from the environment, never from `config/settings.toml`.
+- Ask which of the four they have filled in. Do not check the values.
+- If `uv` warns about a bad character or line in `.env`, tell them to fix that line in their editor.
 - Remind the developer that `.env` is ignored by git.
 
 ### 6. Check Claude Code
@@ -70,13 +92,24 @@ Langfuse: the developer creates a free Cloud project in the browser and copies t
 Ask the developer to confirm these, because only they can see the prompts:
 - they trusted the project folder,
 - the `superpowers` plugin loads (they can run `/plugin` to check),
-- they approved the project MCP server from `.mcp.json`.
+- they approved the project MCP server from `.mcp.json` (Microsoft Learn docs search).
 
 ### 7. Verify
 
-- Read the Commands section of `CLAUDE.md`. If it lists a test or smoke-check command, run it and report the result.
-- If it lists none, say that no checks exist yet.
+Run the checks in this order. Stop at the first failure.
+
+1. Free, no Azure: `uv run pytest`, `uv run ruff check .` and `uv run ruff format --check .`.
+2. Free, no Azure: `python3 -m unittest discover -s tests -t .` (the secrets hook tests).
+3. Costs a little. Ask first. Indexes the 40 documents in `corpus/docs`: `uv run --env-file .env python -m ingestion`. It makes about 18 embedding calls, and it is safe to re-run. Expect about 281 chunks.
+4. Costs a little. Ask first. Asks 10 questions: `uv run --env-file .env python -m evals.m1_check`. It makes about 20 model calls. Expect `auto: 10/10 passed`. The developer reads the answers to judge them. The script only checks the citations.
+5. Optional: start the API with `uv run --env-file .env uvicorn api.app:app` and ask one question with `curl` (see "Getting started" in `README.md`). Stop the server afterwards.
+
+If a step fails:
+- 503 "Search index not found. Run ingestion first." means run step 3.
+- A settings error that names a variable means that variable is missing from `.env`.
+- Anything else: show the shortest error line and suggest one fix.
 
 ### 8. Summarise
 
 End with three lists: done, still missing, and the next command to run. Keep each list short.
+If everything passed, the next step is the README: ask a question through `POST /chat`.
