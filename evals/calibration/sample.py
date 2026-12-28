@@ -1,11 +1,14 @@
+import argparse
 import json
 import random
+import sys
+from collections.abc import Sequence
 from pathlib import Path
 from typing import Literal
 
 from pydantic import BaseModel
 
-from evals.calibration.pool import PoolItem
+from evals.calibration.pool import PoolItem, load_pool
 
 Split = Literal["tuning", "measurement"]
 
@@ -50,3 +53,23 @@ def save_sample(sample: Sample, path: Path) -> None:
 
 def load_sample(path: Path) -> Sample:
     return Sample.model_validate(json.loads(path.read_text(encoding="utf-8")))
+
+
+def main(argv: Sequence[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(prog="python -m evals.calibration.sample")
+    parser.add_argument("--runs", type=Path, nargs="+", required=True)
+    parser.add_argument("--seed", type=int, required=True)
+    parser.add_argument("--out", type=Path, default=Path(__file__).parent / "sample.json")
+    args = parser.parse_args(argv)
+    if args.out.exists():
+        print(f"{args.out} exists; delete it on purpose to draw again", file=sys.stderr)
+        return 2
+    sample = draw(load_pool(args.runs), args.seed)
+    save_sample(sample, args.out)
+    note = " (pool smaller than the target, took what exists)" if sample.short else ""
+    print(f"wrote {len(sample.items)} answers to {args.out}{note}")
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

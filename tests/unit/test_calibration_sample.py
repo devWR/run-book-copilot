@@ -89,3 +89,16 @@ def test_load_sample_rejects_unknown_split(tmp_path):
     path.write_text(json.dumps({"seed": 1, "short": False, "items": [{"split": "x"}]}))
     with pytest.raises(ValueError):
         load_sample(path)
+
+
+def test_main_writes_sample_and_refuses_to_overwrite(tmp_path):
+    from evals.calibration.sample import main
+
+    recs = [record(f, c, r) for f in FAULTS for c in (1, 2, 3) for r in (1, 2, 3, 4)]
+    run = write_run(tmp_path / "agent-1.json", recs)
+    out = tmp_path / "sample.json"
+    argv = ["--runs", str(run), "--seed", "4", "--out", str(out)]
+    assert main(argv) == 0
+    assert load_sample(out).seed == 4
+    # redrawing would change which answers the author has already labeled
+    assert main(argv) == 2
