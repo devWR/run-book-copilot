@@ -1,0 +1,19 @@
+{
+  "split": "tuning",
+  "prompt_version": "ccb8c2ed",
+  "seed": 20261228,
+  "n": 8,
+  "agreement": 1.0,
+  "kappa": 1.0,
+  "human_correct": 7,
+  "human_incorrect": 1,
+  "confusion": {
+    "both_correct": 7,
+    "both_incorrect": 1,
+    "human_only_correct": 0,
+    "judge_only_correct": 0
+  },
+  "borderline_n": 2,
+  "borderline_agreement": 1.0,
+  "disagreements": []
+}

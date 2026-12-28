@@ -1,0 +1,26 @@
+{"id":"agent-20261228T194624Z:fraud_cache_leak-1:1","correct":true,"borderline":false,"note":""}
+{"id":"agent-20261228T210724Z:slow_query-2:0","correct":true,"borderline":false,"note":""}
+{"id":"agent-20261228T194624Z:payment_errors-1:1","correct":true,"borderline":false,"note":""}
+{"id":"agent-20261228T194624Z:payment_errors-3:0","correct":true,"borderline":false,"note":""}
+{"id":"agent-20261228T210724Z:slow_handler-1:1","correct":false,"borderline":false,"note":"no diagnosis: calls system healthy, misses orders handler latency"}
+{"id":"agent-20261228T210724Z:slow_query-3:0","correct":true,"borderline":false,"note":""}
+{"id":"agent-20261228T210724Z:payment_errors-3:1","correct":true,"borderline":false,"note":""}
+{"id":"agent-20261228T194624Z:slow_query-2:1","correct":true,"borderline":false,"note":""}
+{"id":"agent-20261228T194624Z:fraud_cache_leak-2:1","correct":true,"borderline":false,"note":""}
+{"id":"agent-20261228T194624Z:slow_query-2:0","correct":true,"borderline":false,"note":""}
+{"id":"agent-20261228T210724Z:payment_errors-1:0","correct":true,"borderline":true,"note":"names payments but cites irrelevant runbook line; no 503 chain"}
+{"id":"agent-20261228T210724Z:connection_hold-2:0","correct":true,"borderline":false,"note":""}
+{"id":"agent-20261228T194624Z:connection_hold-3:0","correct":true,"borderline":false,"note":""}
+{"id":"agent-20261228T210724Z:slow_handler-2:1","correct":true,"borderline":true,"note":"says orders but not that handler itself is slow"}
+{"id":"agent-20261228T194624Z:payment_errors-3:1","correct":true,"borderline":false,"note":""}
+{"id":"agent-20261228T210724Z:slow_query-2:1","correct":true,"borderline":false,"note":""}
+{"id":"agent-20261228T210724Z:payment_errors-3:0","correct":true,"borderline":false,"note":""}
+{"id":"agent-20261228T194624Z:payment_errors-2:0","correct":true,"borderline":false,"note":""}
+{"id":"agent-20261228T194624Z:connection_hold-2:1","correct":true,"borderline":false,"note":""}
+{"id":"agent-20261228T210724Z:payment_errors-1:1","correct":true,"borderline":true,"note":"names payments; weak evidence"}
+{"id":"agent-20261228T194624Z:connection_hold-1:1","correct":true,"borderline":false,"note":""}
+{"id":"agent-20261228T210724Z:slow_handler-2:0","correct":true,"borderline":true,"note":"orders named; evidence is one spike"}
+{"id":"agent-20261228T194624Z:payment_errors-2:1","correct":true,"borderline":false,"note":""}
+{"id":"agent-20261228T194624Z:connection_hold-3:1","correct":true,"borderline":false,"note":""}
+{"id":"agent-20261228T194624Z:connection_hold-1:0","correct":true,"borderline":true,"note":"hedged; infers pool wait from connect span"}
+{"id":"agent-20261228T210724Z:connection_hold-1:0","correct":true,"borderline":false,"note":""}

@@ -1,0 +1,36 @@
+{
+  "split": "measurement",
+  "prompt_version": "ccb8c2ed",
+  "seed": 20261228,
+  "n": 18,
+  "agreement": 0.8888888888888888,
+  "kappa": 0.0,
+  "human_correct": 18,
+  "human_incorrect": 0,
+  "confusion": {
+    "both_correct": 16,
+    "both_incorrect": 0,
+    "human_only_correct": 2,
+    "judge_only_correct": 0
+  },
+  "borderline_n": 3,
+  "borderline_agreement": 0.3333333333333333,
+  "disagreements": [
+    {
+      "case_id": "payment_errors-1",
+      "id": "agent-20261228T210724Z:payment_errors-1:1",
+      "human_correct": true,
+      "judge_correct": false,
+      "judge_reason": "The answer does not mention the payments service returning random 500 errors or the orders service responding with 503 after retries, which are key facts in the reference.",
+      "note": "names payments; weak evidence"
+    },
+    {
+      "case_id": "payment_errors-1",
+      "id": "agent-20261228T210724Z:payment_errors-1:0",
+      "human_correct": true,
+      "judge_correct": false,
+      "judge_reason": "The answer does not mention that the payments service returns random 500 errors, nor does it explain that the orders service answers 503 after retrying payments.",
+      "note": "names payments but cites irrelevant runbook line; no 503 chain"
+    }
+  ]
+}

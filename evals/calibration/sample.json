@@ -1,0 +1,656 @@
+{
+  "seed": 20261228,
+  "short": true,
+  "items": [
+    {
+      "run": "agent-20261228T194624Z",
+      "case_id": "slow_query-2",
+      "fault": "slow_query",
+      "repeat": 1,
+      "stop_reason": "answered",
+      "answer": "The telemetry shows that the orders service has very high latency on the /orders/search endpoint, with p99 latency above 4.8 seconds. A trace of a slow search request reveals that the majority of the time (about 2504 ms) is spent in a single slow database SELECT query. The database query duration metric confirms that SELECT operations are not normally this slow, indicating an abnormal delay in the database query for search requests. This matches the runbook's description of slow database queries causing orders search timeouts and slow responses.",
+      "citations": [
+        {
+          "chunk_id": "runbooks/orders-timeouts.md#1#6b48fb4e6fa5",
+          "quote": "Only some endpoints are affected, most often `GET /orders/search`."
+        },
+        {
+          "chunk_id": "query_metrics#3",
+          "quote": "{http_route=/orders/search} n=57 first=0.990556 last=4.8486 min=0.011665 max=4.8486 avg=1.03337 samples=[0.990556, 0.996728, 0.99316, 0.98658, 0.978059, 0.884091, 0.01385, 0.01612, 0.01933, 0.0181553, 4.45966, 4.8486]"
+        }
+      ],
+      "split": "tuning"
+    },
+    {
+      "run": "agent-20261228T210724Z",
+      "case_id": "slow_query-2",
+      "fault": "slow_query",
+      "repeat": 0,
+      "stop_reason": "answered",
+      "answer": "The telemetry shows that the orders service has a very high p99 latency for the /orders/search endpoint, with some requests taking up to 4.8 seconds. A trace of a slow search request reveals that the majority of the time (about 2504 ms) is spent on a single slow database SELECT query. The database query duration metric confirms that SELECT operations are not normally this slow, indicating an abnormal delay in the database query for the search endpoint. This matches the runbook's description of slow database queries causing orders search timeouts and slow responses.",
+      "citations": [
+        {
+          "chunk_id": "runbooks/orders-timeouts.md#1#6b48fb4e6fa5",
+          "quote": "Only some endpoints are affected, most often `GET /orders/search`."
+        },
+        {
+          "chunk_id": "query_metrics#3",
+          "quote": "{http_route=/orders/search} n=61 first=0.01765 last=4.82346 min=0.0127375 max=4.82346 avg=0.921105 samples=[0.01765, 0.0196, 0.0189375, 0.0170643, 0.0149412, 0.922719, 0.980978, 0.981456, 0.982146, 0.941941, 4.15333, 4.82346]"
+        },
+        {
+          "chunk_id": "get_trace#6",
+          "quote": "largest self time: orders SELECT orders 2504.44 ms"
+        }
+      ],
+      "split": "tuning"
+    },
+    {
+      "run": "agent-20261228T210724Z",
+      "case_id": "slow_handler-2",
+      "fault": "slow_handler",
+      "repeat": 0,
+      "stop_reason": "answered",
+      "answer": "The telemetry shows that the 95th percentile latency for both the frontend and orders services is elevated and rises together, with frontend p95 latency maxing around 0.75 seconds and orders p95 latency maxing similarly around 0.75 seconds. This indicates that the time spent loading pages on the frontend is mostly due to the orders service latency, not the frontend itself. No slow frontend traces longer than 1 second were found to analyze further child spans. This matches the runbook guidance that when frontend and orders latency rise together, the delay is in orders (runbooks/frontend-slow.md#3#88afd248f53c).",
+      "citations": [
+        {
+          "chunk_id": "runbooks/frontend-slow.md#3#88afd248f53c",
+          "quote": "Compare frontend latency with orders latency over the same window:\n\n   ```promql\n   histogram_quantile(0.95, sum by (le, service_name) (\n     rate(http_server_request_duration_seconds_bucket{service_name=~\"frontend|orders\"}[5m])))\n   ```\n\n   If both curves rise together, the delay comes from `orders`. Continue with [Orders high latency](orders-high-latency.md)."
+        },
+        {
+          "chunk_id": "query_metrics#3",
+          "quote": "{service_name=frontend} n=61 first=0.0491913 last=0.754152 min=0.0481215 max=0.754152 avg=0.0607382 samples=[0.0491913, 0.0485054, 0.0482668, 0.0483125, 0.0485084, 0.0486043, 0.048483, 0.0485074, 0.0486787, 0.0488932, 0.049215, 0.754152]\n{service_name=orders} n=61 first=0.0467588 last=0.753232 min=0.0461324 max=0.753232 avg=0.0580401 samples=[0.0467588, 0.0464565, 0.0462253, 0.0462892, 0.046311, 0.0463179, 0.0462836, 0.0461934, 0.0461807, 0.0463858, 0.0465983, 0.753232]"
+        }
+      ],
+      "split": "tuning"
+    },
+    {
+      "run": "agent-20261228T210724Z",
+      "case_id": "slow_handler-2",
+      "fault": "slow_handler",
+      "repeat": 1,
+      "stop_reason": "answered",
+      "answer": "The telemetry shows that the 95th percentile latency for both the frontend and orders services is elevated and rises together, indicating that the delay is coming from the orders service rather than the frontend itself. The frontend traces with duration over 1 second did not show any slow child spans, which supports that the frontend is not the bottleneck. This is based on the latency comparison metric query and the trace search for slow frontend requests (query_metrics#3, find_traces#4).",
+      "citations": [
+        {
+          "chunk_id": "runbooks/frontend-slow.md#3#88afd248f53c",
+          "quote": "Compare frontend latency with orders latency over the same window:\n\n   ```promql\n   histogram_quantile(0.95, sum by (le, service_name) (\n     rate(http_server_request_duration_seconds_bucket{service_name=~\"frontend|orders\"}[5m])))\n   ```\n\n   If both curves rise together, the delay comes from `orders`. Continue with [Orders high latency](orders-high-latency.md)."
+        },
+        {
+          "chunk_id": "runbooks/frontend-slow.md#3#88afd248f53c",
+          "quote": "Open a slow frontend trace in Tempo and look at the child spans:\n\n   ```traceql\n   { resource.service.name = \"frontend\" && duration > 1s }\n   ```\n\n   Check which child span holds most of the time. A long `GET /orders` client span means the time is spent in `orders`. "
+        }
+      ],
+      "split": "tuning"
+    },
+    {
+      "run": "agent-20261228T210724Z",
+      "case_id": "slow_query-2",
+      "fault": "slow_query",
+      "repeat": 1,
+      "stop_reason": "answered",
+      "answer": "The telemetry shows that the orders service has very high p99 latency specifically on the /orders/search endpoint, with some requests taking up to about 4.8 seconds. Traces confirm that the root cause is a slow database SELECT query that takes about 2.5 seconds during these search requests. The database query duration is much higher than normal, indicating a slow query is causing the search slowness and timeouts. This matches the runbook diagnosis for slow orders search due to slow database queries.",
+      "citations": [
+        {
+          "chunk_id": "runbooks/orders-timeouts.md#1#6b48fb4e6fa5",
+          "quote": "Only some endpoints are affected, most often `GET /orders/search`."
+        },
+        {
+          "chunk_id": "get_trace#6",
+          "quote": "span orders SELECT orders 2504.44 ms self=2504.44 ms parent=orders GET /orders/search status=unset db.statement=SELECT o.id, o.customer_id, o.status, o.total_cents, o.created_at FROM orders AS o, pg_sleep(%(delay)s) AS slow WHERE o.... db.system=postgresql db.operation=SELECT"
+        }
+      ],
+      "split": "tuning"
+    },
+    {
+      "run": "agent-20261228T210724Z",
+      "case_id": "slow_query-3",
+      "fault": "slow_query",
+      "repeat": 0,
+      "stop_reason": "answered",
+      "answer": "The telemetry shows that the orders search requests have high latency at p95, with traces revealing that the main cause is a slow database query in the orders service. The slowest span in the trace is a SELECT query in the orders service that takes about 2504 ms, which matches the high latency observed. CPU usage is low, so the delay is not due to CPU saturation but due to the slow database query execution. This is supported by the orders service trace showing a long database SELECT span and the orders p95 latency metric showing elevated latency, while no configuration changes were detected recently in the orders logs.",
+      "citations": [
+        {
+          "chunk_id": "runbooks/orders-high-latency.md#2#f26e06efe188",
+          "quote": "A long span inside the handler itself, with short database and payments spans, means the delay is in the orders code. This is the most common pattern after a deploy.\n- A long SELECT span means a slow query. Go to [Orders slow database query](orders-slow-database-query.md)."
+        },
+        {
+          "chunk_id": "get_trace#6",
+          "quote": "largest self time: orders SELECT orders 2504.49 ms"
+        }
+      ],
+      "split": "tuning"
+    },
+    {
+      "run": "agent-20261228T194624Z",
+      "case_id": "slow_query-2",
+      "fault": "slow_query",
+      "repeat": 0,
+      "stop_reason": "answered",
+      "answer": "The telemetry shows that the orders service has very high latency on the /orders/search endpoint, with p99 latency reaching up to 4.8 seconds. A trace of a slow search request reveals that the majority of the time (about 2505 ms) is spent in a single slow database SELECT query. The database query duration metric for select operations is normal, indicating this is likely an occasional slow query rather than a general database slowness. This evidence points to a slow database query in the orders service causing the search slowness and timeouts.",
+      "citations": [
+        {
+          "chunk_id": "runbooks/orders-timeouts.md#1#6b48fb4e6fa5",
+          "quote": "Only some endpoints are affected, most often `GET /orders/search`."
+        },
+        {
+          "chunk_id": "runbooks/orders-timeouts.md#2#38a8c11babab",
+          "quote": "1. Find which endpoints are slow:\n\n   ```promql\n   histogram_quantile(0.99, sum by (le, http_route) (\n     rate(http_server_request_duration_seconds_bucket{service_name=\"orders\"}[5m])))\n   ```\n\n2. Open a slow trace for that route:\n\n   ```traceql\n   { resource.service.name = \"orders\" && span.http.route = \"/orders/search\" && duration > 2s }\n   ```\n\n   If a single database span takes most of the time, the cause is a slow query. Continue with [Orders slow database query](orders-slow-database-query.md)."
+        },
+        {
+          "chunk_id": "query_metrics#3",
+          "quote": "{http_route=/orders/search} n=56 first=0.990556 last=4.80337 min=0.011965 max=4.80337 avg=0.956975 samples=[0.990556, 0.996728, 0.99316, 0.98658, 0.978644, 0.886136, 0.0144864, 0.0157643, 0.0192775, 0.018415, 3.79286, 4.80337]"
+        },
+        {
+          "chunk_id": "get_trace#6",
+          "quote": "span orders SELECT orders 2504.93 ms self=2504.93 ms parent=orders GET /orders/search status=unset db.statement=SELECT o.id, o.customer_id, o.status, o.total_cents, o.created_at FROM orders AS o, pg_sleep(%(delay)s) AS slow WHERE o.... db.system=postgresql db.operation=SELECT"
+        }
+      ],
+      "split": "tuning"
+    },
+    {
+      "run": "agent-20261228T210724Z",
+      "case_id": "slow_handler-1",
+      "fault": "slow_handler",
+      "repeat": 1,
+      "stop_reason": "answered",
+      "answer": "The telemetry shows that the frontend service's p95 latency is slightly higher than the orders service's p95 latency, but both are relatively low and stable, with frontend around 0.05 to 0.07 seconds and orders around 0.046 to 0.05 seconds in the last 15 minutes. No slow frontend traces longer than 1 second were found. This suggests the frontend is not experiencing significant latency or slow downstream calls to orders currently. According to the runbook, a slow frontend is rarely caused by the frontend itself and usually caused by a slow dependency like orders, but here orders latency is low and stable, and no slow frontend traces were found to indicate a frontend internal issue either (runbooks/frontend-slow.md#3#88afd248f53c, runbooks/frontend-slow.md#2#1ea5f37e3d9d).",
+      "citations": [
+        {
+          "chunk_id": "runbooks/frontend-slow.md#3#88afd248f53c",
+          "quote": "Compare frontend latency with orders latency over the same window:\n\n   ```promql\n   histogram_quantile(0.95, sum by (le, service_name) (\n     rate(http_server_request_duration_seconds_bucket{service_name=~\"frontend|orders\"}[5m])))\n   ```\n\n   If both curves rise together, the delay comes from `orders`. Continue with [Orders high latency](orders-high-latency.md).\n\n2. Open a slow frontend trace in Tempo and look at the child spans:\n\n   ```traceql\n   { resource.service.name = \"frontend\" && duration > 1s }\n   ```\n\n   Check which child span holds most of the time. A long `GET /orders` client span means the time is spent in `orders`."
+        },
+        {
+          "chunk_id": "runbooks/frontend-slow.md#2#1ea5f37e3d9d",
+          "quote": "The frontend renders pages from data it fetches from `orders`. It holds no database and does almost no work of its own. In past incidents a slow frontend was a slow dependency in more than nine cases out of ten. Start downstream, not in the frontend."
+        }
+      ],
+      "split": "tuning"
+    },
+    {
+      "run": "agent-20261228T194624Z",
+      "case_id": "payment_errors-1",
+      "fault": "payment_errors",
+      "repeat": 1,
+      "stop_reason": "answered",
+      "answer": "The telemetry shows that the payments service is failing with a high error ratio of 7.4% to 50.6% over the last 15 minutes, indicating a significant number of 5xx errors. The logs from the payments service contain repeated messages \"processor returned error,\" which points to the card processor sandbox failing. There are no visible 5xx errors or error logs in the orders service, suggesting the root cause is in payments. According to the payments 5xx errors runbook, this error message indicates the card processor sandbox is failing, which causes the payments service to return errors and subsequently causes orders to fail when placing orders.",
+      "citations": [
+        {
+          "chunk_id": "search_logs#6",
+          "quote": "10x processor returned error | newest 0 s ago: processor returned error"
+        },
+        {
+          "chunk_id": "runbooks/payments-5xx-errors.md#2#3edbcad49dd4",
+          "quote": "Common ones:\n- `processor returned error` — the card processor sandbox is failing."
+        }
+      ],
+      "split": "measurement"
+    },
+    {
+      "run": "agent-20261228T210724Z",
+      "case_id": "payment_errors-3",
+      "fault": "payment_errors",
+      "repeat": 1,
+      "stop_reason": "answered",
+      "answer": "The telemetry shows that about 20% of order requests returned HTTP 503 status codes in the last 15 minutes. The orders service returns 503 when its dependency payments fails. The payments service is indeed returning 5xx errors, and traces of orders requests with 503 responses show that the payments service returned 500 errors during payment authorization calls. Additionally, orders logs contain repeated messages \"payment call failed\" indicating retries and failures in calling payments. This evidence points to the root cause being failures in the payments service, which cause orders to return 503 errors to its callers.",
+      "citations": [
+        {
+          "chunk_id": "runbooks/orders-503-from-payments.md#2#4259df08fd73",
+          "quote": "1. Check the orders status codes:\n\n   ```promql\n   sum by (http_response_status_code) (\n     rate(http_server_request_duration_seconds_count{service_name=\"orders\"}[5m]))\n   ```\n\n2. Check payments errors over the same window:\n\n   ```promql\n   sum(rate(http_server_request_duration_seconds_count{service_name=\"payments\", http_response_status_code=~\"5..\"}[5m]))\n   ```\n\n   If payments 5xx rises at the same moment as orders 503, continue with [Payments 5xx errors](payments-5xx-errors.md)."
+        },
+        {
+          "chunk_id": "query_metrics#3",
+          "quote": "{http_response_status_code=503} n=6 first=0.0670266 last=0.361613 min=0.0670266 max=0.361613 avg=0.212927 samples=[0.0670266, 0.115891, 0.182348, 0.242112, 0.308569, 0.361613]"
+        },
+        {
+          "chunk_id": "query_metrics#4",
+          "quote": "{} n=6 first=0.202936 last=1.16739 min=0.202936 max=1.16739 avg=0.686003 samples=[0.202936, 0.374273, 0.590253, 0.792698, 0.988469, 1.16739]"
+        },
+        {
+          "chunk_id": "search_logs#5",
+          "quote": "50 log lines in 1 groups\n50x payment call failed | newest 1 s ago: payment call failed"
+        },
+        {
+          "chunk_id": "get_trace#7",
+          "quote": "errors: payments POST /payments/authorize -> 500 (33.1975 ms); payments POST /payments/authorize -> 500 (31.7346 ms)"
+        }
+      ],
+      "split": "measurement"
+    },
+    {
+      "run": "agent-20261228T210724Z",
+      "case_id": "connection_hold-2",
+      "fault": "connection_hold",
+      "repeat": 0,
+      "stop_reason": "answered",
+      "answer": "The telemetry shows that orders requests hang and time out due to waiting for a database connection, causing long delays before the database query itself, which is short. The metrics show pending database connection requests above zero and logs contain repeated messages \"waiting for a database connection\". A trace shows a long delay (about 1.46 seconds) spent connecting to the database before the orders request completes, and the frontend reports a ReadTimeout error after about 3 seconds. This matches the runbook description of connection pool exhaustion causing hanging and timeouts in the orders service.",
+      "citations": [
+        {
+          "chunk_id": "runbooks/orders-connection-pool-exhaustion.md#2#abd897843087",
+          "quote": "Log lines `waiting for a database connection` and later `pool timeout`.\n- Requests hang under load. Traces show a long gap before the first database span; the database span itself is short."
+        },
+        {
+          "chunk_id": "search_logs#5",
+          "quote": "5x waiting for a database connection | newest 1 s ago: waiting for a database connection"
+        },
+        {
+          "chunk_id": "get_trace#8",
+          "quote": "span orders connect 1463.91 ms self=1463.91 ms parent=orders POST /orders status=unset db.system=postgresql"
+        }
+      ],
+      "split": "measurement"
+    },
+    {
+      "run": "agent-20261228T194624Z",
+      "case_id": "connection_hold-3",
+      "fault": "connection_hold",
+      "repeat": 0,
+      "stop_reason": "answered",
+      "answer": "The telemetry shows that the orders service experiences very high latency during POST /orders requests, with a large portion of the time spent waiting for database connections (spans labeled 'orders connect' lasting over 2.6s and 1.4s). This connection wait time causes the overall request latency to climb and throughput to drop under high load. The frontend service also shows errors due to ReadTimeouts when calling orders, indicating orders is slow to respond. There were no configuration changes detected recently in orders. This points to database connection pool exhaustion as the cause of the problem in the orders service.",
+      "citations": [
+        {
+          "chunk_id": "runbooks/orders-hangs-under-load.md#4#555b74bca1ed",
+          "quote": "Pool exhaustion appears only under load, and traces show a long wait before the database span starts."
+        },
+        {
+          "chunk_id": "runbooks/orders-hangs-under-load.md#0#464f053fa29b",
+          "quote": "Use this runbook when `orders` stops responding, or responds very slowly, only when traffic is high."
+        },
+        {
+          "chunk_id": "get_trace#6",
+          "quote": "span orders connect 2610.52 ms self=2610.52 ms parent=orders POST /orders status=unset db.system=postgresql"
+        }
+      ],
+      "split": "measurement"
+    },
+    {
+      "run": "agent-20261228T194624Z",
+      "case_id": "connection_hold-1",
+      "fault": "connection_hold",
+      "repeat": 0,
+      "stop_reason": "answered",
+      "answer": "The telemetry shows that the orders service experiences long wait times for database connections under high traffic, causing requests to hang. Specifically, traces reveal that the orders service spends about 1433 ms waiting to connect to the PostgreSQL database before executing the query, and the overall request duration is around 2941 ms. Additionally, there are no timeout errors or active database connections visible in the metrics, indicating the service is likely waiting for a free database connection from its pool rather than CPU or query issues. This matches the runbook's explanation that orders hangs under load due to pool exhaustion and waiting for a free database connection (orders hangs under load > Why low CPU matters and Symptoms) [runbooks/orders-hangs-under-load.md#2#d9dcf35d7e5c, runbooks/orders-hangs-under-load.md#1#412b034408bb, get_trace#6].",
+      "citations": [
+        {
+          "chunk_id": "runbooks/orders-hangs-under-load.md#2#d9dcf35d7e5c",
+          "quote": "A service that is slow and busy is short of CPU. A service that is slow and idle is waiting for something. For orders, the usual thing it waits for is a free database connection from its pool."
+        },
+        {
+          "chunk_id": "runbooks/orders-hangs-under-load.md#1#412b034408bb",
+          "quote": "- At normal traffic `orders` is fine. During peaks, requests hang for seconds and then time out.\n- CPU on the orders replicas stays low while requests hang.\n- No errors from `payments` and no slow queries in Postgres."
+        },
+        {
+          "chunk_id": "get_trace#6",
+          "quote": "span orders connect 1433.35 ms self=1433.35 ms parent=orders GET /orders status=unset db.system=postgresql"
+        }
+      ],
+      "split": "measurement"
+    },
+    {
+      "run": "agent-20261228T210724Z",
+      "case_id": "connection_hold-1",
+      "fault": "connection_hold",
+      "repeat": 0,
+      "stop_reason": "answered",
+      "answer": "The telemetry shows that the orders service is experiencing database connection pool exhaustion under high traffic. The metrics indicate that the number of used database connections equals the maximum pool size (10), and there are pending requests for connections. Logs show repeated messages of \"waiting for a database connection.\" Traces reveal a long wait before the database span starts, consistent with pool exhaustion rather than slow queries. This matches the runbook description for orders connection pool exhaustion, where requests hang under load and wait for a free database connection from the pool, causing the service to hang.",
+      "citations": [
+        {
+          "chunk_id": "runbooks/orders-hangs-under-load.md#2#d9dcf35d7e5c",
+          "quote": "A service that is slow and idle is waiting for something. For orders, the usual thing it waits for is a free database connection from its pool."
+        },
+        {
+          "chunk_id": "runbooks/orders-connection-pool-exhaustion.md#2#abd897843087",
+          "quote": "- `db_client_connection_count{db_client_connection_state=\"used\"}` equals `db_client_connection_max` for orders.\n- `db_client_connection_pending_requests` above zero.\n- Log lines `waiting for a database connection` and later `pool timeout`.\n- Requests hang under load. Traces show a long gap before the first database span; the database span itself is short."
+        },
+        {
+          "chunk_id": "runbooks/orders-connection-pool-exhaustion.md#2#abd897843087",
+          "quote": "Requests hang under load. Traces show a long gap before the first database span; the database span itself is short."
+        },
+        {
+          "chunk_id": "query_metrics#9",
+          "quote": "{db_client_connection_pool_name=postgresql+psycopg://postgres:5432/orders, db_client_connection_state=used, service_name=orders} n=61 first=3 last=10 min=0 max=10 avg=0.901639 samples=[3, 4, 0, 1, 0, 0, 0, 0, 0, 0, 0, 10]"
+        },
+        {
+          "chunk_id": "query_metrics#10",
+          "quote": "{service_name=orders} n=61 first=10 last=10 min=10 max=10 avg=10 samples=[10, 10, 10, 10, 10, 10, 10, 10, 10, 10, 10, 10]"
+        },
+        {
+          "chunk_id": "query_metrics#11",
+          "quote": "{service_name=orders} n=61 first=0 last=10 min=0 max=10 avg=0.295082 samples=[0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 10]"
+        },
+        {
+          "chunk_id": "search_logs#12",
+          "quote": "50 log lines in 1 groups\n50x waiting for a database connection | newest 1 s ago: waiting for a database connection"
+        }
+      ],
+      "split": "measurement"
+    },
+    {
+      "run": "agent-20261228T194624Z",
+      "case_id": "payment_errors-3",
+      "fault": "payment_errors",
+      "repeat": 0,
+      "stop_reason": "answered",
+      "answer": "The telemetry shows that about one in five order requests returned HTTP 503 from the orders service, and this coincides with elevated 500 errors in the payments service. Traces of orders requests that returned 503 reveal that the root cause is a failure in the payments service, specifically 500 errors on the /payments/authorize endpoint. Logs from orders also show repeated \"payment call failed\" messages, confirming that orders retries the payments call once before returning 503. This matches the runbook explanation that orders returns 503 when payments fails, not for its own bugs or connection pool exhaustion.",
+      "citations": [
+        {
+          "chunk_id": "query_metrics#3",
+          "quote": "{http_response_status_code=503} n=24 first=0.0847009 last=1.31013 min=0.0847009 max=1.34047 avg=0.817688 samples=[0.0847009, 0.253114, 0.364508, 0.476821, 0.633504, 0.766187, 0.945052, 1.05441, 1.20403, 1.33713, 1.34047, 1.31013]"
+        },
+        {
+          "chunk_id": "query_metrics#4",
+          "quote": "{} n=24 first=0.217664 last=3.89093 min=0.217664 max=3.96665 avg=2.42369 samples=[0.217664, 0.720185, 1.07098, 1.44163, 1.88785, 2.24547, 2.7754, 3.15027, 3.59157, 3.96662, 3.95627, 3.89093]"
+        },
+        {
+          "chunk_id": "search_logs#5",
+          "quote": "10 log lines in 1 groups\n10x payment call failed | newest 2 s ago: payment call failed"
+        },
+        {
+          "chunk_id": "find_traces#6",
+          "quote": "trace f04fc43a0e52a0f18ae639b33efb00 root=frontend POST /api/checkout duration=82 ms started=37 s before now"
+        },
+        {
+          "chunk_id": "get_trace#7",
+          "quote": "errors: payments POST /payments/authorize -> 500 (40.1896 ms); payments POST /payments/authorize -> 500 (31.7483 ms)"
+        }
+      ],
+      "split": "measurement"
+    },
+    {
+      "run": "agent-20261228T210724Z",
+      "case_id": "payment_errors-1",
+      "fault": "payment_errors",
+      "repeat": 1,
+      "stop_reason": "answered",
+      "answer": "The telemetry shows that the payments service is failing with repeated \"processor returned error\" messages in its logs. There are no 5xx HTTP errors or error logs visible in the orders service, but the payments service logs contain multiple recent error messages indicating a failure in payment processing. This points to the payments service as the failing component causing errors when customers place orders.",
+      "citations": [
+        {
+          "chunk_id": "services/orders-overview.md#2#7941915bb628",
+          "quote": "Orders commits, then calls `POST /payments/authorize`. The transaction is closed before the payment call, so no connection is held during it."
+        },
+        {
+          "chunk_id": "search_logs#7",
+          "quote": "10x processor returned error | newest 0 s ago: processor returned error"
+        }
+      ],
+      "split": "measurement"
+    },
+    {
+      "run": "agent-20261228T194624Z",
+      "case_id": "connection_hold-3",
+      "fault": "connection_hold",
+      "repeat": 1,
+      "stop_reason": "answered",
+      "answer": "The telemetry shows that the orders service experiences very high latency due to a long wait for a database connection, as evidenced by a 4343 ms connect span in the orders service trace. This connection wait causes the overall orders request to take 5854 ms, leading to frontend timeouts (504 errors) and thus reduced throughput under high load. There were no configuration changes detected recently in orders. This matches the pattern of connection pool exhaustion described in the orders hangs under load runbook.",
+      "citations": [
+        {
+          "chunk_id": "find_traces#4",
+          "quote": "trace 22159b62c48b94e9a2d06056b5b86c01 root=frontend GET /api/orders duration=5856 ms started=25 s before now"
+        },
+        {
+          "chunk_id": "get_trace#6",
+          "quote": "largest self time: orders connect 4343.17 ms"
+        }
+      ],
+      "split": "measurement"
+    },
+    {
+      "run": "agent-20261228T194624Z",
+      "case_id": "fraud_cache_leak-1",
+      "fault": "fraud_cache_leak",
+      "repeat": 1,
+      "stop_reason": "answered",
+      "answer": "The telemetry shows that the payments service is restarting every few minutes due to memory issues. The memory usage of the payments service rises close to the container limit before each restart, as indicated by the memory usage metric reaching up to about 484 MiB, near the 512 MiB limit. Additionally, there is a log entry reporting a MemoryError stating that the process memory is near the container limit shortly before a restart. No failing liveness probe logs were found, so the restarts are likely caused by the memory usage hitting the limit and triggering an out-of-memory kill or error in the payments service.",
+      "citations": [
+        {
+          "chunk_id": "runbooks/payments-restarts.md#2#2aafa2b1a898",
+          "quote": "1. Check the memory trend. A sawtooth (a slow rise, then a drop at each restart) means a memory leak:\n\n   ```promql\n   process_memory_usage_bytes{service_name=\"payments\"}\n   ```\n\n   Compare the peak with the memory limit of 512 MiB.\n\n2. Look for the out-of-memory message just before each exit:\n\n   ```logql\n   {service_name=\"payments\"} |~ \"MemoryError|out of memory|OOM\"\n   ```\n\n   The platform also records the exit reason. Exit code 137 means the container was killed for using too much memory.\n\n3. If memory is flat and there is no out-of-memory message, check the health probe instead. A failing liveness probe also restarts the container."
+        },
+        {
+          "chunk_id": "query_metrics#3",
+          "quote": "{service_name=payments} n=43 first=7.16636e+07 last=4.84258e+08 min=7.16636e+07 max=4.84258e+08 avg=1.33148e+08 samples=[7.16636e+07, 7.29539e+07, 7.45882e+07, 7.56613e+07, 7.65051e+07, 7.74349e+07, 7.81926e+07, 7.83974e+07, 7.89627e+07, 1.6803e+08, 3.46456e+08, 4.84258e+08]"
+        },
+        {
+          "chunk_id": "search_logs#4",
+          "quote": "1 log lines in 1 groups\n1x MemoryError: process memory <n> bytes is near the container limit | newest 37 s ago: MemoryError: process memory 483856384 bytes is near the container limit"
+        }
+      ],
+      "split": "measurement"
+    },
+    {
+      "run": "agent-20261228T210724Z",
+      "case_id": "payment_errors-1",
+      "fault": "payment_errors",
+      "repeat": 0,
+      "stop_reason": "answered",
+      "answer": "The telemetry shows that the payments service is failing with repeated \"processor returned error\" messages in its logs, while the orders service shows no errors or 5xx responses. This indicates the failure is in the payments service. The evidence is the presence of error log lines in payments and the absence of errors in orders and frontend metrics and logs.",
+      "citations": [
+        {
+          "chunk_id": "services/orders-overview.md#2#7941915bb628",
+          "quote": "Orders commits, then calls `POST /payments/authorize`. The transaction is closed before the payment call, so no connection is held during it."
+        },
+        {
+          "chunk_id": "search_logs#6",
+          "quote": "10 log lines in 1 groups\n10x processor returned error | newest 1 s ago: processor returned error"
+        }
+      ],
+      "split": "measurement"
+    },
+    {
+      "run": "agent-20261228T194624Z",
+      "case_id": "payment_errors-2",
+      "fault": "payment_errors",
+      "repeat": 1,
+      "stop_reason": "answered",
+      "answer": "The telemetry shows that the orders service returns 503 responses because the payments service is failing with 500 errors. The trace of an orders request that returned 503 reveals that the child span calling payments POST /payments/authorize returned a 500 error twice. Orders retries once and then returns 503 to the client. This matches the runbook explanation that orders returns 503 when the payments dependency fails, not for its own bugs. Additionally, orders logs contain the message \"payment call failed\" confirming the retry and failure. Metrics show a rate of 503 responses from orders and 5xx errors from payments concurrently, supporting this diagnosis.",
+      "citations": [
+        {
+          "chunk_id": "runbooks/orders-503-from-payments.md#2#4259df08fd73",
+          "quote": "1. Check the orders status codes:\n\n   ```promql\n   sum by (http_response_status_code) (\n     rate(http_server_request_duration_seconds_count{service_name=\"orders\"}[5m]))\n   ```\n\n2. Check payments errors over the same window:\n\n   ```promql\n   sum(rate(http_server_request_duration_seconds_count{service_name=\"payments\", http_response_status_code=~\"5..\"}[5m]))\n   ```\n\n   If payments 5xx rises at the same moment as orders 503, continue with [Payments 5xx errors](payments-5xx-errors.md)."
+        },
+        {
+          "chunk_id": "query_metrics#3",
+          "quote": "{http_response_status_code=503} n=23 first=0.051394 last=1.2932 min=0.051394 max=1.33707 avg=0.77369 samples=[0.051394, 0.213523, 0.332439, 0.458473, 0.598085, 0.737548, 0.860253, 0.97626, 1.09909, 1.24198, 1.32363, 1.2932]"
+        },
+        {
+          "chunk_id": "query_metrics#4",
+          "quote": "{} n=23 first=0.147634 last=3.90942 min=0.147634 max=3.98058 avg=2.29563 samples=[0.147634, 0.590669, 1.02373, 1.35573, 1.7752, 2.15638, 2.51313, 2.87407, 3.28627, 3.71216, 3.98058, 3.90942]"
+        },
+        {
+          "chunk_id": "find_traces#5",
+          "quote": "trace 9da2bd043ec7ceab813b136f707b8ff root=frontend POST /api/checkout duration=79 ms started=49 s before now"
+        },
+        {
+          "chunk_id": "search_logs#6",
+          "quote": "5 log lines in 1 groups\n5x payment call failed | newest 1 s ago: payment call failed"
+        },
+        {
+          "chunk_id": "get_trace#7",
+          "quote": "span orders POST 38.5757 ms self=0.52225 ms parent=orders POST /orders status=error http.response.status_code=500 url.full=http://payments:8000/payments/authorize error.type=500 http.request.method=POST\nspan payments POST /payments/authorize 38.0535 ms self=38.0099 ms parent=orders POST status=error http.response.status_code=500 http.route=/payments/authorize client.address=172.23.0.5 client.port=50442\nspan orders POST 33.5728 ms self=0.807249 ms parent=orders POST /orders status=error http.response.status_code=500 url.full=http://payments:8000/payments/authorize error.type=500 http.request.method=POST"
+        }
+      ],
+      "split": "measurement"
+    },
+    {
+      "run": "agent-20261228T194624Z",
+      "case_id": "connection_hold-1",
+      "fault": "connection_hold",
+      "repeat": 1,
+      "stop_reason": "answered",
+      "answer": "The telemetry shows that the orders service is experiencing database connection pool exhaustion during high traffic. The number of used database connections is at the maximum pool size of 10, and there are pending requests waiting for a database connection. The logs also contain multiple entries stating \"waiting for a database connection,\" indicating that requests are hanging while waiting for a free connection from the pool. This matches the runbook's diagnosis steps for orders hanging under load due to connection pool exhaustion.",
+      "citations": [
+        {
+          "chunk_id": "runbooks/orders-hangs-under-load.md#3#a62f735ab47c",
+          "quote": "1. Check the pool:\n\n   ```promql\n   db_client_connection_count{service_name=\"orders\", db_client_connection_state=\"used\"}\n   ```\n\n   Compare with `db_client_connection_max{service_name=\"orders\"}`. If used equals max during the hang, the pool is exhausted.\n\n2. Check requests waiting for a connection:\n\n   ```promql\n   db_client_connection_pending_requests{service_name=\"orders\"}\n   ```\n\n3. Check the logs:\n\n   ```logql\n   {service_name=\"orders\"} |= \"waiting for a database connection\"\n   ```\n\nIf the pool is at its maximum, continue with [Orders connection pool exhaustion](orders-connection-pool-exhaustion.md)."
+        },
+        {
+          "chunk_id": "query_metrics#3",
+          "quote": "{db_client_connection_pool_name=postgresql+psycopg://postgres:5432/orders, db_client_connection_state=used, service_name=orders} n=61 first=2 last=10 min=0 max=10 avg=0.852459 samples=[2, 4, 0, 0, 0, 0, 0, 0, 0, 0, 0, 10]"
+        },
+        {
+          "chunk_id": "query_metrics#4",
+          "quote": "{service_name=orders} n=61 first=10 last=10 min=10 max=10 avg=10 samples=[10, 10, 10, 10, 10, 10, 10, 10, 10, 10, 10, 10]"
+        },
+        {
+          "chunk_id": "query_metrics#5",
+          "quote": "{service_name=orders} n=61 first=0 last=17 min=0 max=17 avg=0.606557 samples=[0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 17]"
+        },
+        {
+          "chunk_id": "search_logs#6",
+          "quote": "10 log lines in 1 groups\n10x waiting for a database connection | newest 1 s ago: waiting for a database connection"
+        }
+      ],
+      "split": "measurement"
+    },
+    {
+      "run": "agent-20261228T194624Z",
+      "case_id": "payment_errors-3",
+      "fault": "payment_errors",
+      "repeat": 1,
+      "stop_reason": "answered",
+      "answer": "The telemetry shows that about one in five order requests returned HTTP 503 from the orders service, and these 503 responses coincide with 500 errors from the payments service. The orders service retries once on payments failure and then returns 503 with the body 'payment service unavailable'. The logs show repeated 'payment call failed' messages in orders. A trace of a 503 orders request shows the payments POST /payments/authorize call returned 500 errors, which caused the orders 503 response. This indicates the root cause is in the payments service failing to authorize payments, not in orders itself.",
+      "citations": [
+        {
+          "chunk_id": "runbooks/orders-503-from-payments.md#2#4259df08fd73",
+          "quote": "1. Check the orders status codes:\n\n   ```promql\n   sum by (http_response_status_code) (\n     rate(http_server_request_duration_seconds_count{service_name=\"orders\"}[5m]))\n   ```\n\n2. Check payments errors over the same window:\n\n   ```promql\n   sum(rate(http_server_request_duration_seconds_count{service_name=\"payments\", http_response_status_code=~\"5..\"}[5m]))\n   ```\n\n   If payments 5xx rises at the same moment as orders 503, continue with [Payments 5xx errors](payments-5xx-errors.md).\n\n3. Confirm in a trace. Find an orders request that returned 503:\n\n   ```traceql\n   { resource.service.name = \"orders\" && span.http.response.status_code = 503 }\n   ```\n\n   The child span `POST /payments` will have status error, and the payments server span below it shows the real error.\n\n4. Check orders logs for the retry message:\n\n   ```logql\n   {service_name=\"orders\"} |= \"payment call failed\"\n   ```"
+        },
+        {
+          "chunk_id": "runbooks/orders-503-from-payments.md#3#734a830c021b",
+          "quote": "Mitigate in payments. Restarting orders does not help, because orders is healthy."
+        },
+        {
+          "chunk_id": "query_metrics#3",
+          "quote": "{http_response_status_code=503} n=26 first=0.0260065 last=1.34692 min=0.0260065 max=1.34692 avg=0.820276 samples=[0.0260065, 0.172662, 0.371956, 0.491289, 0.657974, 0.777192, 0.94943, 1.06892, 1.22855, 1.33377, 1.30336, 1.34692]"
+        },
+        {
+          "chunk_id": "query_metrics#4",
+          "quote": "{} n=26 first=0.0965711 last=3.97008 min=0.0965711 max=3.9839 avg=2.43856 samples=[0.0965711, 0.531066, 1.11014, 1.50169, 1.94777, 2.30574, 2.83419, 3.20879, 3.65869, 3.9839, 3.8773, 3.97008]"
+        },
+        {
+          "chunk_id": "search_logs#5",
+          "quote": "10 log lines in 1 groups\n10x payment call failed | newest 1 s ago: payment call failed"
+        }
+      ],
+      "split": "measurement"
+    },
+    {
+      "run": "agent-20261228T194624Z",
+      "case_id": "payment_errors-2",
+      "fault": "payment_errors",
+      "repeat": 0,
+      "stop_reason": "answered",
+      "answer": "The telemetry shows that orders returns 503 responses because the payments service is failing with 500 errors on the /payments/authorize endpoint. Orders retries once on the payments failure and then returns 503 to the client. This is confirmed by the orders metrics showing 503 responses, payments metrics showing 5xx errors, traces of orders requests returning 503 with child spans showing payments 500 errors, and orders logs containing the message \"payment call failed\".",
+      "citations": [
+        {
+          "chunk_id": "runbooks/orders-503-from-payments.md#2#4259df08fd73",
+          "quote": "1. Check the orders status codes:\n\n   ```promql\n   sum by (http_response_status_code) (\n     rate(http_server_request_duration_seconds_count{service_name=\"orders\"}[5m]))\n   ```\n\n2. Check payments errors over the same window:\n\n   ```promql\n   sum(rate(http_server_request_duration_seconds_count{service_name=\"payments\", http_response_status_code=~\"5..\"}[5m]))\n   ```\n\n   If payments 5xx rises at the same moment as orders 503, continue with [Payments 5xx errors](payments-5xx-errors.md).\n\n3. Confirm in a trace. Find an orders request that returned 503:\n\n   ```traceql\n   { resource.service.name = \"orders\" && span.http.response.status_code = 503 }\n   ```\n\n   The child span `POST /payments` will have status error, and the payments server span below it shows the real error.\n\n4. Check orders logs for the retry message:\n\n   ```logql\n   {service_name=\"orders\"} |= \"payment call failed\"\n   ```"
+        },
+        {
+          "chunk_id": "query_metrics#3",
+          "quote": "{http_response_status_code=503} n=21 first=0.0793368 last=1.32362 min=0.0793368 max=1.33713 avg=0.741088 samples=[0.0793368, 0.246623, 0.358695, 0.398093, 0.547845, 0.707524, 0.81011, 0.939449, 1.04892, 1.11533, 1.27493, 1.32362]"
+        },
+        {
+          "chunk_id": "query_metrics#4",
+          "quote": "{} n=21 first=0.194966 last=3.96023 min=0.194966 max=3.96023 avg=2.19838 samples=[0.194966, 0.678965, 1.07028, 1.2146, 1.64503, 2.06783, 2.41061, 2.79867, 3.13202, 3.3415, 3.76744, 3.96023]"
+        },
+        {
+          "chunk_id": "find_traces#5",
+          "quote": "trace 3804d1f328e24fcd1d01abe824548e89 root=frontend POST /api/checkout duration=82 ms started=11 s before now\ntrace 2156a46d5634f4a1179013965a438c9d root=frontend POST /api/checkout duration=88 ms started=14 s before now\ntrace 362cc208549d1b9f751b56d2d01b0427 root=frontend POST /api/checkout duration=73 ms started=15 s before now"
+        },
+        {
+          "chunk_id": "get_trace#6",
+          "quote": "23 spans, slowest first\nlargest self time: payments POST /payments/authorize 37.8899 ms\nerrors: payments POST /payments/authorize -> 500 (37.924 ms); payments POST /payments/authorize -> 500 (34.524 ms)\n12 send/receive spans omitted\nspan frontend POST /api/checkout 82.1805 ms self=1.41037 ms status=error http.response.status_code=503 http.route=/api/checkout client.address=172.23.0.7 client.port=58978\nspan frontend POST 80.7187 ms self=0.626334 ms parent=frontend POST /api/checkout status=error http.response.status_code=503 url.full=http://orders:8000/orders error.type=503 http.request.method=POST\nspan orders POST /orders 80.0924 ms self=4.93029 ms parent=frontend POST status=error http.response.status_code=503 http.route=/orders client.address=172.23.0.6 client.port=43486\nspan orders POST 38.3813 ms self=0.457375 ms parent=orders POST /orders status=error http.response.status_code=500 url.full=http://payments:8000/payments/authorize error.type=500 http.request.method=POST\nspan payments POST /payments/authorize 37.924 ms self=37.8899 ms parent=orders POST status=error http.response.status_code=500 http.route=/payments/authorize client.address=172.23.0.5 client.port=50442\nspan orders POST 35.2004 ms self=0.676459 ms parent=orders POST /orders status=error http.response.status_code=500 url.full=http://payments:8000/payments/authorize error.type=500 http.request.method=POST\nspan payments POST /payments/authorize 34.524 ms self=34.4676 ms parent=orders POST status=error http.response.status_code=500 http.route=/payments/authorize client.address=172.23.0.5 client.port=50442\nspan orders UPDATE orders 0.917 ms self=0.917 ms parent=orders POST /orders status=unset db.statement=UPDATE orders SET status=%(status)s::VARCHAR WHERE orders.id = %(id_1)s::INTEGER db.system=postgresql db.operation=UPDATE\nspan orders connect 0.310625 ms self=0.310625 ms parent=orders POST /orders status=unset db.system=postgresql\nspan orders INSERT orders 0.244167 ms self=0.244167 ms parent=orders POST /orders status=unset db.statement=INSERT INTO orders (customer_id, status, total_cents, created_at) VALUES (%(customer_id)s::INTEGER, %(status)s::VARCHAR,... db.system=postgresql db.operation=INSERT"
+        },
+        {
+          "chunk_id": "search_logs#7",
+          "quote": "5 log lines in 1 groups\n5x payment call failed | newest 1 s ago: payment call failed"
+        }
+      ],
+      "split": "measurement"
+    },
+    {
+      "run": "agent-20261228T194624Z",
+      "case_id": "connection_hold-2",
+      "fault": "connection_hold",
+      "repeat": 1,
+      "stop_reason": "answered",
+      "answer": "The telemetry shows that the orders service has pending database connection requests and logs messages indicating it is \"waiting for a database connection\" followed by \"pool timeout\" errors. This means the orders service is experiencing database connection pool exhaustion, causing requests to hang and eventually time out. The metric db_client_connection_pending_requests is above zero, and the logs contain multiple instances of the relevant messages, confirming this cause.",
+      "citations": [
+        {
+          "chunk_id": "runbooks/orders-connection-pool-exhaustion.md#2#abd897843087",
+          "quote": "`db_client_connection_pending_requests` above zero.\n- Log lines `waiting for a database connection` and later `pool timeout`.\n- Requests hang under load."
+        },
+        {
+          "chunk_id": "query_metrics#4",
+          "quote": "{service_name=orders} n=5 first=6 last=30 min=6 max=30 avg=18 samples=[6, 14, 17, 23, 30]"
+        },
+        {
+          "chunk_id": "search_logs#5",
+          "quote": "5x waiting for a database connection | newest 1 s ago: waiting for a database connection"
+        },
+        {
+          "chunk_id": "search_logs#6",
+          "quote": "4x pool timeout | newest 2 s ago: pool timeout"
+        }
+      ],
+      "split": "measurement"
+    },
+    {
+      "run": "agent-20261228T194624Z",
+      "case_id": "fraud_cache_leak-2",
+      "fault": "fraud_cache_leak",
+      "repeat": 1,
+      "stop_reason": "answered",
+      "answer": "The telemetry shows that the payments service is being killed and restarted due to memory usage reaching near the container limit. The memory usage metric for the payments service shows a peak close to 484 MiB, which is near the 512 MiB memory limit. Additionally, there is a log entry indicating a MemoryError with the process memory near the container limit. No logs indicate exit code 137, but the memory usage and MemoryError log strongly suggest the cause is memory exhaustion leading to restarts in the payments service.",
+      "citations": [
+        {
+          "chunk_id": "runbooks/payments-restarts.md#2#2aafa2b1a898",
+          "quote": "1. Check the memory trend. A sawtooth (a slow rise, then a drop at each restart) means a memory leak:\n\n   ```promql\n   process_memory_usage_bytes{service_name=\"payments\"}\n   ```\n\n   Compare the peak with the memory limit of 512 MiB.\n\n2. Look for the out-of-memory message just before each exit:\n\n   ```logql\n   {service_name=\"payments\"} |~ \"MemoryError|out of memory|OOM\"\n   ```\n\n   The platform also records the exit reason. Exit code 137 means the container was killed for using too much memory."
+        },
+        {
+          "chunk_id": "services/payments-overview.md#2#49e09ec7e135",
+          "quote": "- When memory reaches the 512 MiB limit, the process is killed and the replica restarts."
+        },
+        {
+          "chunk_id": "query_metrics#3",
+          "quote": "{service_name=payments} n=44 first=7.16636e+07 last=4.84258e+08 min=7.16636e+07 max=4.84258e+08 avg=1.40499e+08 samples=[7.16636e+07, 7.29293e+07, 7.45882e+07, 7.59767e+07, 7.6628e+07, 7.7697e+07, 7.81926e+07, 7.84343e+07, 7.89627e+07, 2.1162e+08, 3.84299e+08, 4.84258e+08]"
+        },
+        {
+          "chunk_id": "search_logs#4",
+          "quote": "1 log lines in 1 groups\n1x MemoryError: process memory <n> bytes is near the container limit | newest 66 s ago: MemoryError: process memory 483856384 bytes is near the container limit"
+        }
+      ],
+      "split": "measurement"
+    },
+    {
+      "run": "agent-20261228T210724Z",
+      "case_id": "payment_errors-3",
+      "fault": "payment_errors",
+      "repeat": 0,
+      "stop_reason": "answered",
+      "answer": "The telemetry shows that about 20% of order requests returned HTTP 503 responses, and these 503 responses from the orders service are caused by 500 errors in the payments service. The orders service retries once on payment failure and then returns 503 to its callers. The logs show repeated \"payment call failed\" messages in orders, and traces confirm that the orders requests returning 503 have child spans where payments returned 500 errors on POST /payments/authorize. This indicates the root cause is in the payments service failing with 500 errors, which causes orders to return 503 errors to clients.",
+      "citations": [
+        {
+          "chunk_id": "runbooks/orders-503-from-payments.md#2#4259df08fd73",
+          "quote": "1. Check the orders status codes:\n\n   ```promql\n   sum by (http_response_status_code) (\n     rate(http_server_request_duration_seconds_count{service_name=\"orders\"}[5m]))\n   ```\n\n2. Check payments errors over the same window:\n\n   ```promql\n   sum(rate(http_server_request_duration_seconds_count{service_name=\"payments\", http_response_status_code=~\"5..\"}[5m]))\n   ```\n\n   If payments 5xx rises at the same moment as orders 503, continue with [Payments 5xx errors](payments-5xx-errors.md)."
+        },
+        {
+          "chunk_id": "query_metrics#3",
+          "quote": "{http_response_status_code=503} n=5 first=0.0639338 last=0.29802 min=0.0639338 max=0.29802 avg=0.176934 samples=[0.0639338, 0.105033, 0.175598, 0.242086, 0.29802]"
+        },
+        {
+          "chunk_id": "query_metrics#4",
+          "quote": "{} n=5 first=0.197948 last=0.959979 min=0.197948 max=0.959979 avg=0.573599 samples=[0.197948, 0.334443, 0.589128, 0.786497, 0.959979]"
+        },
+        {
+          "chunk_id": "search_logs#5",
+          "quote": "10x payment call failed | newest 1 s ago: payment call failed"
+        },
+        {
+          "chunk_id": "get_trace#7",
+          "quote": "span orders POST 33.8838 ms self=0.686292 ms parent=orders POST /orders status=error http.response.status_code=500 url.full=http://payments:8000/payments/authorize error.type=500 http.request.method=POST\nspan payments POST /payments/authorize 33.1975 ms self=33.1459 ms parent=orders POST status=error http.response.status_code=500 http.route=/payments/authorize client.address=172.23.0.5 client.port=45290"
+        }
+      ],
+      "split": "measurement"
+    }
+  ]
+}

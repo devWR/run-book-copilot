@@ -625,6 +625,18 @@ The rule in D32 still keeps 2000 hybrid. Counting the 2 borderline fails as corr
 - **Alternatives.** A second round on tool descriptions, or on the case wording. Both are out of scope: one round only, and cases stay frozen after the first run.
 - **Status.** Decided. D50 stays unmet. The reportable score is 2 of 5 faults (first run). The pool for judge calibration is the answerable runs of both records (26 answers, 23 judged correct and 3 incorrect). The two records use different agent prompts (`4ea58a4a`, `d5cc5015`) and all 3 incorrect verdicts come from the reverted one, so the error rate of the pool does not describe the shipped agent. Part 2 reports this and each answer's prompt version.
 
+### D58. The agent diagnosis judge agrees with the author on 89% of held-out answers
+- **Decision.** The author labelled 26 answers blind and the judge (`agent_judge.md`, version `ccb8c2ed`, unmodified) was measured against them. Tuning split 8 answers: agreement 100%, kappa 1.00, so the prompt was not edited. Measurement split 18 answers, run once: agreement 89%, kappa 0.00, 2 disagreements. Full table in `docs/judge-calibration.md`.
+- **Alternatives.** Add a third agent run to get 30 answers and more incorrect ones (an hour and real calls, and the spec caps runs at two). Label only the first run.
+- **Why.** The pool had 26 answerable answers, not 50 to 60, because 16 of 30 runs in the first run were refusals and the judge only sees answers. Taking the whole pool was the spec's rule for a short pool.
+- **Keep in mind.**
+  - 25 of the 26 labels are "correct", so the calibration shows the judge does not wrongly reject good answers (2 of 18) but barely tests whether it catches bad ones (one incorrect answer, caught).
+  - Kappa 0.00 on the measurement split comes from the single human class, not from a bad judge.
+  - Both disagreements are `payment_errors-1` and the author's notes agree with the judge's reasons.
+  - The pool mixes two agent prompts (`4ea58a4a`, `d5cc5015`). All 3 incorrect judge verdicts come from the reverted one, so the label mix describes that prompt more than the shipped agent.
+  - The agent judge prompt passes the type `"easy"`, so the rules for the "ambiguous" type in the copied prompt never fire.
+- **Status.** Decided. The gate's correctness judge (`judge.md`) stays uncalibrated.
+
 ## Open items
 
 These were not decided. Decide them while you build.
