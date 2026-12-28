@@ -17,7 +17,9 @@ def _committed_infra_files() -> list[Path]:
     return [
         p
         for p in INFRA.rglob("*")
-        if p.is_file() and not p.name.endswith(".local.bicepparam") and p.suffix != ".json"
+        if p.is_file()
+        and p.suffix in {".bicep", ".bicepparam", ".md"}
+        and not p.name.endswith(".local.bicepparam")
     ]
 
 
