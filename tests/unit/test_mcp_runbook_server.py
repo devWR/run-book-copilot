@@ -158,3 +158,18 @@ def test_clamping_top_k_is_announced():
     out = text(call(make_index(12), Factory(), {"query": "q", "top_k": 50}))
     assert out.startswith("top_k clamped to 8\n")
     assert "clamped" not in text(call(make_index(12), Factory(), {"query": "q", "top_k": 8}))
+
+
+def test_a_first_chunk_that_alone_exceeds_the_cap_is_cut_with_a_note():
+    index = FakeIndex()
+    index.upsert([IndexedChunk(Chunk("doc#0", "doc", 0, "H", "y" * 20000, ""), [0.0, 0.0, 0.0])])
+    out = text(call(index, Factory(), {"query": "q"}))
+    assert len(out) <= MAX_RESULT_CHARS
+    assert "chunk_id: doc#0" in out
+    assert "[chunk cut at " in out
+
+
+def test_a_configured_default_above_the_ceiling_is_clamped_silently():
+    out = text(call(make_index(12), Factory(), {"query": "q"}, default_top_k=20))
+    assert out.count("chunk_id:") == 8
+    assert "clamped" not in out

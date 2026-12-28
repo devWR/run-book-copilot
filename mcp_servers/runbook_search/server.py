@@ -44,7 +44,8 @@ def _fit(blocks: list[str]) -> str:
         kept.append(block)
         used += cost
     if not kept:
-        kept = [blocks[0][: MAX_RESULT_CHARS - _NOTE_ROOM]]
+        room = MAX_RESULT_CHARS - _NOTE_ROOM
+        kept = [f"{blocks[0][:room]}\n[chunk cut at {room} characters]"]
     text = "\n\n".join(kept)
     left = len(blocks) - len(kept)
     return text + f"\n\n[{left} more chunks left out]" if left else text
@@ -85,7 +86,8 @@ def create_server(
         if len(query) > MAX_QUERY_CHARS:
             raise ToolError(f"query is {len(query)} characters, the maximum is {MAX_QUERY_CHARS}")
         k = min(wanted, MAX_TOP_K)
-        note = f"top_k clamped to {MAX_TOP_K}\n" if wanted > MAX_TOP_K else ""
+        # A configured default above the ceiling is the operator's choice, not the caller's.
+        note = f"top_k clamped to {MAX_TOP_K}\n" if top_k is not None and top_k > MAX_TOP_K else ""
         vector = llm_factory().embed([query])[0]
         hits = index.search(query, vector, k, mode)
         if not hits:
