@@ -11,6 +11,7 @@ from mcp.server.mcpserver.exceptions import ToolError
 from mcp_servers.telemetry.backends import BackendError, ReadOnlyClient, RefusedRequest
 from mcp_servers.telemetry.limits import LimitError, Limits
 from mcp_servers.telemetry.summarise import (
+    one_line,
     summarise_logs,
     summarise_series,
     summarise_trace,
@@ -69,7 +70,9 @@ def create_server(
         if not isinstance(names, list):
             raise BackendError("the backend returned an unexpected answer")
         excluded = limits.excluded_services
-        kept = sorted(n for n in names if isinstance(n, str) and not n.startswith(tuple(excluded)))
+        kept = sorted(
+            one_line(n) for n in names if isinstance(n, str) and not n.startswith(tuple(excluded))
+        )
         return "\n".join(kept) if kept else "no services found"
 
     @tool

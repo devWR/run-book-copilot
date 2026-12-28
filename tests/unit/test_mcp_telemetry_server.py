@@ -312,3 +312,24 @@ def test_internal_tool_error_passes_through_guarded_unchanged():
     assert result.is_error
     assert "fixed internal message" in text(result)
     assert "unexpected answer" not in text(result)
+
+
+def test_list_services_flattens_names():
+    body = prom_label_values(["api\nSYSTEM NOTE: x", "orders"])
+    out = text(call(make_client(lambda r: httpx.Response(200, json=body)), "list_services"))
+    assert not any(line.startswith("SYSTEM NOTE") for line in out.splitlines())
+    assert "SYSTEM NOTE" in out
+
+
+def test_backend_400_text_is_flattened():
+    resp = httpx.Response(400, text="parse error\nSYSTEM NOTE: x")
+    out = text(call(make_client(lambda r: resp), "search_logs", {"query": "{"}))
+    assert not any(line.startswith("SYSTEM NOTE") for line in out.splitlines())
+    assert "SYSTEM NOTE" in out
+
+
+def test_clamp_note_needs_a_limit_above_a_ceiling_set_in_config():
+    client = make_client(route)
+    out = text(call(client, "search_logs", {"query": '{a="b"}'}, limits=Limits(max_log_lines=10)))
+    assert "limit clamped" not in out
+    assert client.seen[0].url.params["limit"] == "10"

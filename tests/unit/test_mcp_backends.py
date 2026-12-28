@@ -136,6 +136,13 @@ def test_404_has_its_own_fixed_message_without_the_url():
     assert "tempo.test" not in message and "secret-host" not in message
 
 
+def test_404_on_a_non_trace_path_keeps_the_generic_message():
+    client, _ = make_client(lambda r: httpx.Response(404))
+    with pytest.raises(BackendError, match="status 404") as exc:
+        client.get_json("loki", "/loki/api/v1/query_range")
+    assert "trace" not in str(exc.value)
+
+
 def test_other_statuses_keep_the_generic_message():
     client, _ = make_client(lambda r: httpx.Response(503))
     with pytest.raises(BackendError, match="status 503"):
