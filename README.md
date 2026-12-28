@@ -348,6 +348,14 @@ Other commands:
 - `uv run python -m scripts.import_public_docs` re-downloads `corpus/docs/public`. Ingest again afterwards.
 - `python3 -m unittest discover -s tests -t .` runs the hook tests.
 
+### Judge calibration (tooling only, not yet run)
+
+The agent eval judges each diagnosis with `evals/prompts/agent_judge.md`, a copy of `judge.md` that can be tuned without moving the gate scores. Each run record stores `judge_prompt_version`. To check the judge against your own labels:
+
+1. `uv run python -m evals.calibration.sample --runs evals/runs/agent-<stamp>.json ... --seed <n>` draws 30 answers (10 tuning, 20 measurement, split by fault) into `evals/calibration/sample.json`. It holds no verdicts.
+2. `uv run python -m evals.calibration.label` shows one answer at a time, without the judge verdict, and saves each label to `evals/calibration/labels.jsonl`. Run it again to resume.
+3. `uv run --env-file .env python -m evals.calibration.measure --split tuning|measurement` reports agreement, kappa and the disagreements. A measurement run is refused a second time for the same judge prompt.
+
 ## Deploying the infrastructure
 
 `infra/main.bicep` describes the Azure resources the app uses: the Azure OpenAI account with its three model deployments, the Azure AI Search service, and the monthly budget with its alerts.
