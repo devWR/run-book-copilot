@@ -474,17 +474,20 @@ The rule in D32 still keeps 2000 hybrid. Counting the 2 borderline fails as corr
   - the time range (D42);
   - the step: at least 15 s, and at most 120 points per series;
   - at most 20 series per result;
-  - a 10 s timeout, which the backend enforces.
+  - a 10 s timeout. Only Prometheus gets it as a backend `timeout` parameter. Loki and Tempo rely on the per-operation timeout of the httpx client, which is not a total deadline.
 - **Alternatives.** Parse the query and reject expensive patterns. Allow only a fixed list of queries.
 - **Why.** A parser for two query languages is a large piece of code with its own bugs, and an allowlist takes away what makes the agent useful. These bounds are simple, testable and live in server code, not in a prompt (D17).
-- **Keep in mind.** Known gap: an expensive regex is stopped by the timeout, not before it. The backend spends up to 10 s on it.
+- **Keep in mind.** Known gaps:
+  - An expensive regex is stopped by the timeout, not before it. The backend spends up to 10 s on it.
+  - `lookback_minutes` bounds the evaluation window, not the data the query reads. A range selector or `offset` is not parsed, so `rate(x[30d] offset 90d)` is accepted and sent.
+  - Loki and Tempo have no total deadline, only the httpx per-operation timeout, so a slow trickle of bytes can outlast 10 s.
 - **Status.** Decided.
 
 ### D42. Relative time ranges only
 - **Decision.** Tools take `lookback_minutes`, default 15 and at most 60. There are no absolute start and end times.
 - **Alternatives.** Let the model pass timestamps.
 - **Why.** Models get absolute timestamps wrong, and a relative range is the only thing the on-call question needs ("what happened just now"). One number is easy to cap.
-- **Keep in mind.** The agent cannot look at an incident from yesterday. That is not a goal of this project.
+- **Keep in mind.** The range of the evaluation window is capped, but a query can still reach further back through a range selector or `offset` (D41). So this is a guard for the normal case, not a hard limit on the data read. Looking at an incident from yesterday is not a goal of this project.
 - **Status.** Decided.
 
 ### D43. Read-only is enforced by one HTTP client
@@ -495,7 +498,7 @@ The rule in D32 still keeps 2000 hybrid. Counting the 2 borderline fails as corr
   - redirects are not followed, and `trust_env` is off, so a proxy variable cannot reroute requests;
   - an error never carries a URL.
 
-  Every tool result also goes through one wrapper. It cuts the text at 8000 characters and adds a note that says how much was left out.
+  Every telemetry tool result also goes through one wrapper. It cuts the text at 8000 characters and adds a note that says how much was left out. Runbook search has its own limits in its server code: a query of at most 1000 characters, at most 8 chunks, and at most 8000 characters in total. When the total is too large, whole trailing chunks are dropped and a note says how many, so every chunk id that is shown stays complete.
 - **Alternatives.** Check each tool on its own. Rely on a read-only account at the backend.
 - **Why.** One place to review and one place to test. A new tool cannot skip a rule it never calls. The model never sees a backend address, so it cannot learn or repeat one.
 - **Status.** Decided.
