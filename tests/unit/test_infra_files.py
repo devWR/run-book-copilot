@@ -112,3 +112,71 @@ def test_containerjob_is_manual_with_timeout() -> None:
     assert "replicaTimeout" in text
     assert "UserAssigned" in text
     assert "keyVaultUrl" in text
+
+
+def _module_block(text: str, symbol: str) -> str:
+    match = re.search(rf"^module {symbol} .*?^}}$", text, re.S | re.M)
+    assert match, symbol
+    return match.group(0)
+
+
+def test_allowed_ip_ranges_required_and_non_empty() -> None:
+    text = _text("apps.bicep")
+    assert re.search(r"@minLength\(1\)\nparam allowedIpRanges array\n", text)
+
+
+def test_only_api_is_external() -> None:
+    text = _text("apps.bicep")
+    assert text.count("ingress: 'external'") == 1
+    assert "ingress: 'external'" in _module_block(text, "api")
+
+
+def test_all_apps_and_jobs_declared() -> None:
+    text = _text("apps.bicep")
+    for name in [
+        "lgtm",
+        "postgres",
+        "payments",
+        "orders",
+        "frontend",
+        "api",
+        "mcp-runbook-search",
+        "mcp-telemetry",
+        "ingestion",
+        "loadgen",
+        "fault",
+    ]:
+        assert f"name: '{name}'" in text, name
+
+
+def test_api_has_no_mcp_urls() -> None:
+    block = _module_block(_text("apps.bicep"), "api")
+    assert "MCP" not in block
+    assert "TELEMETRY_" not in block
+
+
+def test_fault_token_is_never_a_job_argument() -> None:
+    text = _text("apps.bicep")
+    for args in re.findall(r"args:\s*\[.*?\]", text, re.S):
+        assert "FAULT_ADMIN_TOKEN" not in args
+    assert "secretRef: 'fault-admin-token'" in _module_block(text, "faultJob")
+
+
+def test_cloud_apps_report_prod_environment_and_version() -> None:
+    text = _text("apps.bicep")
+    assert "name: 'DEPLOYMENT_ENVIRONMENT'" in text
+    assert "value: 'prod'" in text
+    assert "SERVICE_VERSION" in text
+
+
+def test_apps_params_have_no_secret_values() -> None:
+    for line in _text("apps.bicep").splitlines():
+        # keyVaultName is the vault's name, not a value from it.
+        if line.startswith("param ") and "keyVaultName" not in line:
+            assert not re.search(r"key|password|token|secret", line.split()[1], re.I), line
+
+
+def test_apps_example_params() -> None:
+    text = _text("apps.example.bicepparam")
+    assert "using './apps.bicep'" in text
+    assert "param allowedIpRanges" in text
