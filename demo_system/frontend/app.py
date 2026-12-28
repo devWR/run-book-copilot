@@ -12,6 +12,8 @@ from demo_system.frontend.settings import FrontendSettings
 
 # The frontend renders data from orders and has no failure mode of its own to inject.
 FAULTS: frozenset[str] = frozenset()
+# Larger values overflow the date arithmetic in orders and look like a real incident.
+MAX_SEARCH_DAYS = 365
 logger = logging.getLogger("frontend")
 
 _PRODUCTS = [
@@ -68,7 +70,9 @@ def create_app(
         return response.json()
 
     @app.get("/api/search")
-    def search(status: str = Query(min_length=1), days: int = Query(default=1, ge=1)) -> Any:
+    def search(
+        status: str = Query(min_length=1), days: int = Query(default=1, ge=1, le=MAX_SEARCH_DAYS)
+    ) -> Any:
         response = call_orders("GET", "/orders/search", params={"status": status, "days": days})
         if response.status_code != 200:
             raise HTTPException(status_code=502, detail="Orders returned an error")

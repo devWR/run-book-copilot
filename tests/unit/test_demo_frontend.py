@@ -110,3 +110,9 @@ def test_the_frontend_has_no_faults_of_its_own():
 @pytest.mark.parametrize("path", ["/api/orders", "/api/search"])
 def test_missing_query_parameters_are_422(path):
     assert make_client(lambda r: httpx.Response(200)).get(path).status_code == 422
+
+
+def test_search_rejects_a_window_longer_than_a_year():
+    client = make_client(lambda r: httpx.Response(200, json=[]))
+    assert client.get("/api/search", params={"status": "paid", "days": 366}).status_code == 422
+    assert client.get("/api/search", params={"status": "paid", "days": 365}).status_code == 200

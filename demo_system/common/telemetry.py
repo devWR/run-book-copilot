@@ -29,6 +29,7 @@ os.environ.setdefault("OTEL_SEMCONV_STABILITY_OPT_IN", "http")
 
 DEFAULT_ENDPOINT = "http://localhost:4318"
 _METRIC_INTERVAL_MS = 5000
+_FLUSH_TIMEOUT_MS = 2000
 _logger_provider: LoggerProvider | None = None
 
 
@@ -98,7 +99,9 @@ def configure_telemetry(settings: TelemetrySettings, app: FastAPI) -> None:
 
 def flush_telemetry() -> None:
     # A process that exits on purpose (the payments memory fault) would lose its last log lines.
+    # The timeout is short because a down collector must not delay the exit: memory keeps
+    # growing meanwhile, and the kernel would kill the container before it logs anything.
     for provider in (trace.get_tracer_provider(), metrics.get_meter_provider(), _logger_provider):
         flush = getattr(provider, "force_flush", None)
         if flush is not None:
-            flush()
+            flush(timeout_millis=_FLUSH_TIMEOUT_MS)

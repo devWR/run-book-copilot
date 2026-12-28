@@ -55,3 +55,24 @@ def test_importing_the_module_sets_the_semconv_opt_in():
     )
     out = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True, check=True)
     assert out.stdout.strip() == "http"
+
+
+def test_flush_gives_every_provider_a_short_timeout(monkeypatch):
+    # A collector that is down must not hold up the exit that the memory watchdog needs.
+    from demo_system.common import telemetry
+
+    calls = []
+
+    class Provider:
+        def __init__(self, name):
+            self.name = name
+
+        def force_flush(self, timeout_millis):
+            calls.append((self.name, timeout_millis))
+
+    monkeypatch.setattr(telemetry.trace, "get_tracer_provider", lambda: Provider("trace"))
+    monkeypatch.setattr(telemetry.metrics, "get_meter_provider", lambda: Provider("metrics"))
+    monkeypatch.setattr(telemetry, "_logger_provider", Provider("logs"))
+    telemetry.flush_telemetry()
+    assert {name for name, _ in calls} == {"trace", "metrics", "logs"}
+    assert all(0 < timeout <= 5000 for _, timeout in calls)

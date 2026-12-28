@@ -311,3 +311,22 @@ def test_concurrent_waiters_are_counted_as_pending(make):
     thread.join()
     assert seen == [1]
     assert pending(h.reader) == 0
+
+
+def test_a_4xx_from_payments_is_not_retried(make):
+    h = make(lambda n, r: httpx.Response(422, json={"detail": "bad"}))
+    response = h.client.post("/orders", json={"customer_id": 7, "total_cents": 1})
+    assert h.payments_calls == 1
+    assert response.status_code == 503
+
+
+def test_a_5xx_from_payments_is_still_retried(make):
+    h = make(fail)
+    h.client.post("/orders", json={"customer_id": 7, "total_cents": 1})
+    assert h.payments_calls == 2
+
+
+def test_search_rejects_a_window_longer_than_a_year(make):
+    h = make()
+    assert h.client.get("/orders/search", params={"status": "paid", "days": 366}).status_code == 422
+    assert h.client.get("/orders/search", params={"status": "paid", "days": 365}).status_code == 200

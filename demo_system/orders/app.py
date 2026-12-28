@@ -14,6 +14,7 @@ from demo_system.orders.schema import utc_now
 from demo_system.orders.settings import OrdersSettings
 
 FAULTS = frozenset({"slow_handler", "slow_query", "connection_hold"})
+MAX_SEARCH_DAYS = 365
 logger = logging.getLogger("orders")
 
 
@@ -47,9 +48,13 @@ def create_app(
                 )
                 if response.status_code == 200:
                     return True
+                retryable = response.status_code >= 500
             except httpx.HTTPError:
-                pass
+                retryable = True
             logger.warning("payment call failed")
+            # A 4xx cannot succeed on a second try, so it would only double the load on payments.
+            if not retryable:
+                break
         return False
 
     def maybe_delay_handler() -> None:
@@ -77,7 +82,9 @@ def create_app(
         return repo.history(customer_id)
 
     @app.get("/orders/search")
-    def search(status: str = Query(min_length=1), days: int = Query(default=1, ge=1)) -> list[dict]:
+    def search(
+        status: str = Query(min_length=1), days: int = Query(default=1, ge=1, le=MAX_SEARCH_DAYS)
+    ) -> list[dict]:
         maybe_delay_handler()
         return repo.search(status, utc_now() - timedelta(days=days))
 

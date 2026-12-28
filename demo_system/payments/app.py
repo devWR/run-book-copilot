@@ -1,5 +1,6 @@
 import logging
 import time
+from collections.abc import Callable
 from typing import Protocol
 
 from fastapi import FastAPI, HTTPException
@@ -23,7 +24,11 @@ class AuthorizeRequest(BaseModel):
 
 
 def create_app(
-    settings: PaymentsSettings, switch: FaultSwitch, admin_token: str, rng: Rng
+    settings: PaymentsSettings,
+    switch: FaultSwitch,
+    admin_token: str,
+    rng: Rng,
+    sleep: Callable[[float], None] = time.sleep,
 ) -> tuple[FastAPI, FraudCache]:
     app = FastAPI(title="payments")
     cache = FraudCache(
@@ -38,9 +43,13 @@ def create_app(
     @app.post("/payments/authorize")
     def authorize(request: AuthorizeRequest) -> dict[str, str]:
         cache.lookup(request.card_fingerprint, leak=switch.is_active("fraud_cache_leak"))
-        # Stands in for the card processor call. The fallback processor is the documented
-        # mitigation, so it never fails.
-        time.sleep(settings.processor_latency_seconds)
+        # Stands in for the card processor call, which gives up after its timeout. The fallback
+        # processor is the documented mitigation, so it never fails.
+        timed_out = settings.processor_latency_seconds > settings.processor_timeout_seconds
+        sleep(min(settings.processor_latency_seconds, settings.processor_timeout_seconds))
+        if timed_out:
+            logger.error("processor timed out")
+            raise HTTPException(status_code=500, detail="processor timeout")
         failing = switch.is_active("payment_errors") and settings.processor == "primary"
         if failing and rng.random() < settings.error_rate:
             logger.error("processor returned error")

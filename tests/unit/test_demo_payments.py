@@ -195,3 +195,34 @@ def test_fallback_processor_does_not_fail_even_with_the_fault_on():
     client, switch, _ = make_client(random_value=0.0, processor="fallback")
     switch.set("payment_errors")
     assert client.post("/payments/authorize", json=BODY).status_code == 200
+
+
+def make_slow_client(latency: float, timeout: float):
+    settings = PaymentsSettings(
+        processor="primary",
+        processor_timeout_seconds=timeout,
+        fraud_cache_max_entries=100,
+        memory_limit_bytes=512 * 1024**2,
+        error_rate=0.5,
+        processor_latency_seconds=latency,
+        cache_entry_bytes=8,
+        leak_entry_bytes=64,
+    )
+    sleeps: list[float] = []
+    app, _ = create_app(settings, FaultSwitch(FAULTS), TOKEN, Rng(0.99), sleeps.append)
+    return TestClient(app), sleeps
+
+
+def test_a_processor_slower_than_its_timeout_fails_after_waiting_only_the_timeout(caplog):
+    client, sleeps = make_slow_client(latency=2.0, timeout=1.5)
+    with caplog.at_level(logging.ERROR):
+        response = client.post("/payments/authorize", json=BODY)
+    assert response.status_code == 500
+    assert sleeps == [1.5]
+    assert "processor timed out" in caplog.text
+
+
+def test_a_processor_within_its_timeout_succeeds_after_its_full_latency():
+    client, sleeps = make_slow_client(latency=0.5, timeout=1.5)
+    assert client.post("/payments/authorize", json=BODY).status_code == 200
+    assert sleeps == [0.5]
