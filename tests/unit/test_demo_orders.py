@@ -28,6 +28,7 @@ class Harness:
             "payments_url": "http://payments",
             "payments_timeout_seconds": 2.0,
             "payments_retries": 1,
+            "status_retry_backoff_seconds": 0.1,
             "slow_query_log_ms": 500,
             "handler_delay_seconds": 0.8,
             "query_delay_seconds": 2.5,
@@ -152,14 +153,32 @@ def test_checkout_retries_the_status_update_once(make):
     assert h.client.get("/orders", params={"customer_id": 7}).json()[0]["status"] == "paid"
 
 
-def test_checkout_logs_an_orphaned_order_when_the_update_keeps_failing(make, caplog):
+def test_checkout_waits_before_retrying_the_status_update(make):
+    h = make(status_retry_backoff_seconds=0.25)
+    _fail_set_status_times(h, 1)
+    h.client.post("/orders", json={"customer_id": 7, "total_cents": 1})
+    assert h.sleeps == [0.25]
+
+
+def test_paid_order_with_a_lost_update_returns_202_with_the_order_id(make, caplog):
     h = make()
     _fail_set_status_times(h, 2)
     with caplog.at_level(logging.ERROR):
         response = h.client.post("/orders", json={"customer_id": 7, "total_cents": 1})
-    assert response.status_code == 500
-    assert "order left pending" in caplog.text
+    assert response.status_code == 202
+    assert response.json()["id"] == 1
+    assert response.json()["status"] == "pending"
+    assert "order left pending: id=1 intended status=paid" in caplog.text
     assert h.client.get("/orders", params={"customer_id": 7}).json()[0]["status"] == "pending"
+
+
+def test_failed_payment_with_a_lost_update_still_returns_503(make, caplog):
+    h = make(fail)
+    _fail_set_status_times(h, 2)
+    with caplog.at_level(logging.ERROR):
+        response = h.client.post("/orders", json={"customer_id": 7, "total_cents": 1})
+    assert response.status_code == 503
+    assert "order left pending: id=1 intended status=failed" in caplog.text
 
 
 def test_no_retry_when_retries_is_zero(make):
