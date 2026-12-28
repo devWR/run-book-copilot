@@ -1,0 +1,69 @@
+from evals.agent_eval import RunRecord
+from evals.agent_report import format_comparison, format_report
+
+
+def rec(case, fault, repeat, passed, stop="answered", baseline=False, error=None):
+    return RunRecord(
+        case_id=case,
+        fault=fault,
+        repeat=repeat,
+        baseline=baseline,
+        stop_reason=stop,
+        model_calls=4,
+        total_tokens=1000,
+        wall_seconds=12.0,
+        steps=[],
+        answer="a",
+        citations=[],
+        refusal_reason=None,
+        tool_score={"fraction": 0.75, "both_servers": True, "errored": 0},
+        evidence_fraction=0.5,
+        diagnosis_ok=passed,
+        judge_reason="r",
+        passed=passed,
+        error=error,
+    )
+
+
+def passing_faults():
+    out = []
+    for fault in ("f1", "f2", "f3"):
+        for c in (1, 2, 3):
+            out += [rec(f"{fault}-{c}", fault, r, c != 3) for r in (0, 1)]
+    return out
+
+
+def test_report_shows_per_repeat_marks():
+    records = [rec("f1-1", "f1", 0, True), rec("f1-1", "f1", 1, False)]
+    text = format_report(records, repeats=2)
+    line = next(line for line in text.splitlines() if line.startswith("f1-1"))
+    assert "pass fail" in line or "PASS FAIL" in line.upper()
+
+
+def test_report_states_whether_the_milestone_rule_is_met():
+    assert "milestone met" in format_report(passing_faults(), repeats=2).lower()
+    failing = [rec("f1-1", "f1", 0, False), rec("f1-1", "f1", 1, False)]
+    assert "milestone not met" in format_report(failing, repeats=2).lower()
+
+
+def test_report_says_judge_is_uncalibrated():
+    assert "uncalibrated" in format_report(passing_faults(), repeats=2).lower()
+
+
+def test_stop_reason_counts():
+    records = [rec("a", "f", 0, True), rec("a", "f", 1, True, stop="max_calls")]
+    text = format_report(records, repeats=2)
+    assert "answered 1" in text and "max_calls 1" in text
+
+
+def test_errors_are_shown_not_hidden():
+    text = format_report([rec("a", "f", 0, False, error="not settled")], repeats=1)
+    assert "not settled" in text
+
+
+def test_comparison_lists_each_fault_with_and_without_telemetry():
+    agent = [rec("f1-1", "f1", 0, True), rec("f2-1", "f2", 0, True)]
+    base = [rec("f1-1", "f1", 0, False, baseline=True), rec("f2-1", "f2", 0, True, baseline=True)]
+    text = format_comparison(agent, base)
+    assert "f1" in text and "f2" in text
+    assert "1/1" in text and "0/1" in text

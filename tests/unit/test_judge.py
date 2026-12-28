@@ -47,3 +47,13 @@ def test_verdict_puts_reason_before_decision():
 
 def test_prompt_loads():
     assert "<answer>" in load_judge_prompt()
+
+
+def test_judge_text_builds_the_same_message_as_judge_answer():
+    from evals.judge import judge_text
+
+    a = FakeLlm(max_calls=5, chat=[Verdict(reason="ok", correct=True)])
+    b = FakeLlm(max_calls=5, chat=[Verdict(reason="ok", correct=True)])
+    judge_answer(CASE, "ANS", a, "PROMPT")
+    judge_text(CASE.question, CASE.type, CASE.reference_answer, "ANS", b, "PROMPT")
+    assert a.last_messages == b.last_messages

@@ -17,11 +17,11 @@ def load_judge_prompt() -> str:
     return PROMPT_PATH.read_text(encoding="utf-8")
 
 
-def judge_answer(case: EvalCase, answer: str, llm, prompt: str) -> Verdict:
+def judge_text(question: str, kind: str, reference: str, answer: str, llm, prompt: str) -> Verdict:
     user = (
-        f"Question: {case.question}\n"
-        f"Type: {case.type}\n"
-        f"Reference answer: {case.reference_answer}\n\n"
+        f"Question: {question}\n"
+        f"Type: {kind}\n"
+        f"Reference answer: {reference}\n\n"
         f"<answer>\n{answer}\n</answer>"
     )
     messages = [
@@ -29,3 +29,7 @@ def judge_answer(case: EvalCase, answer: str, llm, prompt: str) -> Verdict:
         {"role": "user", "content": user},
     ]
     return llm.chat_structured(messages, Verdict)
+
+
+def judge_answer(case: EvalCase, answer: str, llm, prompt: str) -> Verdict:
+    return judge_text(case.question, case.type, case.reference_answer, answer, llm, prompt)
