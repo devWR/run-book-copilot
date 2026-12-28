@@ -57,6 +57,18 @@ def create_app(
                 break
         return False
 
+    def record_outcome(order_id: int, status: str) -> None:
+        # Payment already happened, so a lost update leaves a charged order marked pending.
+        # Under pool exhaustion that is likely, so retry once before giving up loudly.
+        try:
+            repo.set_status(order_id, status)
+        except PoolTimeout:
+            try:
+                repo.set_status(order_id, status)
+            except PoolTimeout:
+                logger.error("order left pending: id=%s intended status=%s", order_id, status)
+                raise
+
     def maybe_delay_handler() -> None:
         # Sleeps outside any database call, so the slow time sits in the handler span alone.
         if switch.is_active("slow_handler"):
@@ -71,7 +83,7 @@ def create_app(
         # No connection is held across the payments call: each repository call opens its own.
         order_id = repo.insert_pending(request.customer_id, request.total_cents)
         paid = authorise(order_id, request.total_cents)
-        repo.set_status(order_id, "paid" if paid else "failed")
+        record_outcome(order_id, "paid" if paid else "failed")
         if not paid:
             raise HTTPException(status_code=503, detail="payment service unavailable")
         return {"id": order_id, "status": "paid"}

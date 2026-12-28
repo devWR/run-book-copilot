@@ -11,7 +11,7 @@ from sqlalchemy import create_engine
 from demo_system.common.faults import FaultSwitch
 from demo_system.orders.app import FAULTS, create_app
 from demo_system.orders.db_metrics import DbMetrics
-from demo_system.orders.repository import OrdersRepository, search_sql
+from demo_system.orders.repository import OrdersRepository, PoolTimeout, search_sql
 from demo_system.orders.schema import create_schema, seed
 from demo_system.orders.settings import OrdersSettings, load_orders_settings
 
@@ -127,6 +127,39 @@ def test_checkout_returns_503_after_the_retry_also_fails(make, caplog):
     assert h.payments_calls == 2
     assert caplog.text.count("payment call failed") == 2
     assert h.client.get("/orders", params={"customer_id": 7}).json()[0]["status"] == "failed"
+
+
+def _fail_set_status_times(h, times):
+    real = h.repo.set_status
+    calls = {"n": 0}
+
+    def flaky(order_id, status):
+        calls["n"] += 1
+        if calls["n"] <= times:
+            raise PoolTimeout
+        real(order_id, status)
+
+    h.repo.set_status = flaky
+    return calls
+
+
+def test_checkout_retries_the_status_update_once(make):
+    h = make()
+    calls = _fail_set_status_times(h, 1)
+    response = h.client.post("/orders", json={"customer_id": 7, "total_cents": 1})
+    assert response.status_code == 201
+    assert calls["n"] == 2
+    assert h.client.get("/orders", params={"customer_id": 7}).json()[0]["status"] == "paid"
+
+
+def test_checkout_logs_an_orphaned_order_when_the_update_keeps_failing(make, caplog):
+    h = make()
+    _fail_set_status_times(h, 2)
+    with caplog.at_level(logging.ERROR):
+        response = h.client.post("/orders", json={"customer_id": 7, "total_cents": 1})
+    assert response.status_code == 500
+    assert "order left pending" in caplog.text
+    assert h.client.get("/orders", params={"customer_id": 7}).json()[0]["status"] == "pending"
 
 
 def test_no_retry_when_retries_is_zero(make):

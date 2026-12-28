@@ -426,6 +426,13 @@ The rule in D32 still keeps 2000 hybrid. Counting the 2 borderline fails as corr
 - **Keep in mind.** For an ambiguous case, a correct answer must name every listed cause and give one way to tell them apart. One confident guess is not enough.
 - **Status.** Decided. Read the cases yourself before you call them hand-checked.
 
+### D36. Demo orders: retry the status update once, and keep admin routes internal
+- **Decision.** After payments answers, orders retries `set_status` once if the pool times out. If it still fails, orders logs `order left pending` with the order id and intended status, and returns 500 like any pool timeout. The `/admin/fault` routes share the service port and one shared token, and must never get external ingress.
+- **Alternatives.** Document the orphaned order as known behaviour with no retry. A background job that repairs pending orders.
+- **Why.** The payment is already done, and a pool-exhaustion fault makes a lost update likely. One retry is cheap and the log line makes the remaining case visible. A repair job is too much for a demo system.
+- **Keep in mind.** The retry adds load while the pool is exhausted. That is realistic and matches the pool-exhaustion fault. The admin token protects a local demo, not an exposed service.
+- **Status.** Decided.
+
 ## Open items
 
 These were not decided. Decide them while you build.
