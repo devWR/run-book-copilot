@@ -1,6 +1,7 @@
 import asyncio
 import json
 import logging
+import os
 import re
 import socket
 import subprocess
@@ -170,6 +171,35 @@ def test_header_that_only_opentelemetry_rejects_is_not_logged(
     assert "still works" in caplog.text
 
 
+@pytest.mark.parametrize("own_headers", ["", "x-own=1"])
+@pytest.mark.parametrize(
+    "generic", [f"authorization=Bearer%20{SECRET}", f"authorization=Bearer%20{SECRET}%0Ax"]
+)
+def test_generic_otlp_headers_are_not_used(
+    fresh_tracing: None,
+    collector: Collector,
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+    own_headers: str,
+    generic: str,
+) -> None:
+    # That variable belongs to the demo system, which may share the shell.
+    monkeypatch.setenv("OTEL_EXPORTER_OTLP_HEADERS", generic)
+    monkeypatch.setenv(HEADERS, own_headers)
+    env = {ENDPOINT: collector.url, HEADERS: own_headers, "SERVICE_VERSION": "v1"}
+    assert configure_tracing("svc", env) is True
+    with span("s", "span"):
+        pass
+    assert flush_tracing(5) is True
+
+    [(_, sent, _)] = collector.requests
+    assert "authorization" not in sent
+    assert sent.get("x-own") == ("1" if own_headers else None)
+    assert SECRET not in caplog.text
+    assert os.environ["OTEL_EXPORTER_OTLP_HEADERS"] == generic
+    assert os.environ[HEADERS] == own_headers
+
+
 @pytest.mark.parametrize("value", ["Prod!", "Prod", "a" * 41, "dev\n"])
 def test_invalid_environment_turns_tracing_off(
     fresh_tracing: None, caplog: pytest.LogCaptureFixture, value: str
@@ -180,7 +210,23 @@ def test_invalid_environment_turns_tracing_off(
 
 
 @pytest.mark.parametrize(
-    "value", ["cloud.example.com/v1/traces", "ftp://host/x", "http://", "http://["]
+    "value",
+    [
+        "cloud.example.com/v1/traces",
+        "ftp://host/x",
+        "http://",
+        "http://[",
+        f"http://127.0.0.1:99999/v1/{SECRET}",
+        f"http://user:{SECRET}@host:notaport/v1",
+        f"http://ho st/v1/{SECRET}",
+        f"http://ho\tst/v1/{SECRET}",
+        f"http://ho\\st/v1/{SECRET}",
+        f"http://user:{SECRET}\\@host/v1",
+        f"http://a..b/v1/{SECRET}",
+        f"http://{'a' * 64}.example.com/v1/{SECRET}",
+        f"http://[v1.x]/v1/{SECRET}",
+        f"http://[::1]x/v1/{SECRET}",
+    ],
 )
 def test_invalid_endpoint_turns_tracing_off(
     fresh_tracing: None, caplog: pytest.LogCaptureFixture, value: str
@@ -188,6 +234,15 @@ def test_invalid_endpoint_turns_tracing_off(
     assert configure_tracing("svc", {ENDPOINT: value}) is False
     assert ENDPOINT in caplog.text
     assert value not in caplog.text
+    assert SECRET not in caplog.text
+
+
+@pytest.mark.parametrize(
+    "value",
+    ["http://localhost:3000/x", "https://my_host.example.com./x", "http://[::1]:4318/x"],
+)
+def test_valid_endpoint_forms_are_accepted(fresh_tracing: None, value: str) -> None:
+    assert configure_tracing("svc", {ENDPOINT: value, "SERVICE_VERSION": "v1"}) is True
 
 
 def test_invalid_sdk_setting_does_not_stop_the_app(

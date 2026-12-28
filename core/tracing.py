@@ -5,6 +5,7 @@ Imports nothing else from the project, because the telemetry server image copies
 
 import json
 import logging
+import os
 import re
 import subprocess
 import threading
@@ -36,6 +37,7 @@ ObservationType = Literal[
 
 _ENDPOINT = "OTEL_EXPORTER_OTLP_TRACES_ENDPOINT"
 _HEADERS = "OTEL_EXPORTER_OTLP_TRACES_HEADERS"
+_GENERIC_HEADERS = "OTEL_EXPORTER_OTLP_HEADERS"
 _ENVIRONMENT = "DEPLOYMENT_ENVIRONMENT"
 _VERSION = "SERVICE_VERSION"
 
@@ -250,13 +252,24 @@ def _build_provider(
 
 
 def _check_endpoint(endpoint: str) -> None:
+    # The HTTP client puts a URL it rejects into its error message, so check all of it here.
+    label = r"[A-Za-z0-9_-]{1,63}"
+    ipv6 = r"\[[0-9A-Fa-f:.]+\]"
     try:
         url = urlsplit(endpoint)
-        valid = url.scheme in ("http", "https") and bool(url.hostname)
+        _ = url.port  # raises ValueError when it is not a port number
     except ValueError:
         valid = False
+    else:
+        host_and_port = url.netloc.rpartition("@")[2]
+        valid = (
+            url.scheme in ("http", "https")
+            and re.fullmatch(rf"({label}(\.{label})*\.?|{ipv6})(:[0-9]*)?", host_and_port)
+            # `urlsplit` drops tabs and newlines, and the client reads a backslash as a slash.
+            and re.fullmatch(r"[\x21-\x5b\x5d-\x7e]+", endpoint)
+        )
     if not valid:
-        raise _ConfigError(f"{_ENDPOINT} is not an http or https URL")
+        raise _ConfigError(f"{_ENDPOINT} is not a valid http or https URL")
 
 
 def _parse_headers(text: str) -> dict[str, str]:
@@ -274,14 +287,13 @@ def _parse_headers(text: str) -> dict[str, str]:
 
 
 def _otlp_exporter(endpoint: str, headers: dict[str, str]) -> OTLPSpanExporter:
-    # Even with explicit headers, the exporter parses the variable and logs bad entries in full.
-    parser_log = logging.getLogger("opentelemetry.util.re")
-    was_disabled = parser_log.disabled
-    parser_log.disabled = True
+    # Even with explicit headers, the exporter reads these variables. It would log bad entries in
+    # full and add the generic headers, which belong to another system, to our requests.
+    hidden = {k: os.environ.pop(k) for k in (_HEADERS, _GENERIC_HEADERS) if k in os.environ}
     try:
         return OTLPSpanExporter(endpoint=endpoint, headers=headers)
     finally:
-        parser_log.disabled = was_disabled
+        os.environ.update(hidden)
 
 
 def _git_version(directory: Path) -> str:
