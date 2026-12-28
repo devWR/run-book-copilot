@@ -1,4 +1,5 @@
 import base64
+import json
 from collections.abc import Iterable, Sequence
 
 from azure.core.credentials import AzureKeyCredential
@@ -20,6 +21,7 @@ from azure.search.documents.models import VectorizedQuery
 from core.index import IndexStats
 from core.models import IndexedChunk, SearchHit, SearchMode
 from core.settings import SearchSettings
+from core.tracing import span
 
 _PROFILE = "hnsw-default"
 _ALGORITHM = "hnsw"
@@ -118,26 +120,39 @@ class AzureVectorIndex:
     def search(self, text: str, vector: list[float], k: int, mode: SearchMode) -> list[SearchHit]:
         # Hybrid fuses ranks, so the vector side needs more candidates than the results returned.
         neighbours = self._vector_candidates if mode == "hybrid" else k
-        vector_query = VectorizedQuery(
-            vector=vector, k_nearest_neighbors=neighbours, fields="vector"
-        )
-        results = self._search_client.search(
-            search_text=text if mode == "hybrid" else None,
-            vector_queries=[vector_query],
-            top=k,
-            select=["chunk_id", "document_id", "heading_path", "content", "context"],
-        )
-        return [
-            SearchHit(
-                chunk_id=r["chunk_id"],
-                document_id=r["document_id"],
-                heading_path=r["heading_path"],
-                content=r["content"],
-                score=float(r["@search.score"]),
-                context=r.get("context") or "",
+        attributes = {
+            "gen_ai.operation.name": "retrieval",
+            "gen_ai.retrieval.query.text": text,
+            "copilot.search.mode": mode,
+            "copilot.search.top_k": k,
+        }
+        # The results are lazy, so the span stays open until they are all read.
+        with span("search runbooks", "retriever", attributes) as current:
+            vector_query = VectorizedQuery(
+                vector=vector, k_nearest_neighbors=neighbours, fields="vector"
             )
-            for r in results
-        ]
+            results = self._search_client.search(
+                search_text=text if mode == "hybrid" else None,
+                vector_queries=[vector_query],
+                top=k,
+                select=["chunk_id", "document_id", "heading_path", "content", "context"],
+            )
+            hits = [
+                SearchHit(
+                    chunk_id=r["chunk_id"],
+                    document_id=r["document_id"],
+                    heading_path=r["heading_path"],
+                    content=r["content"],
+                    score=float(r["@search.score"]),
+                    context=r.get("context") or "",
+                )
+                for r in results
+            ]
+            documents = [{"id": h.chunk_id, "score": h.score} for h in hits]
+            current.set_attribute("gen_ai.retrieval.documents", json.dumps(documents))
+            if hits:
+                current.set_attribute("copilot.top_score", hits[0].score)
+            return hits
 
     def stats(self) -> IndexStats:
         s = self._index_client.get_index_statistics(self._name)

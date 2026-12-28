@@ -5,7 +5,7 @@ from adapters.azure.llm_client import LlmClient, ModelOutputError
 from core.index import VectorIndex
 from core.models import SearchHit
 from core.settings import SearchSettings
-from rag.citations import check_answer, refusal
+from rag.citations import check_answer_traced, refusal
 from rag.models import ChatResult, CheckedAnswer, ModelAnswer
 
 logger = logging.getLogger(__name__)
@@ -43,7 +43,14 @@ def answer_question(
             {"role": "system", "content": prompt},
             {"role": "user", "content": _user_block(question, hits)},
         ]
-        checked = _ask(llm, messages, {h.chunk_id: chunk_text(h) for h in hits})
+        # The runbook text sits in the same message as the question, so it is counted apart.
+        runbook = sum(len(chunk_text(h)) for h in hits)
+        prompt_chars = {
+            "system": len(prompt),
+            "runbook": runbook,
+            "question": len(messages[1]["content"]) - runbook,
+        }
+        checked = _ask(llm, messages, {h.chunk_id: chunk_text(h) for h in hits}, prompt_chars)
 
     # No question text in logs: it is free text written by a user.
     logger.info(
@@ -59,11 +66,15 @@ def answer_question(
 
 
 def _ask(
-    llm: LlmClient, messages: list[dict[str, str]], retrieved: dict[str, str]
+    llm: LlmClient,
+    messages: list[dict[str, str]],
+    retrieved: dict[str, str],
+    prompt_chars: dict[str, int],
 ) -> CheckedAnswer:
     for _attempt in range(2):
         try:
-            return check_answer(llm.chat_structured(messages, ModelAnswer), retrieved)
+            answer = llm.chat_structured(messages, ModelAnswer, prompt_chars)
+            return check_answer_traced(answer, retrieved)
         except ModelOutputError:
             continue
     return refusal("invalid_model_output")

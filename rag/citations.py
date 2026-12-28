@@ -1,6 +1,7 @@
 import re
 from collections.abc import Mapping
 
+from core.tracing import span
 from rag.models import CheckedAnswer, Citation, ModelAnswer, RefusalReason
 
 _REFUSAL_TEXT: dict[RefusalReason, str] = {
@@ -76,3 +77,14 @@ def check_answer(answer: ModelAnswer, retrieved: Mapping[str, str]) -> CheckedAn
     return CheckedAnswer(
         answerable=True, answer=answer.answer, citations=valid, refusal_reason=None
     )
+
+
+def check_answer_traced(answer: ModelAnswer, retrieved: Mapping[str, str]) -> CheckedAnswer:
+    """`check_answer` inside a guardrail span, so every caller reports a check the same way."""
+    with span("check_citations", "guardrail") as current:
+        checked = check_answer(answer, retrieved)
+        current.set_attribute("copilot.citations.offered", len(answer.citations))
+        current.set_attribute("copilot.citations.valid", len(checked.citations))
+        if checked.refusal_reason is not None:
+            current.set_attribute("copilot.refusal_reason", checked.refusal_reason)
+        return checked
