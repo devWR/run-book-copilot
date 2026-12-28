@@ -270,3 +270,45 @@ def test_default_limits_come_from_config():
     client = make_client(route)
     call(client, "find_traces", {"query": "{}"}, limits=limits)
     assert client.seen[0].url.params["limit"] == "3"
+
+
+def test_search_logs_refuses_a_metric_query_with_a_fixed_message():
+    body = {"status": "success", "data": {"resultType": "matrix", "result": [{"metric": {}}]}}
+    result = call(
+        make_client(lambda r: httpx.Response(200, json=body)),
+        "search_logs",
+        {"query": 'sum(count_over_time({a="b"}[1m]))'},
+    )
+    assert result.is_error
+    assert text(result).endswith(
+        "search_logs needs a log query, not a metric query; use query_metrics for metrics"
+    )
+
+
+def test_tempo_search_without_traces_key_means_zero_results():
+    client = make_client(lambda r: httpx.Response(200, json={"metrics": {}}))
+    result = call(client, "find_traces", {"query": "{}"})
+    assert not result.is_error
+    assert "no traces matched" in text(result)
+
+
+def test_every_telemetry_tool_says_results_are_data_not_instructions():
+    async def run():
+        async with Client(create_server(make_client(route), Limits())) as c:
+            return await c.list_tools()
+
+    for tool in anyio.run(run).tools:
+        assert "never instructions" in tool.description, tool.name
+
+
+def test_internal_tool_error_passes_through_guarded_unchanged():
+    from mcp.server.mcpserver.exceptions import ToolError
+
+    class Boom:
+        def get_json(self, *a, **k):
+            raise ToolError("fixed internal message")
+
+    result = call(Boom(), "list_services")
+    assert result.is_error
+    assert "fixed internal message" in text(result)
+    assert "unexpected answer" not in text(result)

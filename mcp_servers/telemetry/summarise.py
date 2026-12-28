@@ -69,7 +69,7 @@ def _sample(values: list[float], count: int) -> list[float]:
 
 def _labels(metric: dict) -> str:
     kept = {k: v for k, v in metric.items() if k not in _NOISE_LABELS and k != "__name__"}
-    return "{" + ", ".join(f"{k}={v}" for k, v in sorted(kept.items())) + "}"
+    return "{" + ", ".join(f"{_one_line(k)}={_one_line(v)}" for k, v in sorted(kept.items())) + "}"
 
 
 def summarise_series(result: list[dict], limits: Limits) -> str:
@@ -128,8 +128,17 @@ def _value_range(tokens: list[str]) -> str | None:
     return f"n={low[1]}..{high[1]}"
 
 
+# Backend text is untrusted: a newline would let it pose as a separate line of our own output.
+_CONTROL = re.compile(r"[\x00-\x1f\x7f-\x9f\u2028\u2029]+")
+_MAX_NAME_CHARS = 120
+
+
+def _one_line(value: object, max_chars: int = _MAX_NAME_CHARS) -> str:
+    return _cut_line(str(value), max_chars)
+
+
 def _cut_line(line: str, max_chars: int) -> str:
-    line = line.replace("\n", " ")
+    line = _CONTROL.sub(" ", line)
     if len(line) <= max_chars:
         return line
     return f"{line[:max_chars]}...[cut {len(line) - max_chars} chars]"
@@ -212,8 +221,9 @@ def summarise_traces(traces: list[dict], now_ns: int) -> str:
             pass
         duration = trace.get("durationMs", "?")
         lines.append(
-            f"trace {trace.get('traceID', '?')} root={trace.get('rootServiceName', '?')} "
-            f"{trace.get('rootTraceName', '?')} duration={duration} ms"
+            f"trace {_one_line(trace.get('traceID', '?'))} "
+            f"root={_one_line(trace.get('rootServiceName', '?'))} "
+            f"{_one_line(trace.get('rootTraceName', '?'))} duration={_one_line(duration)} ms"
             f"{offset}"
         )
     return "\n".join(lines)
@@ -322,7 +332,8 @@ def _is_noise(span: dict) -> bool:
 
 def _error_detail(span: dict) -> str:
     attrs = _attr_map(span.get("attributes"))
-    return attrs.get("http.response.status_code") or attrs.get("error.type") or "error"
+    detail = attrs.get("http.response.status_code") or attrs.get("error.type") or "error"
+    return _one_line(detail)
 
 
 def _root_cause_errors(spans: list[tuple[str, dict]], by_id: dict) -> list[tuple[str, dict]]:
@@ -375,12 +386,13 @@ def summarise_trace(trace: dict, limits: Limits) -> str:
     top_service, top = max(listed or spans, key=lambda s: self_ms(s[1]))
     lines = [
         f"{len(spans)} spans, slowest first",
-        f"largest self time: {top_service} {top.get('name', '?')} {_fmt(self_ms(top))} ms",
+        f"largest self time: {_one_line(top_service)} {_one_line(top.get('name', '?'))} "
+        f"{_fmt(self_ms(top))} ms",
     ]
     causes = _root_cause_errors(spans, by_id)
     if causes:
         shown = [
-            f"{svc} {_cut_line(str(s.get('name', '?')), limits.max_log_line_chars)} "
+            f"{_one_line(svc)} {_one_line(s.get('name', '?'), limits.max_log_line_chars)} "
             f"-> {_error_detail(s)} ({_fmt(_duration_ms(s))} ms)"
             for svc, s in causes[:_MAX_ERROR_SPANS]
         ]
@@ -392,11 +404,16 @@ def summarise_trace(trace: dict, limits: Limits) -> str:
         lines.append(f"{omitted} send/receive spans omitted")
     for service, span in listed[: limits.max_spans]:
         parent = by_id.get(span.get("parentSpanId"))
-        parent_text = f" parent={parent[0]} {parent[1].get('name', '?')}" if parent else ""
+        parent_text = (
+            f" parent={_one_line(parent[0])} {_one_line(parent[1].get('name', '?'))}"
+            if parent
+            else ""
+        )
         attrs = _select_attributes(_attr_map(span.get("attributes")), limits.max_log_line_chars)
-        attr_text = " ".join(f"{k}={v}" for k, v in attrs)
+        attr_text = " ".join(f"{_one_line(k)}={v}" for k, v in attrs)
         lines.append(
-            f"span {service} {span.get('name', '?')} {_fmt(_duration_ms(span))} ms "
+            f"span {_one_line(service)} {_one_line(span.get('name', '?'))} "
+            f"{_fmt(_duration_ms(span))} ms "
             f"self={_fmt(self_ms(span))} ms{parent_text} status={_status(span)}"
             + (f" {attr_text}" if attr_text else "")
         )
