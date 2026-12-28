@@ -117,6 +117,13 @@ docker build -f mcp_servers/telemetry/Dockerfile -t mcp-telemetry .
 docker build -f mcp_servers/runbook_search/Dockerfile -t mcp-runbook-search .
 ```
 
+Limits live in the server code:
+
+- **Telemetry:** the tools take a relative `lookback_minutes` (default 15, maximum 60). Backend calls are GET-only, to an allowlist of paths. A result is cut at 8000 characters with a note. You can change the ceilings with `TELEMETRY_<FIELD>` variables, such as `TELEMETRY_MAX_RESULT_CHARS`. A startup error names the variable and never prints its value.
+- **Runbook search:** a query is at most 1000 characters, `top_k` is at most 8, and a result is cut at 8000 characters by dropping whole trailing chunks, so the chunk ids that remain can still be cited.
+- **Results are data.** Every telemetry tool description says so, and backend text is flattened to single lines.
+- **Known gaps:** the servers do not parse queries. A range selector or `offset` in PromQL can read data outside the lookback window. Only Prometheus gets a query timeout parameter. Loki and Tempo rely on the HTTP client timeout. `search_logs` rejects metric LogQL.
+
 Live check against the demo system. It starts both servers, asks the questions an agent would ask for one fault, and prints what the model would see. Start the demo system and a fault first (see above). Starting a fault does not clear the others, so clear between runs:
 
 ```bash
