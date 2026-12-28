@@ -1,7 +1,10 @@
+import json
 import os
+import queue
+import socket
 import subprocess
 import sys
-import tempfile
+import threading
 import time
 from contextlib import asynccontextmanager
 from pathlib import Path
@@ -144,19 +147,44 @@ def test_runbook_search_contract(transport, children):
 
 
 def test_stdio_stdout_is_protocol_only(backends, children):
-    env = minimal_env(backends.env())
-
-    async def scenario(errlog):
-        with anyio.fail_after(20):
-            # A stray line on stdout would break the client's JSON-RPC parsing.
-            async with session_for("stdio", children, TELEMETRY, env, errlog=errlog) as s:
-                assert {t.name for t in (await s.list_tools()).tools} == TELEMETRY_TOOLS
-
-    with tempfile.TemporaryFile("w+") as errlog:
-        anyio.run(scenario, errlog)
-        errlog.seek(0)
-        stderr = errlog.read()
-    assert " INFO " in stderr
+    proc = subprocess.Popen(
+        TELEMETRY,
+        env=minimal_env(backends.env()),
+        cwd=ROOT,
+        stdin=subprocess.PIPE,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        text=True,
+    )
+    children.append(proc)
+    lines: queue.Queue[str] = queue.Queue()
+    threading.Thread(target=lambda: [lines.put(ln) for ln in proc.stdout], daemon=True).start()
+    messages = [
+        {
+            "jsonrpc": "2.0",
+            "id": 1,
+            "method": "initialize",
+            "params": {
+                "protocolVersion": "2025-06-18",
+                "capabilities": {},
+                "clientInfo": {"name": "t", "version": "0"},
+            },
+        },
+        {"jsonrpc": "2.0", "method": "notifications/initialized"},
+        {"jsonrpc": "2.0", "id": 2, "method": "tools/list"},
+    ]
+    for m in messages:
+        proc.stdin.write(json.dumps(m) + "\n")
+    proc.stdin.flush()
+    # A stray print would land on stdout before or between these responses.
+    got = [lines.get(timeout=10) for _ in range(2)]
+    proc.stdin.close()
+    proc.wait(timeout=10)
+    while not lines.empty():
+        got.append(lines.get_nowait())
+    for line in got:
+        assert json.loads(line)["jsonrpc"] == "2.0", line
+    assert "starting MCP server on stdio transport" in proc.stderr.read()
 
 
 def test_telemetry_starts_with_near_empty_environment(backends, children):
@@ -191,7 +219,35 @@ def test_runbook_search_real_entry_point_starts_with_only_its_four_variables(chi
         assert missing in done.stderr
 
 
+def non_loopback_ip() -> str | None:
+    """A local IPv4 address that a wildcard listener would be reachable on, proven by a control."""
+    with socket.socket() as control:
+        control.bind(("0.0.0.0", 0))
+        control.listen()
+        port = control.getsockname()[1]
+        for target in ("10.255.255.255", "192.168.255.255", "172.16.255.255", "8.8.8.8"):
+            with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as probe:
+                try:
+                    probe.connect((target, 1))
+                except OSError:
+                    continue
+                ip = probe.getsockname()[0]
+            if ip.startswith("127.") or ip == "0.0.0.0":
+                continue
+            try:
+                socket.create_connection((ip, port), timeout=1).close()
+            except OSError:
+                continue
+            return ip
+    return None
+
+
 def test_http_server_binds_loopback_by_default(backends, children):
+    other = non_loopback_ip()
+    if other is None:
+        pytest.skip("no non-loopback IPv4 address on this host")
     port = start_http(children, TELEMETRY, minimal_env(backends.env()))
-    reply = httpx.get(f"http://127.0.0.1:{port}/mcp", timeout=5)
-    assert reply.status_code < 500
+    assert httpx.get(f"http://127.0.0.1:{port}/mcp", timeout=5).status_code < 500
+    # Some firewalls drop packets to a closed port instead of refusing, so a timeout counts too.
+    with pytest.raises((httpx.ConnectError, httpx.ConnectTimeout)):
+        httpx.get(f"http://{other}:{port}/mcp", timeout=2)
