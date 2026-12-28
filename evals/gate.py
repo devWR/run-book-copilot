@@ -230,8 +230,9 @@ def execute(
         print(f"run stopped: {stop}")
     if incomplete:
         print("incomplete run: no score is trusted, re-run")
-    for failure in verdict.failures:
-        print(f"FAIL {failure}")
+    if not incomplete:
+        for failure in verdict.failures:
+            print(f"FAIL {failure}")
 
     record = {
         "set": set_name,

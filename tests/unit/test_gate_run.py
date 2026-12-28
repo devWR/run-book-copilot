@@ -239,9 +239,11 @@ def test_a_score_below_its_threshold_exits_1_and_names_the_metric(full_env, tmp_
     assert "ragas_faithfulness" in capsys.readouterr().out
 
 
-def test_a_case_error_exits_2_even_when_scores_would_pass(full_env, tmp_path):
+def test_a_case_error_exits_2_and_prints_no_fail_lines(full_env, tmp_path, capsys):
     llm = FakeLlm(50, chat=[ModelOutputError("bad")] * 4)
     assert _run(full_env, tmp_path, llm=llm) == 2
+    out = capsys.readouterr().out
+    assert "incomplete run" in out and "FAIL" not in out
     record = json.loads(next(tmp_path.glob("gate-*.json")).read_text())
     assert record["exit_code"] == 2 and record["errors"]
 
