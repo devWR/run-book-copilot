@@ -633,6 +633,7 @@ The rule in D32 still keeps 2000 hybrid. Counting the 2 borderline fails as corr
   - 25 of the 26 labels are "correct", so the calibration shows the judge does not wrongly reject good answers (2 of 18) but barely tests whether it catches bad ones (one incorrect answer, caught).
   - Kappa 0.00 on the measurement split comes from the single human class, not from a bad judge.
   - Both disagreements are `payment_errors-1` and the author's notes agree with the judge's reasons.
+  - The pool mixes two agent prompts (`4ea58a4a`, `d5cc5015`). All 3 incorrect judge verdicts come from the reverted one, so the label mix describes that prompt more than the shipped agent.
   - The agent judge prompt passes the type `"easy"`, so the rules for the "ambiguous" type in the copied prompt never fire.
 - **Status.** Decided. The gate's correctness judge (`judge.md`) stays uncalibrated.
 

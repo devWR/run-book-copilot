@@ -1,6 +1,6 @@
 # Agent diagnosis judge: calibration result
 
-Judge prompt `evals/prompts/agent_judge.md`, version `ccb8c2ed` (an unmodified copy of `judge.md`). Judge model `gpt-4o`. Design: `docs/superpowers/specs/2026-12-28-milestone-5b-agent-score-and-calibration-design.md`.
+Judge prompt `evals/prompts/agent_judge.md`, version `ccb8c2ed` (an unmodified copy of `judge.md`). Judge model `gpt-4o`. Protocol (the design spec is not in the repository): the sample is split by fault, because the same case appears in both runs with near-identical answers. The tuning split may be measured repeatedly, and the prompt may be edited once if tuning agreement is below about 80%. The measurement split is measured exactly once per prompt version, which `evals/calibration/measure.py` enforces. When the pool is smaller than the target, the whole pool is used and the result says so.
 
 ## What was measured
 
