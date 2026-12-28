@@ -485,3 +485,58 @@ def test_nothing_is_built_when_tracing_is_off(fresh_tracing, monkeypatch):
 
     monkeypatch.setattr(module, "messages_json", boom)
     assert span_llm(SpanSdk()).chat_structured(MSG, Echo, prompt_chars={"system": 1}) == HI
+
+
+# --- tracing must not break the call ---
+
+
+def _raise(*args, **kwargs):
+    raise ValueError("tracing bug")
+
+
+def test_failing_input_messages_do_not_fail_the_call(spans, monkeypatch, caplog):
+    import adapters.azure.llm_client as module
+
+    monkeypatch.setattr(module, "messages_json", _raise)
+    assert span_llm(SpanSdk()).chat_structured(MSG, Echo) == HI
+    a = only_span(spans).attributes
+    assert "gen_ai.input.messages" not in a
+    assert a["gen_ai.usage.input_tokens"] == 100
+    assert "ValueError" in caplog.text and "tracing bug" not in caplog.text
+
+
+def test_failing_estimate_keeps_the_usage_and_the_return_value(spans, monkeypatch):
+    import adapters.azure.llm_client as module
+
+    monkeypatch.setattr(module, "estimate_tokens", _raise)
+    assert span_llm(SpanSdk()).chat_structured(MSG, Echo, prompt_chars={"system": 1}) == HI
+    a = only_span(spans).attributes
+    assert a["gen_ai.usage.input_tokens"] == 100 and a["gen_ai.usage.output_tokens"] == 20
+
+
+def test_failing_output_message_keeps_the_usage(spans, monkeypatch):
+    import adapters.azure.llm_client as module
+
+    monkeypatch.setattr(module, "_output_message", _raise)
+    assert span_llm(SpanSdk()).chat_structured(MSG, Echo) == HI
+    a = only_span(spans).attributes
+    assert a["gen_ai.usage.input_tokens"] == 100
+    assert "gen_ai.output.messages" not in a
+
+
+def test_failing_record_of_a_length_error_still_raises_model_output_error(spans, monkeypatch):
+    import adapters.azure.llm_client as module
+
+    monkeypatch.setattr(module, "estimate_tokens", _raise)
+    error = openai.LengthFinishReasonError(completion=completion(finish="length"))
+    with pytest.raises(ModelOutputError):
+        span_llm(SpanSdk(error=error)).chat_structured(MSG, Echo, prompt_chars={"system": 1})
+    assert only_span(spans).attributes["gen_ai.usage.input_tokens"] == 100
+
+
+def test_a_tracing_failure_does_not_hide_the_models_own_error(spans, monkeypatch):
+    import adapters.azure.llm_client as module
+
+    monkeypatch.setattr(module, "messages_json", _raise)
+    with pytest.raises(RuntimeError):
+        span_llm(SpanSdk(error=RuntimeError("x"))).chat_text(MSG)

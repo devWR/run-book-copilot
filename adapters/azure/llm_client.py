@@ -1,4 +1,5 @@
 import json
+import logging
 from collections.abc import Callable, Iterator, Mapping
 from contextlib import contextmanager
 from typing import Any, TypeVar
@@ -12,6 +13,8 @@ from core.settings import AzureOpenAISettings
 from core.tracing import add_run_tokens, estimate_tokens, messages_json, span
 
 T = TypeVar("T", bound=BaseModel)
+
+_log = logging.getLogger(__name__)
 
 
 class CallLimitExceeded(RuntimeError):
@@ -37,6 +40,15 @@ def _strict_schema(node: Any) -> Any:
 
 def _int(value: Any) -> int | None:
     return value if isinstance(value, int) and not isinstance(value, bool) else None
+
+
+def _guarded(work: Callable[..., Any], *args: Any) -> Any:
+    """Runs tracing work. A bug in it must not fail a model call that was already paid for."""
+    try:
+        return work(*args)
+    except Exception as exc:
+        _log.warning("tracing a model call failed with %s", type(exc).__name__)
+        return None
 
 
 def _output_message(message: Any) -> dict[str, Any]:
@@ -73,23 +85,14 @@ class _Recorder:
 
     def record(self, response: Any) -> Any:
         if response is not None and self._span.is_recording():
-            self._record(response)
+            # Usage first, because cost depends on it. Each part is guarded on its own.
+            input_tokens = _guarded(self._record_usage, response)
+            _guarded(self._record_reply, response)
+            if input_tokens is not None and self._prompt_chars is not None:
+                _guarded(self._estimate, input_tokens)
         return response
 
-    def _record(self, response: Any) -> None:
-        attrs: dict[str, Any] = {}
-        model = getattr(response, "model", None)
-        if isinstance(model, str):
-            attrs["gen_ai.response.model"] = model
-        choices = list(getattr(response, "choices", None) or [])
-        reasons = [
-            c.finish_reason for c in choices if isinstance(getattr(c, "finish_reason", None), str)
-        ]
-        if reasons:
-            attrs["gen_ai.response.finish_reasons"] = reasons
-        if choices:
-            message = _output_message(getattr(choices[0], "message", None))
-            attrs["gen_ai.output.messages"] = messages_json([message])
+    def _record_usage(self, response: Any) -> int | None:
         usage = getattr(response, "usage", None)
         input_tokens = _int(getattr(usage, "prompt_tokens", None))
         output_tokens = _int(getattr(usage, "completion_tokens", None))
@@ -102,10 +105,24 @@ class _Recorder:
             ("cache_read.input_tokens", cached),
         ):
             if value is not None:
-                attrs[f"gen_ai.usage.{key}"] = value
+                self._span.set_attribute(f"gen_ai.usage.{key}", value)
+        return input_tokens
+
+    def _record_reply(self, response: Any) -> None:
+        attrs: dict[str, Any] = {}
+        model = getattr(response, "model", None)
+        if isinstance(model, str):
+            attrs["gen_ai.response.model"] = model
+        choices = list(getattr(response, "choices", None) or [])
+        reasons = [
+            c.finish_reason for c in choices if isinstance(getattr(c, "finish_reason", None), str)
+        ]
+        if reasons:
+            attrs["gen_ai.response.finish_reasons"] = reasons
         self._span.set_attributes(attrs)
-        if input_tokens is not None and self._prompt_chars is not None:
-            self._estimate(input_tokens)
+        if choices:
+            message = _output_message(getattr(choices[0], "message", None))
+            self._span.set_attribute("gen_ai.output.messages", messages_json([message]))
 
     def _estimate(self, input_tokens: int) -> None:
         chars = dict(self._prompt_chars or {})
@@ -186,7 +203,9 @@ class LlmClient:
         kind = "generation" if chat else "embedding"
         with span(f"{operation} {deployment}", kind, attrs) as current:
             if messages is not None and current.is_recording():
-                current.set_attribute("gen_ai.input.messages", messages_json(messages))
+                _guarded(
+                    lambda: current.set_attribute("gen_ai.input.messages", messages_json(messages))
+                )
             recorder = _Recorder(current, prompt_chars, tools, schema)
             try:
                 yield recorder
