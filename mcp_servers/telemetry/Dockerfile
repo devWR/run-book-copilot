@@ -5,7 +5,7 @@ WORKDIR /app
 ENV UV_COMPILE_BYTECODE=1 UV_LINK_MODE=copy PYTHONUNBUFFERED=1
 
 COPY pyproject.toml uv.lock ./
-# No dev or demo group: this server needs only the shared dependencies.
+# No dev or demo group, but the full runtime dependency set is installed (see D46).
 RUN uv sync --frozen --no-install-project --no-default-groups
 
 COPY mcp_servers/__init__.py mcp_servers/serving.py ./mcp_servers/

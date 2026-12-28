@@ -12,9 +12,10 @@ from pathlib import Path
 from mcp import ClientSession, StdioServerParameters, stdio_client
 
 from demo_system.ground_truth import Fault, Signal, load_faults
+from mcp_servers.telemetry.limits import Limits
 
 ROOT = Path(__file__).resolve().parents[1]
-OVERSIZE_CHARS = 8000
+OVERSIZE_CHARS = Limits().max_result_chars
 LOOKBACK_MINUTES = 15
 TOOL_BY_KIND = {"promql": "query_metrics", "logql": "search_logs", "traceql": "find_traces"}
 DEFAULT_URLS = {

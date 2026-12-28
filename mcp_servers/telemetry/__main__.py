@@ -28,7 +28,7 @@ def main(argv: Sequence[str] | None = None, env: Mapping[str, str] | None = None
         print(f"missing environment variables: {', '.join(missing)}", file=sys.stderr)
         return 2
     client = ReadOnlyClient(
-        {backend: env[name] for backend, name in URL_VARIABLES.items()},  # type: ignore[misc]
+        {backend: env[name] for backend, name in URL_VARIABLES.items()},
         limits.backend_timeout_s,
     )
     try:
