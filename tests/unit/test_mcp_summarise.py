@@ -369,7 +369,7 @@ def test_each_group_shows_its_own_age():
     out = summarise_logs([_timed_stream(entries)], L, now_ns=now)
     assert out == (
         "4 log lines in 3 groups\n"
-        "2x beta <n> | newest 30 s ago: beta 7\n"
+        "2x beta <n> | n=7..8 | newest 30 s ago: beta 7\n"
         "1x alpha <n> | newest 2 s ago: alpha 1\n"
         "1x gamma ok | newest 90 s ago: gamma ok\n"
         "newest lines:\n"
@@ -513,3 +513,98 @@ def test_error_on_an_omitted_send_span_is_still_reported():
     out = summarise_trace(_trace(spans), L)
     assert "1 send/receive spans omitted" in out
     assert _errors_line(out) == "errors: orders GET http send -> error (1 ms)"
+
+
+def _numbered_group(lines, now):
+    entries = [(now - i, line) for i, line in enumerate(lines)]
+    return summarise_logs([_timed_stream(entries)], L, now_ns=now)
+
+
+def test_twenty_two_similar_lines_show_range_and_two_extra_samples():
+    now = 10**18 + 10**9 * 100
+    # Newest first: 2507, then 2502..2512 in a scrambled order so min/max are not first/last.
+    values = [2507, 2502, 2512, 2505, 2503, 2511, 2504, 2506, 2508, 2509, 2510]
+    values += [2505 + i % 5 for i in range(11)]
+    entries = [
+        (now - 2 * 10**9 - i, f"slow query: select took {v} ms") for i, v in enumerate(values)
+    ]
+    out = summarise_logs([_timed_stream(entries)], L, now_ns=now)
+    assert out == (
+        "22 log lines in 1 groups\n"
+        "22x slow query: select took <n> ms | n=2502..2512 | newest 2 s ago: "
+        "slow query: select took 2507 ms\n"
+        "newest lines:\n"
+        "slow query: select took 2502 ms\n"
+        "slow query: select took 2512 ms"
+    )
+    assert len(out) < 350
+
+
+def test_group_range_skipped_when_one_distinct_value():
+    out = _numbered_group(["retry 5 failed"] * 3, 10**18)
+    assert out == "3 log lines in 1 groups\n3x retry <n> failed | newest 0 s ago: retry 5 failed"
+
+
+def test_group_range_for_float_numbers():
+    out = _numbered_group(["took 2.25 ms", "took 10.5 ms", "took 1.5 ms"], 10**18)
+    assert "3x took <n> ms | n=1.5..10.5 |" in out
+
+
+def test_group_range_uses_the_first_number_and_ignores_ids():
+    lines = ["job 7 id 0123abcd4567 try 1", "job 9 id deadbeef9999 try 1"]
+    out = _numbered_group(lines, 10**18)
+    assert "2x job <n> id <id> try <n> | n=7..9 |" in out
+
+
+def test_group_range_ignores_hex_ids_as_the_first_number():
+    lines = ["req 0123abcd4567 took 40 ms", "req deadbeef9999 took 90 ms"]
+    out = _numbered_group(lines, 10**18)
+    assert "req <id> took <n> ms | n=40..90 |" in out
+
+
+def test_template_without_numbers_has_no_range():
+    out = _numbered_group(["connection refused", "connection refused"], 10**18)
+    assert "|" in out and "n=" not in out
+
+
+def test_mixed_three_groups_exact_output():
+    now = 10**18
+    entries = [
+        (now - 1, "alpha 5"),
+        (now - 2, "beta ok"),
+        (now - 3, "alpha 3"),
+        (now - 4, "alpha 9"),
+        (now - 5, "alpha 4"),
+        (now - 6, "gamma 1"),
+        (now - 7, "beta ok"),
+    ]
+    out = summarise_logs([_timed_stream(entries)], L, now_ns=now)
+    assert out == (
+        "7 log lines in 3 groups\n"
+        "4x alpha <n> | n=3..9 | newest 0 s ago: alpha 5\n"
+        "2x beta ok | newest 0 s ago: beta ok\n"
+        "1x gamma <n> | newest 0 s ago: gamma 1\n"
+        "newest lines:\n"
+        "alpha 3\n"
+        "alpha 9"
+    )
+
+
+def test_lines_of_groups_beyond_the_cap_still_appear_with_per_group_cap():
+    now = 10**18
+    # 12 groups of 4 lines each: 10 are shown as groups, 2 are not; each adds at most 2 lines.
+    entries = [(now - i, f"g{chr(97 + i % 12)} {i}") for i in range(48)]
+    out = summarise_logs([_timed_stream(entries)], Limits(max_log_lines=50), now_ns=now)
+    block = out.split("newest lines:")[1].strip().splitlines()
+    assert len(block) == 24
+    for g in range(12):
+        assert sum(ln.startswith(f"g{chr(97 + g)} ") for ln in block) == 2
+    assert "2 more groups not shown" in out
+
+
+def test_group_line_never_repeats_in_the_block():
+    out = _numbered_group([f"x {i}" for i in range(10)], 10**18)
+    group = next(ln for ln in out.splitlines() if ln.startswith("10x"))
+    shown = group.rsplit(": ", 1)[1]
+    block = out.split("newest lines:")[1].strip().splitlines()
+    assert shown not in block and len(block) == 2

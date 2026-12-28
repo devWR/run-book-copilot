@@ -166,7 +166,8 @@ def test_backend_5xx_and_timeout_are_error_results_without_url():
 
 
 def test_result_over_8000_chars_is_truncated_with_note():
-    lines = [(i, f"line {i} " + ("x" * 250) + f" {i}z{i}") for i in range(1, 100)]
+    # Letter-only words keep each line its own group, so the per-group cap does not shrink it.
+    lines = [(i, f"line {chr(97 + i // 26)}{chr(97 + i % 26)} " + "x" * 250) for i in range(1, 100)]
     limits = Limits(max_log_line_chars=300, max_log_lines=100, max_result_chars=8000)
     client = make_client(lambda r: httpx.Response(200, json=loki_streams(({"a": "b"}, lines))))
     out = text(call(client, "search_logs", {"query": '{a="b"}'}, limits))

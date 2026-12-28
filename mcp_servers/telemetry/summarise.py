@@ -14,6 +14,8 @@ _NOISE_LABELS = frozenset(
     }
 )
 _MAX_LOG_GROUPS = 10
+# The group line already shows the newest sample, so the block only adds a little variety.
+_MAX_EXTRA_LINES_PER_GROUP = 2
 _MAX_SPAN_ATTRIBUTES = 4
 
 _UUID = re.compile(
@@ -100,6 +102,32 @@ def normalise_message(line: str) -> str:
     return _NUMBER.sub("<n>", line)
 
 
+def _first_number(line: str) -> str | None:
+    """The text of the number that normalise_message turns into the first <n>."""
+    stripped = _HEX_ID.sub("<id>", _UUID.sub("<id>", line))
+    match = _NUMBER.search(stripped)
+    return match.group() if match else None
+
+
+def _value_range(tokens: list[str]) -> str | None:
+    parsed = []
+    for token in tokens:
+        try:
+            value = float(token)
+        except ValueError:
+            continue
+        if math.isfinite(value):
+            parsed.append((value, token))
+    if not parsed:
+        return None
+    low = min(parsed, key=lambda p: p[0])
+    high = max(parsed, key=lambda p: p[0])
+    if low[0] == high[0]:
+        return None
+    # The original text is kept so large values are not rewritten in exponent form.
+    return f"n={low[1]}..{high[1]}"
+
+
 def _cut_line(line: str, max_chars: int) -> str:
     line = line.replace("\n", " ")
     if len(line) <= max_chars:
@@ -123,35 +151,46 @@ def summarise_logs(streams: list[dict], limits: Limits, now_ns: int | None = Non
 
     groups: Counter[str] = Counter()
     newest: dict[str, tuple[int, str]] = {}
+    numbers: dict[str, list[str]] = {}
+    keys: list[str] = []
     for ts, line in entries:
         key = normalise_message(line)
+        keys.append(key)
         groups[key] += 1
+        if "<n>" in key and (token := _first_number(line)) is not None:
+            numbers.setdefault(key, []).append(token)
         # Entries are newest first, so the first hit is the newest; the template alone loses values.
         newest.setdefault(key, (ts, line))
     out = [f"{len(entries)} log lines in {len(groups)} groups"]
     ranked = groups.most_common()
-    shown_samples: set[str] = set()
     for message, count in ranked[:_MAX_LOG_GROUPS]:
         ts, raw = newest[message]
-        shown_samples.add(raw)
         sample = _cut_line(raw, limits.max_log_line_chars)
         # Without the age a model cannot tell a live problem from an old one.
         age = "" if now_ns is None else f" {max(0, round((now_ns - ts) / 1e9))} s ago"
+        value_range = _value_range(numbers.get(message, []))
+        range_text = f" | {value_range}" if value_range else ""
         out.append(
-            f"{count}x {_cut_line(message, limits.max_log_line_chars)} | newest{age}: {sample}"
+            f"{count}x {_cut_line(message, limits.max_log_line_chars)}{range_text}"
+            f" | newest{age}: {sample}"
         )
     if len(ranked) > _MAX_LOG_GROUPS:
         out.append(f"{len(ranked) - _MAX_LOG_GROUPS} more groups not shown")
 
     # Repeating a group's own sample or an adjacent duplicate only spends the result budget.
+    shown = {message for message, _ in ranked[:_MAX_LOG_GROUPS]}
+    per_group: Counter[str] = Counter()
     distinct: list[str] = []
     previous = None
-    for _, line in entries:
+    for (_, line), key in zip(entries, keys, strict=True):
         if len(distinct) >= limits.max_log_lines:
             break
-        if line == previous or line in shown_samples:
+        if line == previous or per_group[key] >= _MAX_EXTRA_LINES_PER_GROUP:
+            continue
+        if key in shown and line == newest[key][1]:
             continue
         previous = line
+        per_group[key] += 1
         distinct.append(_cut_line(line, limits.max_log_line_chars))
     if distinct:
         out.append("newest lines:")
