@@ -180,3 +180,21 @@ def test_apps_example_params() -> None:
     text = _text("apps.example.bicepparam")
     assert "using './apps.bicep'" in text
     assert "param allowedIpRanges" in text
+
+
+def test_build_script_builds_all_five_images() -> None:
+    text = (ROOT / "scripts/build_images.sh").read_text()
+    for image, dockerfile in [
+        ("api", "api/Dockerfile"),
+        ("ingestion", "ingestion/Dockerfile"),
+        ("demo", "demo_system/Dockerfile"),
+        ("mcp-runbook-search", "mcp_servers/runbook_search/Dockerfile"),
+        ("mcp-telemetry", "mcp_servers/telemetry/Dockerfile"),
+    ]:
+        assert f"{image} {dockerfile}" in text, image
+
+
+def test_build_script_fails_fast_and_checks_arguments() -> None:
+    text = (ROOT / "scripts/build_images.sh").read_text()
+    assert "set -euo pipefail" in text
+    assert "usage:" in text.lower()
