@@ -10,9 +10,7 @@ corpus
 docs
 evals
 tests
-core
 rag
-adapters
 api
 ingestion
 infra
