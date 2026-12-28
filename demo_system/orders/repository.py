@@ -94,13 +94,22 @@ class OrdersRepository:
         return rows
 
     def insert_pending(self, customer_id: int, total_cents: int) -> int:
-        statement = insert(orders).values(
-            customer_id=customer_id, status="pending", total_cents=total_cents, created_at=utc_now()
+        # Explicit RETURNING: Postgres returns rows for an insert implicitly and SQLite does not,
+        # so relying on the default made the two dialects take different paths.
+        statement = (
+            insert(orders)
+            .values(
+                customer_id=customer_id,
+                status="pending",
+                total_cents=total_cents,
+                created_at=utc_now(),
+            )
+            .returning(orders.c.id)
         )
         with self._connection() as connection:
-            result = self._run(connection, "insert", statement)
+            rows = self._run(connection, "insert", statement)
             connection.commit()
-            return int(result.inserted_primary_key[0])
+            return int(rows[0]["id"])
 
     def set_status(self, order_id: int, status: str) -> None:
         statement = update(orders).where(orders.c.id == order_id).values(status=status)
