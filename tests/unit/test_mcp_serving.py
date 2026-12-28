@@ -64,20 +64,48 @@ def test_logging_goes_to_stderr_only(capsys):
     assert captured.out == ""
 
 
-def test_azure_http_logging_policy_is_silenced_below_warning(capsys):
+@pytest.mark.parametrize(
+    "name",
+    ["azure.core.pipeline.policies.http_logging_policy", "httpx", "httpx2"],
+)
+def test_http_loggers_are_silenced_below_warning(name, capsys):
     root = logging.getLogger()
-    azure = logging.getLogger("azure.core.pipeline.policies.http_logging_policy")
-    saved = root.handlers[:], root.level, azure.level
+    noisy = logging.getLogger(name)
+    saved = root.handlers[:], root.level, noisy.level
     try:
         configure_logging()
-        azure.info("info-header-dump")
-        azure.warning("warn-marker")
+        noisy.info("info-header-dump")
+        noisy.warning("warn-marker")
         captured = capsys.readouterr()
     finally:
         root.handlers[:], root.level = saved[0], saved[1]
-        azure.setLevel(saved[2])
+        noisy.setLevel(saved[2])
     assert "info-header-dump" not in captured.err
     assert "warn-marker" in captured.err
+
+
+def test_bad_log_level_exits_2_without_traceback(monkeypatch, capsys):
+    monkeypatch.setenv("LOG_LEVEL", "nonsense")
+    root = logging.getLogger()
+    saved = root.handlers[:], root.level
+    try:
+        with pytest.raises(SystemExit) as exc:
+            configure_logging()
+    finally:
+        root.handlers[:], root.level = saved
+    assert exc.value.code == 2
+    captured = capsys.readouterr()
+    assert "LOG_LEVEL" in captured.err
+    assert "Traceback" not in captured.err
+    assert captured.out == ""
+
+
+@pytest.mark.parametrize("port", ["99999", "0", "-1", "abc"])
+def test_bad_port_exits_2_with_a_usage_error(port, capsys):
+    with pytest.raises(SystemExit) as exc:
+        parse_args(["--port", port], prog="x")
+    assert exc.value.code == 2
+    assert "--port" in capsys.readouterr().err
 
 
 def test_telemetry_main_missing_url_returns_2_and_names_variable(capsys):
