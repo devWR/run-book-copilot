@@ -88,11 +88,11 @@ def create_server(
     def search_logs(
         query: str,
         lookback_minutes: int = limits.default_lookback_minutes,
-        limit: int = 50,
+        limit: int | None = None,
     ) -> str:
         """Search logs with LogQL over a recent window, newest first, grouped by message."""
         query = limits.query(query)
-        count, clamped = limits.clamp(limit, limits.max_log_lines, 50)
+        count, clamped = limits.clamp(limit, limits.max_log_lines, limits.default_log_limit)
         _, start, end = window(lookback_minutes)
         body = client.get_json(
             "loki",
@@ -114,11 +114,11 @@ def create_server(
     def find_traces(
         query: str,
         lookback_minutes: int = limits.default_lookback_minutes,
-        limit: int = 5,
+        limit: int | None = None,
     ) -> str:
         """Find traces with TraceQL over a recent window, for example slow or failing requests."""
         query = limits.query(query)
-        count, clamped = limits.clamp(limit, limits.max_traces, 5)
+        count, clamped = limits.clamp(limit, limits.max_traces, limits.default_trace_limit)
         _, start, end = window(lookback_minutes)
         body = client.get_json(
             "tempo",

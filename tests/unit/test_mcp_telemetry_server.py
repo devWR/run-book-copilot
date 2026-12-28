@@ -253,3 +253,20 @@ def test_search_logs_reports_age_from_the_server_clock():
     assert "newest 7 s ago" in out
     assert len(ticks) == 1
     assert int(client.seen[0].url.params["end"]) == int(NOW * 1e9)
+
+
+def test_clamp_note_only_appears_when_the_caller_asked_for_too_much():
+    for args in ({}, {"limit": 100}):
+        client = make_client(route)
+        out = text(call(client, "search_logs", {"query": '{a="b"}', **args}))
+        assert "limit clamped" not in out
+
+
+def test_default_limits_come_from_config():
+    limits = Limits(default_log_limit=7, default_trace_limit=3)
+    client = make_client(route)
+    call(client, "search_logs", {"query": '{a="b"}'}, limits=limits)
+    assert client.seen[0].url.params["limit"] == "7"
+    client = make_client(route)
+    call(client, "find_traces", {"query": "{}"}, limits=limits)
+    assert client.seen[0].url.params["limit"] == "3"
