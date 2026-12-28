@@ -64,6 +64,22 @@ def test_logging_goes_to_stderr_only(capsys):
     assert captured.out == ""
 
 
+def test_azure_http_logging_policy_is_silenced_below_warning(capsys):
+    root = logging.getLogger()
+    azure = logging.getLogger("azure.core.pipeline.policies.http_logging_policy")
+    saved = root.handlers[:], root.level, azure.level
+    try:
+        configure_logging()
+        azure.info("info-header-dump")
+        azure.warning("warn-marker")
+        captured = capsys.readouterr()
+    finally:
+        root.handlers[:], root.level = saved[0], saved[1]
+        azure.setLevel(saved[2])
+    assert "info-header-dump" not in captured.err
+    assert "warn-marker" in captured.err
+
+
 def test_telemetry_main_missing_url_returns_2_and_names_variable(capsys):
     env = {k: v for k, v in ENV.items() if k != "TELEMETRY_LOKI_URL"}
     assert main([], env) == 2

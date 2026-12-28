@@ -28,6 +28,8 @@ def configure_logging() -> None:
         format="%(asctime)s %(levelname)s %(name)s %(message)s",
         force=True,
     )
+    # At INFO the Azure SDK logs full request URLs and every header on each search call.
+    logging.getLogger("azure.core.pipeline.policies.http_logging_policy").setLevel(logging.WARNING)
 
 
 def run(server: Runnable, args: argparse.Namespace) -> None:
