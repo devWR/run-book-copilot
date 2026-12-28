@@ -120,7 +120,7 @@ def _score(
         evidence_fraction=evidence_found(answer, result.evidence, case.expect_evidence),
         diagnosis_ok=diagnosis_ok,
         judge_reason=reason,
-        passed=case_passes(diagnosis_ok, answer),
+        passed=case_passes(diagnosis_ok, answer, result.evidence),
         error=None,
     )
 
