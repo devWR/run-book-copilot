@@ -37,6 +37,34 @@ max_calls = 700
 judge_max_calls = 300
 agent_judge_max_calls = 100
 
+# The eval gate (python -m evals.gate). Thresholds are 0 until a baseline run sets them, so
+# nothing fails by accident. Each set is measured on its own: change smoke_case_ids and the
+# smoke thresholds must be measured again.
+[gate]
+smoke_case_ids = [
+    "q01", "q03", "q05", "q07", "q12", "q16", "q20",   # easy
+    "q23", "q26", "q29", "q32", "q35",                 # ambiguous
+    "q09", "q37", "q39",                               # unanswerable
+]
+answer_max_calls = 150              # full set: 40 cases x (1 embedding + 1 answer + 1 retry)
+correctness_judge_max_calls = 100
+ragas_judge_max_calls = 300         # first guess, to be retuned from the first run
+deepeval_judge_max_calls = 400      # first guess, to be retuned from the first run
+
+[gate.smoke]
+hit_rate = 0.0
+answered_share = 0.0
+ragas_faithfulness = 0.0
+deepeval_faithfulness = 0.0
+min_answered = 5
+
+[gate.full]
+hit_rate = 0.0
+answered_share = 0.0
+ragas_faithfulness = 0.0
+deepeval_faithfulness = 0.0
+min_answered = 15
+
 [agent]
 max_model_calls = 8          # 7 with tools, the last one is the final answer without tools
 token_budget = 40000         # first guess, to be retuned from live runs
