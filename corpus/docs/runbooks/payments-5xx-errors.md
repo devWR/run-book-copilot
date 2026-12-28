@@ -23,7 +23,7 @@ Use this runbook when `payments` returns HTTP 500 errors.
 2. Find the error in the logs:
 
    ```logql
-   {service_name="payments"} | json | level="ERROR"
+   {service_name="payments"} | severity_text="ERROR"
    ```
 
    Group the messages. One dominant message points at the cause. Common ones:

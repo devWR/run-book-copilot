@@ -5,8 +5,8 @@ An on-call assistant for a platform team.
 An engineer asks "why is service X returning 503s?" and gets an answer that cites runbooks and service docs.
 Later milestones add an agent that also checks live metrics, logs and traces.
 
-> **Status:** milestones 1 and 2 are done. You can ask questions through `POST /chat` and get cited answers from the documents.
-> The assistant does not see live telemetry yet. Sections marked *planned* do not exist yet.
+> **Status:** milestones 1 and 2 are done, and milestone 3 is in progress. You can ask questions through `POST /chat` and get cited answers from the documents.
+> The demo system with its five faults exists (milestone 3a). The assistant does not see live telemetry yet: the MCP servers (3b) and the agent (3c) are *planned*.
 
 ## What works today
 
@@ -31,7 +31,7 @@ The documents describe a made-up shop with three services: `frontend`, `orders` 
 2. **Observe.** Every request produces a trace with token cost and latency.
 3. **Evaluate diagnoses.** Eval runs score the agent against faults with a known root cause.
 
-The project will run against a demo system with injected faults. It uses no real customer data.
+The project runs against a demo system with injected faults. It uses no real customer data.
 
 ## Architecture (planned)
 
@@ -67,12 +67,12 @@ The copilot's own telemetry goes to Langfuse, so the investigator is never confu
 | Search | Azure AI Search, Free tier |
 | Evals | Own script for retrieval and answers; RAGAS and DeepEval *planned* |
 | LLM traces (*planned*) | OpenTelemetry and Langfuse Cloud |
-| Demo telemetry (*planned*) | `grafana/otel-lgtm` (Prometheus, Loki, Tempo, Grafana) |
+| Demo telemetry | `grafana/otel-lgtm` (Prometheus, Loki, Tempo, Grafana) |
 | Hosting (*planned*) | Azure Container Apps, scaled to zero when idle |
 
-## The demo system and its faults (planned)
+## The demo system and its faults
 
-Each fault has a known root cause, which gives the evals ground truth.
+Three small Python services (`frontend`, `orders`, `payments`), Postgres, a load generator and `grafana/otel-lgtm` run in Docker Compose. Each fault has a known root cause, which gives the evals ground truth. `demo_system/faults.json` records it.
 
 | # | Root cause | Reported symptom |
 |---|---|---|
@@ -81,6 +81,19 @@ Each fault has a known root cause, which gives the evals ground truth.
 | 3 | `orders`: slow database query | "orders timeouts" |
 | 4 | `payments`: memory leak | "payments restarts sometimes" |
 | 5 | `orders`: connection pool exhausted | "orders hangs under load" |
+
+Run it from the repository root. Docker is required. Create the admin token in your own terminal and do not paste it into a chat:
+
+```bash
+export FAULT_ADMIN_TOKEN="$(openssl rand -hex 16)"
+docker compose -f demo_system/docker-compose.yml up -d --build
+uv run python -m demo_system.run_fault 3      # start fault 3 and print the question to ask
+uv run python -m demo_system.run_fault --clear
+uv run python -m demo_system.verify           # checks all five faults, about 30 minutes
+docker compose -f demo_system/docker-compose.yml down
+```
+
+Grafana is at `http://127.0.0.1:3000`. All ports are bound to `127.0.0.1`. The `/admin/fault` routes share each service port and use one shared token, so they must never get external ingress.
 
 ## Repository layout
 
@@ -129,7 +142,9 @@ tests/hooks/         tests for the Claude Code hook
 .claude/             Claude Code settings, a hook that blocks reading secret files, project skills
 ```
 
-*Planned* for later milestones: `agent/` (agent loop and MCP client), `mcp_servers/` (runbook search and read-only telemetry), `demo_system/` (services with injected faults), and Container Apps in `infra/`.
+*Planned* for later milestones: `agent/` (agent loop and MCP client), `mcp_servers/` (runbook search and read-only telemetry), and Container Apps in `infra/`.
+
+The demo system lives in `demo_system/`: `common/` (OpenTelemetry setup, fault switch), `frontend/`, `orders/`, `payments/`, `loadgen/`, `faults.json` with its loader `ground_truth.py`, `run_fault.py` and `verify.py`.
 
 ### How a question is answered
 
@@ -244,7 +259,7 @@ Milestone 2 compared 3 chunk sizes and 2 search modes. The first row is the live
 | 300 | hybrid | 27/34 | 14/34 | 6/6 |
 | 300 | vector | 27/34 | 15/34 | 6/6 |
 
-There was one run per setting, so gaps of 1 or 2 mean nothing. The reasoning is in `docs/decisions.md` (D31 to D35).
+These scores describe the corpus as it was before the demo system fixed metric and log names in the runbooks (D37). The live index holds the old text until it is re-ingested. There was one run per setting, so gaps of 1 or 2 mean nothing. The reasoning is in `docs/decisions.md` (D31 to D35).
 
 Notes on running the eval:
 - It uses its own index, `runbooks-eval`, and deletes it at the end. The live index is not touched.

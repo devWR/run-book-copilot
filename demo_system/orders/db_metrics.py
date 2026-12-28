@@ -5,6 +5,9 @@ from contextlib import contextmanager
 
 from opentelemetry.metrics import CallbackOptions, Meter, Observation
 
+# Include the runbook thresholds (20 ms normal, 200 ms and 500 ms slow) as bucket edges.
+_DURATION_BUCKETS_SECONDS = [0.001, 0.005, 0.01, 0.02, 0.05, 0.1, 0.2, 0.5, 1, 2.5, 5, 10]
+
 
 class DbMetrics:
     """The database metrics that the SQLAlchemy instrumentation does not emit.
@@ -40,6 +43,7 @@ class DbMetrics:
             "db.client.operation.duration",
             unit="s",
             description="Duration of database operations",
+            explicit_bucket_boundaries_advisory=_DURATION_BUCKETS_SECONDS,
         )
 
     def _observe_max(self, _options: CallbackOptions) -> Iterator[Observation]:

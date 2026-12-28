@@ -8,7 +8,7 @@ All settings are environment variables.
 |---|---|---|
 | `PAYMENTS_PROCESSOR` | `primary` | `primary` or `fallback` |
 | `PAYMENTS_PROCESSOR_TIMEOUT_SECONDS` | `1.5` | timeout for each processor call |
-| `PAYMENTS_FRAUD_CACHE_MAX_ENTRIES` | `10000` | upper bound of the fraud-rule cache |
+| `PAYMENTS_FRAUD_CACHE_MAX_ENTRIES` | unset (no bound) | upper bound of the fraud-rule cache; production sets `10000` |
 | `PAYMENTS_MEMORY_LIMIT` | `512Mi` | container memory limit |
 | `FAULT_ADMIN_TOKEN` | from Key Vault | token for the game-day fault endpoint |
 

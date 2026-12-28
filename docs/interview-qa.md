@@ -130,7 +130,7 @@ Draft: The workload is small and idle most of the time. Container Apps scales to
 Draft: A cold start wipes the telemetry, so the agent sees no history. Scale to zero wakes on traffic, so a load generator that never stops keeps everything awake. I run the load as a manual job that ends after 15 minutes. Fill in: how long a cold start took and what OTLP through ingress did.
 
 **28. How do you trigger the faults?**
-Draft: Each service has an admin endpoint protected by a secret. A helper script starts the load job, sets the fault and prints the question. Environment variables would need a redeploy per fault.
+Draft: Each service has an admin endpoint protected by a secret. A helper script starts the load job, sets the fault and prints the question. Environment variables would need a redeploy per fault. Fill in: `verify.py` switches each fault on, waits for the proving signals in Prometheus, Loki and Tempo, clears it, and waits for them to go. The first run caught a histogram with millisecond buckets that made every query p95 read 4.75 s, so the "slow query" check had passed for the wrong reason. Moral: a check that passes on a healthy system proves nothing, so look at the baseline too.
 
 **29. Why did you replace the crash-loop fault?**
 Draft: A crashed service sends no telemetry over OTLP, because push has no built-in "is it alive" signal. The agent would see only silence. I replaced it with connection pool exhaustion, which leaves clear evidence in metrics and logs.

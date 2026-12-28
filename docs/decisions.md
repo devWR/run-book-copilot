@@ -433,15 +433,35 @@ The rule in D32 still keeps 2000 hybrid. Counting the 2 borderline fails as corr
 - **Keep in mind.** The retry adds load while the pool is exhausted, which matches the pool-exhaustion fault. The admin token protects a local demo, not an exposed service. Nothing in code enforces "no external ingress" yet.
 - **Status.** Decided.
 
+### D37. The corpus follows the real telemetry, found by a spike and an audit
+- **Decision.** The runbooks and service docs use the names the demo services really emit:
+  - `db_client_connection_count` with label `db_client_connection_state`, `db_client_connection_max` and `db_client_connection_pending_requests`;
+  - `db.statement` as the span attribute;
+  - `| severity_text="ERROR"` for error logs, because log bodies are plain text.
+
+  Three contradictions between documents were settled with what the services do. Orders closes its transaction before the payments call. An unset `PAYMENTS_FRAUD_CACHE_MAX_ENTRIES` means no bound, and production sets `10000`. A full pool gives 500 `pool timeout`, never 503.
+- **Alternatives.** Alias the old names in the services. Leave the corpus and accept queries that return nothing.
+- **Why.** The agent writes its queries from the runbooks, so a wrong name there is a wrong query in 3c. Aliases would hide the gap between documentation and system, which is the thing a real team must find.
+- **How it was found.** A spike against real `grafana/otel-lgtm` measured the metric names. Then every PromQL, LogQL and TraceQL block in the corpus ran against the live stack, with the matching fault on. One query returned nothing (`| json | level="ERROR"`) and was fixed. `db-connection-errors.md` keeps its stale metric on purpose, as a trap document.
+- **Keep in mind.** The live search index still holds the old text until it is re-ingested, which needs approval. The milestone 2 scores describe the old corpus. The two eval cases touching the edited passages (q13, q36) still match the new text.
+- **Status.** Decided.
+
+### D38. Demo faults: thin services, manual metrics where a library has a gap
+- **Decision.** The services use standard OpenTelemetry instrumentation. Three things are written by hand in orders, each a few lines: the pool maximum gauge, the pending-requests gauge and the query-duration histogram. The faults are switched by a token-protected admin route. `faults.json` holds the ground truth, and `verify.py` checks every fault live. It sets the fault, waits for the signals, clears it and waits for them to go.
+- **Alternatives.** A synthetic telemetry generator. One app that plays all three services.
+- **Why.** Real services leave real, noisy evidence, and traces cross service boundaries, which fault 2 needs. A real team also fills library gaps by hand.
+- **What the live run found.**
+  - The manual histogram used the SDK default buckets (0, 5, 10, ...), made for milliseconds. Every query under 5 s fell in one bucket and p95 read 4.75 always. The first fault 3 run passed for that wrong reason. The histogram now has second-scale buckets that include the runbook thresholds, with a test.
+  - A paid order whose status update fails returns 202 and not 500, so a client does not retry and charge twice (D36).
+- **Keep in mind.** Fault 3 is a `pg_sleep` in the SQL, not a missing index, so the runbook's `EXPLAIN` advice is not literally reproducible. Fault 4 ends in a self-reported exit at 90% of the memory limit. Thresholds in `verify.py` are private to it and are not part of the 3c contract. Measured on the live stack: the payments memory growth `deriv(...[5m])` is about 6 KB/s when healthy and 1 to 1.4 MB/s with the leak, so the 100 KB/s "present" and 50 KB/s "clear" thresholds sit far from both. That rate is a 5 minute regression, so the default clear timeout is 420 s. An empty Prometheus result is NaN and fails a rule (no data is not healthy), except where a rule says it is fine.
+- **Status.** Decided.
+
 ## Open items
 
 These were not decided. Decide them while you build.
 
 - Ambiguous questions score very low: 0 to 3 of 14 correct in every setting, although an expected document was in the top 5 for 11 to 13 of them. The main suspect is the answer prompt, which says "Lead with the most likely cause" and "Be brief". This was not tested. Try it first.
-- Three contradictions between correct documents stay in the corpus until a separate change:
-  - Does orders hold a database connection during the payments call? `runbooks/orders-connection-pool-exhaustion.md` says it can, `services/orders-overview.md` says no.
-  - What does an unset `PAYMENTS_FRAUD_CACHE_MAX_ENTRIES` mean? `runbooks/payments-memory-leak.md` and the table in `services/payments-configuration.md` say the default is 10000. The notes in that same configuration file say the cache has no bound.
-  - Does orders return 503 or 500 when it has no database connection? `runbooks/orders-503-from-payments.md` implies 503, `services/orders-overview.md` says 500.
+- The three contradictions between correct documents were settled in milestone 3a (D37).
 - Security of the admin endpoint and secrets handling, in detail.
 - Ingestion details and Python tooling: closed in milestone 1 (D21, D27, D29).
 - Which interview questions to add to `interview-qa.md` as you learn.

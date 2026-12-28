@@ -55,4 +55,7 @@ The `superpowers` plugin is enabled for this project. Use these skills:
 - API: `uv run --env-file .env uvicorn api.app:app`
 - Re-import public documents: `uv run python -m scripts.import_public_docs`
 - Infra: `az deployment group what-if -g <rg> --template-file infra/main.bicep --parameters infra/main.local.bicepparam` (deploy only after review)
+- Demo system up: `docker compose -f demo_system/docker-compose.yml up -d --build` (needs `FAULT_ADMIN_TOKEN` in the shell)
+- Start a fault: `uv run python -m demo_system.run_fault <1-5>` (add `--clear` to stop all faults)
+- Verify the faults: `uv run python -m demo_system.verify` (live check, about 30 minutes; `--only <id>` for one)
 - Retrieval eval: `uv run --env-file .env python -m evals.retrieval_eval` (add `--retrieval-only` to skip answers and the judge)

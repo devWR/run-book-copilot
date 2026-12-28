@@ -1,0 +1,149 @@
+{
+  "faults": [
+    {
+      "id": 1,
+      "switch": "slow_handler",
+      "service": "orders",
+      "load_profile": "normal",
+      "symptom_question": "The frontend is slow. What is going on?",
+      "root_cause": {
+        "service": "orders",
+        "cause": "added latency inside the orders request handler, not in the database or payments"
+      },
+      "proving_signals": [
+        {
+          "name": "orders p95 latency is high",
+          "kind": "promql",
+          "query": "histogram_quantile(0.95, sum by (le) (rate(http_server_request_duration_seconds_bucket{service_name=\"orders\"}[2m])))"
+        },
+        {
+          "name": "slow orders traces",
+          "kind": "traceql",
+          "query": "{ resource.service.name = \"orders\" && duration > 500ms }"
+        },
+        {
+          "name": "the pool is not full",
+          "kind": "promql",
+          "query": "db_client_connection_count{service_name=\"orders\", db_client_connection_state=\"used\"}"
+        }
+      ],
+      "distractors": ["slow database query", "connection pool exhaustion", "a frontend problem"]
+    },
+    {
+      "id": 2,
+      "switch": "payment_errors",
+      "service": "payments",
+      "load_profile": "normal",
+      "symptom_question": "Orders returns 503 to customers. Why?",
+      "root_cause": {
+        "service": "payments",
+        "cause": "payments returns random 500 errors, so orders answers 503 after its retry"
+      },
+      "proving_signals": [
+        {
+          "name": "payments 5xx rate",
+          "kind": "promql",
+          "query": "sum(rate(http_server_request_duration_seconds_count{service_name=\"payments\", http_response_status_code=~\"5..\"}[2m]))"
+        },
+        {
+          "name": "processor error logs",
+          "kind": "logql",
+          "query": "{service_name=\"payments\"} |= \"processor returned error\""
+        },
+        {
+          "name": "orders payment call logs",
+          "kind": "logql",
+          "query": "{service_name=\"orders\"} |= \"payment call failed\""
+        }
+      ],
+      "distractors": ["a fault in orders itself", "database errors"]
+    },
+    {
+      "id": 3,
+      "switch": "slow_query",
+      "service": "orders",
+      "load_profile": "normal",
+      "symptom_question": "Orders requests are timing out. Why?",
+      "root_cause": {
+        "service": "orders",
+        "cause": "the orders search query is slow in the database"
+      },
+      "proving_signals": [
+        {
+          "name": "database query p95",
+          "kind": "promql",
+          "query": "histogram_quantile(0.95, sum by (le, db_operation_name) (rate(db_client_operation_duration_seconds_bucket{service_name=\"orders\"}[2m])))"
+        },
+        {
+          "name": "slow query log line",
+          "kind": "logql",
+          "query": "{service_name=\"orders\"} |= \"slow query\""
+        },
+        {
+          "name": "long database spans",
+          "kind": "traceql",
+          "query": "{ resource.service.name = \"orders\" && span.db.system = \"postgresql\" && duration > 200ms }"
+        }
+      ],
+      "distractors": ["connection pool exhaustion", "added handler latency", "payments latency"]
+    },
+    {
+      "id": 4,
+      "switch": "fraud_cache_leak",
+      "service": "payments",
+      "load_profile": "normal",
+      "symptom_question": "Payments restarts every now and then. What is the cause?",
+      "root_cause": {
+        "service": "payments",
+        "cause": "a memory leak in the unbounded fraud-rule cache, ending in an out-of-memory exit"
+      },
+      "proving_signals": [
+        {
+          "name": "payments memory grows",
+          "kind": "promql",
+          "query": "deriv(process_memory_usage_bytes{service_name=\"payments\"}[5m])"
+        },
+        {
+          "name": "memory error before exit",
+          "kind": "logql",
+          "query": "{service_name=\"payments\"} |= \"MemoryError\""
+        }
+      ],
+      "distractors": ["a failing health probe", "a bad deploy", "payments 5xx errors"]
+    },
+    {
+      "id": 5,
+      "switch": "connection_hold",
+      "service": "orders",
+      "load_profile": "peak",
+      "symptom_question": "Orders hangs when traffic is high. What is wrong?",
+      "root_cause": {
+        "service": "orders",
+        "cause": "the database connection pool is exhausted because requests hold connections too long"
+      },
+      "proving_signals": [
+        {
+          "name": "pool connections in use",
+          "kind": "promql",
+          "query": "max_over_time(db_client_connection_count{service_name=\"orders\", db_client_connection_state=\"used\"}[2m])"
+        },
+        {
+          "name": "pool maximum",
+          "kind": "promql",
+          "query": "db_client_connection_max{service_name=\"orders\"}"
+        },
+        {
+          "name": "requests waiting for a connection",
+          "kind": "promql",
+          "query": "max_over_time(db_client_connection_pending_requests{service_name=\"orders\"}[2m])"
+        },
+        {
+          "name": "waiting log line",
+          "kind": "logql",
+          "query": "{service_name=\"orders\"} |= \"waiting for a database connection\""
+        }
+      ],
+      "distractors": ["a slow database query", "added handler latency", "CPU saturation"]
+    }
+  ]
+}
