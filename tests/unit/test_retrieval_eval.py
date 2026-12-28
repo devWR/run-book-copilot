@@ -19,6 +19,7 @@ _GATE_THRESHOLDS = {
     "answered_share": 0.0,
     "ragas_faithfulness": 0.0,
     "deepeval_faithfulness": 0.0,
+    "correct_refusal_rate": 0.0,
     "min_answered": 1,
 }
 

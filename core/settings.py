@@ -105,6 +105,7 @@ class GateThresholdSettings(_Strict):
     answered_share: float = Field(ge=0, le=1)
     ragas_faithfulness: float = Field(ge=0, le=1)
     deepeval_faithfulness: float = Field(ge=0, le=1)
+    correct_refusal_rate: float = Field(ge=0, le=1)
     min_answered: int = Field(gt=0)
 
 

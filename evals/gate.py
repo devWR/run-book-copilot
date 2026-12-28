@@ -160,8 +160,8 @@ def print_table(scores: GateScores, thresholds: GateThresholds) -> None:
         ("answered share", scores.answered_share, thresholds.answered_share),
         ("ragas faithfulness", scores.ragas_faithfulness, thresholds.ragas_faithfulness),
         ("deepeval faithfulness", scores.deepeval_faithfulness, thresholds.deepeval_faithfulness),
+        ("correct refusal rate", scores.correct_refusal_rate, thresholds.correct_refusal_rate),
         ("correctness (not gated)", scores.correctness, None),
-        ("correct refusals (not gated)", scores.correct_refusal_rate, None),
     ]
     for name, value, threshold in rows:
         gate = "" if threshold is None else f"   threshold {threshold:.3f}"

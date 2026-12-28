@@ -162,7 +162,14 @@ def _settings(full_env, tmp_path):
     ids = ("q01", "q09")  # one easy, one unanswerable
     gate = s.gate.model_copy(update={"smoke_case_ids": ids})
     smoke = gate.smoke.model_copy(
-        update={"hit_rate": 0.0, "answered_share": 0.5, "min_answered": 1}
+        update={
+            "hit_rate": 0.0,
+            "answered_share": 0.5,
+            "ragas_faithfulness": 0.5,
+            "deepeval_faithfulness": 0.5,
+            "correct_refusal_rate": 0.5,
+            "min_answered": 1,
+        }
     )
     return s.model_copy(update={"gate": gate.model_copy(update={"smoke": smoke})})
 

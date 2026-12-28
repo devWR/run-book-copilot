@@ -29,6 +29,9 @@ class GateThresholds:
     answered_share: float
     ragas_faithfulness: float
     deepeval_faithfulness: float
+    # A looser prompt shows up first as answers to unanswerable questions: the faithfulness
+    # judges did not catch it in the break-it demo, this metric did.
+    correct_refusal_rate: float
     # Below this many answers, a faithfulness mean says too little to compare with a threshold.
     min_answered: int
 
@@ -40,9 +43,9 @@ class GateScores:
     answered_count: int
     ragas_faithfulness: float | None
     deepeval_faithfulness: float | None
+    correct_refusal_rate: float | None
     # Reported, never gated.
     correctness: float | None
-    correct_refusal_rate: float | None
 
 
 @dataclass(frozen=True)
@@ -86,6 +89,14 @@ def evaluate(scores: GateScores, thresholds: GateThresholds) -> Verdict:
         _below("hit_rate", scores.hit_rate, thresholds.hit_rate),
         _below("answered_share", scores.answered_share, thresholds.answered_share),
     ]
+    if scores.correct_refusal_rate is None:
+        checks.append("correct_refusal_rate has no value")
+    else:
+        checks.append(
+            _below(
+                "correct_refusal_rate", scores.correct_refusal_rate, thresholds.correct_refusal_rate
+            )
+        )
     if scores.answered_count < thresholds.min_answered:
         checks.append(
             f"faithfulness not trusted: {scores.answered_count} answered, "

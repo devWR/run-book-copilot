@@ -52,10 +52,13 @@ ragas_judge_max_calls = 300         # first guess, to be retuned from the first 
 deepeval_judge_max_calls = 400      # first guess, to be retuned from the first run
 
 [gate.smoke]
-hit_rate = 0.0
-answered_share = 0.0
-ragas_faithfulness = 0.0
-deepeval_faithfulness = 0.0
+# Measured on 3 baseline runs (2026-12-28): hit 0.75, answered 0.917, ragas 0.74 to 0.89
+# (noisy), deepeval 0.985 to 1.0. Margins sit below the spread, not tightened to force a fail.
+hit_rate = 0.70
+answered_share = 0.83
+ragas_faithfulness = 0.65
+deepeval_faithfulness = 0.93
+correct_refusal_rate = 0.67        # 2 of the 3 unanswerable cases; baseline 1.0, worse prompt 0.0
 min_answered = 5
 
 [gate.full]
@@ -63,6 +66,7 @@ hit_rate = 0.0
 answered_share = 0.0
 ragas_faithfulness = 0.0
 deepeval_faithfulness = 0.0
+correct_refusal_rate = 0.0
 min_answered = 15
 
 [agent]

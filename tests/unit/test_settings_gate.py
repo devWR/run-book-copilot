@@ -40,7 +40,7 @@ def test_duplicate_smoke_ids_are_rejected(tmp_path, full_env):
 
 
 def test_threshold_above_one_is_rejected(tmp_path, full_env):
-    text = TOML.read_text().replace("[gate.smoke]\nhit_rate = 0.0", "[gate.smoke]\nhit_rate = 1.5")
+    text = TOML.read_text().replace("hit_rate = 0.70", "hit_rate = 1.5")
     path = tmp_path / "settings.toml"
     path.write_text(text)
     with pytest.raises(SettingsError, match="hit_rate"):

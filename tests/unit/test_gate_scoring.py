@@ -30,6 +30,7 @@ THRESHOLDS = GateThresholds(
     answered_share=0.7,
     ragas_faithfulness=0.8,
     deepeval_faithfulness=0.8,
+    correct_refusal_rate=0.5,
     min_answered=2,
 )
 
@@ -75,8 +76,13 @@ def test_correct_refusal_rate_counts_unanswerable_cases() -> None:
     assert summarize(outcomes).correct_refusal_rate == 0.5
 
 
+REFUSED_OK = outcome("u", answerable=False, answered=False, hit=False, refused_ok=True)
+ANSWERED_BAD = outcome("u2", answerable=False, answered=True, hit=False, refused_ok=False)
+
+
 def test_all_metrics_at_their_thresholds_pass() -> None:
     outcomes = [outcome("a", ragas_faithfulness=0.8, deepeval_faithfulness=0.8)] * 5
+    outcomes += [REFUSED_OK, ANSWERED_BAD]
     verdict = evaluate(summarize(outcomes), THRESHOLDS)
     assert verdict.exit_code == EXIT_OK
     assert verdict.failures == ()
@@ -117,3 +123,16 @@ def test_too_few_answered_cases_fails_and_says_faithfulness_was_not_trusted() ->
     assert not any(
         f.startswith(("ragas_faithfulness", "deepeval_faithfulness")) for f in verdict.failures
     )
+
+
+def test_a_low_correct_refusal_rate_fails_and_is_named() -> None:
+    outcomes = [outcome(str(i)) for i in range(5)] + [ANSWERED_BAD, ANSWERED_BAD]
+    verdict = evaluate(summarize(outcomes), THRESHOLDS)
+    assert verdict.exit_code == EXIT_REGRESSION
+    assert any(f.startswith("correct_refusal_rate") for f in verdict.failures)
+
+
+def test_no_unanswerable_cases_fails_instead_of_passing_vacuously() -> None:
+    verdict = evaluate(summarize([outcome(str(i)) for i in range(5)]), THRESHOLDS)
+    assert verdict.exit_code == EXIT_REGRESSION
+    assert "correct_refusal_rate has no value" in verdict.failures
