@@ -205,3 +205,33 @@ def test_tool_names_are_exactly_the_five():
     assert "histogram_quantile" in described["query_metrics"]
     assert "LogQL" in described["search_logs"]
     assert "TraceQL" in described["find_traces"]
+
+
+@pytest.mark.parametrize(
+    "tool,args,response",
+    [
+        ("query_metrics", {"query": "up"}, httpx.Response(200, json={"data": "x"})),
+        ("query_metrics", {"query": "up"}, httpx.Response(200, json={"data": ["x"]})),
+        ("search_logs", {"query": '{a="b"}'}, httpx.Response(200, json={"data": "x"})),
+        ("find_traces", {"query": "{}"}, httpx.Response(200, json=["x"])),
+        ("get_trace", {"trace_id": TRACE_ID}, httpx.Response(200, json={"batches": ["x"]})),
+        ("list_services", {}, httpx.Response(200, json={"data": {"a": 1}})),
+        ("query_metrics", {"query": "up"}, httpx.Response(200, text="<html>not json")),
+    ],
+)
+def test_malformed_backend_payloads_are_error_results_with_a_fixed_message(tool, args, response):
+    result = call(make_client(lambda r: response), tool, args)
+    assert result.is_error
+    out = text(result)
+    # A non-JSON body already has its own fixed BackendError message.
+    fixed = ("returned an unexpected answer", "returned a body that is not JSON")
+    assert out.startswith(f"Error executing tool {tool}: the backend ")
+    assert out.endswith(fixed)
+
+
+def test_loki_stream_without_values_is_tolerated_not_fatal():
+    body = {"data": {"result": [{"stream": {}}]}}
+    result = call(
+        make_client(lambda r: httpx.Response(200, json=body)), "search_logs", {"query": "{}"}
+    )
+    assert not result.is_error

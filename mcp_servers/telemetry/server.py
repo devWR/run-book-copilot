@@ -1,4 +1,5 @@
 import functools
+import logging
 import re
 import time
 from collections.abc import Callable
@@ -17,6 +18,8 @@ from mcp_servers.telemetry.summarise import (
     truncate_result,
 )
 
+_log = logging.getLogger(__name__)
+_UNEXPECTED = "the backend returned an unexpected answer"
 _TRACE_ID = re.compile(r"[0-9a-fA-F]{16,32}")
 
 
@@ -33,6 +36,10 @@ def create_server(
                 text = fn(*args, **kwargs)
             except (LimitError, RefusedRequest, BackendError) as exc:
                 raise ToolError(str(exc)) from None
+            except Exception as exc:
+                # Library text could carry a URL or payload, so only the type is logged.
+                _log.error("telemetry tool %s failed: %s", fn.__name__, type(exc).__name__)
+                raise ToolError(_UNEXPECTED) from None
             return truncate_result(text, limits.max_result_chars)
 
         return wrapper
