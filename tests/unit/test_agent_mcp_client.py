@@ -88,3 +88,13 @@ def test_one_failing_server_closes_the_ones_already_open():
 
     with pytest.raises(McpConnectError, match="ghost"):
         anyio.run(scenario)
+
+
+def test_repo_servers_start_from_a_plain_shell_environment(full_env):
+    # A normal shell has PATH and the Azure variables but no PYTHONPATH.
+    from core.settings import load_settings
+
+    settings = load_settings(Path("config/settings.toml"), full_env)
+    plain = {"PATH": "/usr/bin", **full_env}
+    for server in settings.mcp_servers:
+        assert stdio_params(server, plain).cwd == str(ROOT)

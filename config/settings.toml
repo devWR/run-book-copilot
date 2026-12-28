@@ -53,7 +53,6 @@ forward_env = [
     "AZURE_OPENAI_API_KEY",
     "AZURE_SEARCH_ENDPOINT",
     "AZURE_SEARCH_API_KEY",
-    "PYTHONPATH",
 ]
 
 [[mcp_servers]]
