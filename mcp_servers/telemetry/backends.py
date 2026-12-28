@@ -92,6 +92,8 @@ class ReadOnlyClient:
             raise BackendError(f"the backend rejected the query: {_backend_message(response)}")
         if 300 <= status < 400:
             raise BackendError("the backend answered with a redirect, which is not followed")
+        if status == 404:
+            raise BackendError("not found (the trace may have expired)")
         if status >= 400:
             raise BackendError(f"the backend returned status {status}")
         try:

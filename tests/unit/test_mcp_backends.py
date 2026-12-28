@@ -125,3 +125,18 @@ def test_close_closes_the_http_client():
     client, _ = make_client(ok)
     client.close()
     assert client._client.is_closed
+
+
+def test_404_has_its_own_fixed_message_without_the_url():
+    client, _ = make_client(lambda r: httpx.Response(404, text="trace not found at secret-host"))
+    with pytest.raises(BackendError) as exc:
+        client.get_json("tempo", TRACE)
+    message = str(exc.value)
+    assert message == "not found (the trace may have expired)"
+    assert "tempo.test" not in message and "secret-host" not in message
+
+
+def test_other_statuses_keep_the_generic_message():
+    client, _ = make_client(lambda r: httpx.Response(503))
+    with pytest.raises(BackendError, match="status 503"):
+        client.get_json("tempo", TRACE)
