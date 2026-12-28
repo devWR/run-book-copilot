@@ -5,7 +5,7 @@ An on-call assistant for a platform team.
 An engineer asks "why is service X returning 503s?" and gets an answer that cites runbooks and service docs.
 An agent (milestone 3c, built but not yet scored on faults) also checks live metrics, logs and traces.
 
-> **Status:** milestones 1 and 2 are done, and milestone 3 is in progress. You can ask questions through `POST /chat` and get cited answers from the documents.
+> **Status:** milestones 1 and 2 are done, milestone 3 is in progress, and the eval gate of milestone 5 (5a) is built and measured. Judge calibration (5b) and the deployment files (5c) are not done. You can ask questions through `POST /chat` and get cited answers from the documents.
 > The demo system with its five faults exists (milestone 3a), and so do the two MCP servers (3b). The agent (3c) calls both servers from a hand-written loop (`python -m agent`). Its fault eval (`python -m evals.agent_eval`) exists, but **has not been run against the faults yet**, so there is no diagnosis score.
 
 ## What works today
@@ -15,6 +15,7 @@ An agent (milestone 3c, built but not yet scored on faults) also checks live met
 - **Cite the sources.** Every answer quotes the documents. Code checks each quote against the retrieved text.
 - **Refuse.** If the documents do not support an answer, the system says so.
 - **Measure quality.** An eval of 40 labelled questions compares chunk sizes and search modes.
+- **Gate regressions.** `python -m evals.gate` scores the live setup (hit rate, answered share, RAGAS and DeepEval faithfulness, correct refusals) and exits 1 when a score falls below its threshold. See "Eval gate".
 - **Serve tools over MCP.** Two servers exist: runbook search, and read-only telemetry (Prometheus, Loki, Tempo) with five tools. Each runs over stdio or HTTP. The agent calls them. See "Run the MCP servers" and "Ask the agent".
 
 The documents describe a made-up shop with three services: `frontend`, `orders` and `payments`. Questions about anything else should be refused, unless a public document covers them (Kubernetes, Prometheus, OpenTelemetry, Jaeger, incident response).
@@ -324,6 +325,18 @@ Milestone 2 compared 3 chunk sizes and 2 search modes. The first row is the live
 | 300 | vector | 27/34 | 13/34 | 6/6 |
 
 The scores come from a re-run after the runbooks were corrected against the demo system's real telemetry (D37) and the index was re-ingested. Retrieval did not change, and the judged-correct counts moved by 1 or 2, which is noise. There was one run per setting, so gaps of 1 or 2 mean nothing. The reasoning is in `docs/decisions.md` (D31 to D35).
+
+### Eval gate
+
+`uv run --env-file .env python -m evals.gate` scores the live index, settings and prompt, and is the check to run after a prompt or retrieval change. It uses a 15-case smoke set by default (about 3 minutes). `--full` runs all 40 cases (about 7 minutes). `--prompt-file <path>` scores another answer prompt without editing the tracked one.
+
+| Exit code | Meaning |
+|---|---|
+| 0 | every gated metric is at or above its threshold |
+| 1 | a metric is below its threshold; the output names it |
+| 2 | the run did not finish (a case error, a call limit or an empty index); no score is trusted |
+
+Thresholds live in `config/settings.toml` and come from three baseline runs per set (D54). Each run saves a record in `evals/runs/`. Faithfulness scores come from RAGAS and DeepEval, and every judge call goes through `LlmClient`. In the break-it demo (D55) a prompt that never refuses passed both faithfulness checks and failed only on the correct-refusal rate, so that rate is gated. The gate reads the live index and does not check that it matches the corpus, so ingest first.
 
 Notes on running the eval:
 - It uses its own index, `runbooks-eval`, and deletes it at the end. The live index is not touched.
