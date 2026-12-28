@@ -259,7 +259,7 @@ Milestone 2 compared 3 chunk sizes and 2 search modes. The first row is the live
 | 300 | hybrid | 27/34 | 14/34 | 6/6 |
 | 300 | vector | 27/34 | 15/34 | 6/6 |
 
-There was one run per setting, so gaps of 1 or 2 mean nothing. The reasoning is in `docs/decisions.md` (D31 to D35).
+These scores describe the corpus as it was before the demo system fixed metric and log names in the runbooks (D37). The live index holds the old text until it is re-ingested. There was one run per setting, so gaps of 1 or 2 mean nothing. The reasoning is in `docs/decisions.md` (D31 to D35).
 
 Notes on running the eval:
 - It uses its own index, `runbooks-eval`, and deletes it at the end. The live index is not touched.
