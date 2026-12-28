@@ -21,6 +21,12 @@ from opentelemetry.sdk.resources import Resource
 from opentelemetry.sdk.trace import TracerProvider
 from opentelemetry.sdk.trace.export import BatchSpanProcessor
 
+# Without this the HTTP instrumentation emits the old `http.server.duration` in ms with old
+# attribute names, and the runbooks' `http_server_request_duration_seconds` never exists. It is set
+# at import, not in configure_telemetry: any instrumentor reads it once, at its first use, and
+# orders instruments SQLAlchemy before it configures telemetry.
+os.environ.setdefault("OTEL_SEMCONV_STABILITY_OPT_IN", "http")
+
 DEFAULT_ENDPOINT = "http://localhost:4318"
 _METRIC_INTERVAL_MS = 5000
 _logger_provider: LoggerProvider | None = None
@@ -62,9 +68,6 @@ def build_resource(settings: TelemetrySettings) -> Resource:
 
 def configure_telemetry(settings: TelemetrySettings, app: FastAPI) -> None:
     global _logger_provider
-    # Without this the FastAPI instrumentation emits the old `http.server.duration` in ms with
-    # old attribute names, and the runbooks' `http_server_request_duration_seconds` never exists.
-    os.environ.setdefault("OTEL_SEMCONV_STABILITY_OPT_IN", "http")
     resource = build_resource(settings)
     endpoint = settings.endpoint
 

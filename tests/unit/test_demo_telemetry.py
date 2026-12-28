@@ -40,3 +40,18 @@ def test_resource_carries_the_three_attributes():
     assert attrs["service.name"] == "orders"
     assert attrs["service.version"] == "abc123"
     assert attrs["deployment.environment.name"] == "dev"
+
+
+def test_importing_the_module_sets_the_semconv_opt_in():
+    # Any instrumentor reads it once, at first use. Orders instruments SQLAlchemy before it
+    # configures telemetry, so setting it later left orders on the old http metric names.
+    import subprocess
+    import sys
+
+    code = (
+        "import os; os.environ.pop('OTEL_SEMCONV_STABILITY_OPT_IN', None);"
+        "import demo_system.common.telemetry;"
+        "print(os.environ.get('OTEL_SEMCONV_STABILITY_OPT_IN'))"
+    )
+    out = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True, check=True)
+    assert out.stdout.strip() == "http"
