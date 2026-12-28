@@ -255,6 +255,7 @@ _PRIORITY_SPAN_ATTRIBUTES = (
 )
 _MAX_STATEMENT_CHARS = 120
 _INTERNAL_SPAN_SUFFIXES = (" http send", " http receive")
+_MAX_ERROR_SPANS = 3
 
 
 def _attribute_rank(key: str) -> int:
@@ -276,6 +277,35 @@ def _select_attributes(attributes: dict[str, str], max_chars: int) -> list[tuple
     return out
 
 
+def _is_noise(span: dict) -> bool:
+    return str(span.get("name", "")).endswith(_INTERNAL_SPAN_SUFFIXES)
+
+
+def _error_detail(span: dict) -> str:
+    attrs = _attr_map(span.get("attributes"))
+    return attrs.get("http.response.status_code") or attrs.get("error.type") or "error"
+
+
+def _root_cause_errors(spans: list[tuple[str, dict]], by_id: dict) -> list[tuple[str, dict]]:
+    """Deepest error spans: the places where errors start rather than propagate."""
+    has_error_child: set[str] = set()
+    for _, span in spans:
+        parent_id = span.get("parentSpanId")
+        # A send span only mirrors its handler's status, so it must not hide the handler as a cause.
+        if _status(span) == "error" and parent_id in by_id and not _is_noise(span):
+            has_error_child.add(parent_id)
+    causes = []
+    for service, span in spans:
+        if _status(span) != "error" or span.get("spanId") in has_error_child:
+            continue
+        parent = by_id.get(span.get("parentSpanId"))
+        if _is_noise(span) and parent and _status(parent[1]) == "error":
+            continue
+        causes.append((service, span))
+    causes.sort(key=lambda s: _duration_ms(s[1]), reverse=True)
+    return causes
+
+
 def summarise_trace(trace: dict, limits: Limits) -> str:
     spans = _spans(trace)
     if not spans:
@@ -292,15 +322,22 @@ def summarise_trace(trace: dict, limits: Limits) -> str:
         return max(0.0, _duration_ms(span) - child_ms.get(span.get("spanId"), 0.0))
 
     spans.sort(key=lambda s: _duration_ms(s[1]), reverse=True)
-    listed = [
-        (svc, s) for svc, s in spans if not str(s.get("name", "")).endswith(_INTERNAL_SPAN_SUFFIXES)
-    ]
+    listed = [(svc, s) for svc, s in spans if not _is_noise(s)]
     # The header must point at a span the reader can find in the list below.
     top_service, top = max(listed or spans, key=lambda s: self_ms(s[1]))
     lines = [
         f"{len(spans)} spans, slowest first",
         f"largest self time: {top_service} {top.get('name', '?')} {_fmt(self_ms(top))} ms",
     ]
+    causes = _root_cause_errors(spans, by_id)
+    if causes:
+        shown = [
+            f"{svc} {s.get('name', '?')} -> {_error_detail(s)} ({_fmt(_duration_ms(s))} ms)"
+            for svc, s in causes[:_MAX_ERROR_SPANS]
+        ]
+        if len(causes) > _MAX_ERROR_SPANS:
+            shown.append(f"+{len(causes) - _MAX_ERROR_SPANS} more")
+        lines.append("errors: " + "; ".join(shown))
     omitted = len(spans) - len(listed)
     if omitted:
         lines.append(f"{omitted} send/receive spans omitted")

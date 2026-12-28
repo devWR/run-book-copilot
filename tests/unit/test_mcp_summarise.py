@@ -417,3 +417,89 @@ def test_negative_child_duration_does_not_inflate_parent_self_time():
     out = summarise_trace(_trace(spans), L)
     parent_line = next(ln for ln in _span_lines(out) if " op1 " in ln)
     assert "self=10 ms" in parent_line
+
+
+_FAULT2 = Path(__file__).parent / "data" / "fault2_503_trace.json"
+_ERR = {"status": {"code": "STATUS_CODE_ERROR"}}
+
+
+def _errors_line(out):
+    return next((ln for ln in out.splitlines() if ln.startswith("errors:")), None)
+
+
+def _status_attr(code):
+    return {"attributes": [{"key": "http.response.status_code", "value": {"intValue": code}}]}
+
+
+def test_fault2_header_names_the_payments_spans_where_errors_start():
+    out = summarise_trace(json.loads(_FAULT2.read_text()), L)
+    assert _errors_line(out) == (
+        "errors: payments POST /payments/authorize -> 500 (39.6471 ms); "
+        "payments POST /payments/authorize -> 500 (33.3663 ms)"
+    )
+    lines = out.splitlines()
+    assert lines[1].startswith("largest self time:")
+    assert lines[2].startswith("errors:")
+    assert lines[3].endswith("send/receive spans omitted")
+
+
+def test_fault2_error_parents_and_mirrored_send_spans_are_not_named():
+    errors = _errors_line(summarise_trace(json.loads(_FAULT2.read_text()), L))
+    assert "orders" not in errors
+    assert "frontend" not in errors
+    assert "http send" not in errors
+
+
+def test_fault2_rendered_trace_stays_under_2500_chars():
+    assert len(summarise_trace(json.loads(_FAULT2.read_text()), L)) < 2500
+
+
+def test_no_error_status_means_no_errors_line():
+    out = summarise_trace(_trace([_span(1, 5), _span(2, 3, parentSpanId="s1")]), L)
+    assert _errors_line(out) is None
+
+
+def test_single_leaf_error_is_named_with_its_status_code():
+    spans = [
+        {**_span(1, 10, **_ERR), "name": "root"},
+        {**_span(2, 4, parentSpanId="s1", **_ERR, **_status_attr(500)), "name": "leaf"},
+    ]
+    assert _errors_line(summarise_trace(_trace(spans), L)) == "errors: orders leaf -> 500 (4 ms)"
+
+
+def test_more_than_three_root_causes_are_capped_slowest_first_with_a_count():
+    spans = [_span(i, i * 10, **_ERR) for i in range(1, 6)]
+    assert _errors_line(summarise_trace(_trace(spans), L)) == (
+        "errors: orders op5 -> error (50 ms); orders op4 -> error (40 ms); "
+        "orders op3 -> error (30 ms); +2 more"
+    )
+
+
+def test_exactly_three_root_causes_have_no_more_suffix():
+    spans = [_span(i, i * 10, **_ERR) for i in range(1, 4)]
+    assert "more" not in _errors_line(summarise_trace(_trace(spans), L))
+
+
+def _detail(**extra):
+    out = summarise_trace(_trace([_span(1, 5, **_ERR, **extra)]), L)
+    return _errors_line(out)
+
+
+def test_error_detail_prefers_status_code_then_error_type_then_error():
+    both = {
+        "attributes": [
+            {"key": "error.type", "value": {"stringValue": "TimeoutError"}},
+            {"key": "http.response.status_code", "value": {"intValue": 502}},
+        ]
+    }
+    only_type = {"attributes": [{"key": "error.type", "value": {"stringValue": "TimeoutError"}}]}
+    assert _detail(**both) == "errors: orders op1 -> 502 (5 ms)"
+    assert _detail(**only_type) == "errors: orders op1 -> TimeoutError (5 ms)"
+    assert _detail() == "errors: orders op1 -> error (5 ms)"
+
+
+def test_error_on_an_omitted_send_span_is_still_reported():
+    spans = [_span(1, 100), {**_span(2, 1, parentSpanId="s1", **_ERR), "name": "GET http send"}]
+    out = summarise_trace(_trace(spans), L)
+    assert "1 send/receive spans omitted" in out
+    assert _errors_line(out) == "errors: orders GET http send -> error (1 ms)"
