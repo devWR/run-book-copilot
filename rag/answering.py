@@ -15,12 +15,12 @@ def load_prompt() -> str:
     return files("rag").joinpath("prompts/answer.md").read_text(encoding="utf-8")
 
 
-def _chunk_text(hit: SearchHit) -> str:
+def chunk_text(hit: SearchHit) -> str:
     return f"{hit.context}\n{hit.content}" if hit.context else hit.content
 
 
 def _user_block(question: str, hits: list[SearchHit]) -> str:
-    chunks = "\n\n".join(f"[{h.chunk_id}] ({h.heading_path})\n{_chunk_text(h)}" for h in hits)
+    chunks = "\n\n".join(f"[{h.chunk_id}] ({h.heading_path})\n{chunk_text(h)}" for h in hits)
     return f"Question: {question}\n\nChunks:\n\n{chunks}"
 
 
@@ -43,7 +43,7 @@ def answer_question(
             {"role": "system", "content": prompt},
             {"role": "user", "content": _user_block(question, hits)},
         ]
-        checked = _ask(llm, messages, {h.chunk_id: _chunk_text(h) for h in hits})
+        checked = _ask(llm, messages, {h.chunk_id: chunk_text(h) for h in hits})
 
     # No question text in logs: it is free text written by a user.
     logger.info(
