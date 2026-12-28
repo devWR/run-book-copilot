@@ -46,10 +46,10 @@ smoke_case_ids = [
     "q23", "q26", "q29", "q32", "q35",                 # ambiguous
     "q09", "q37", "q39",                               # unanswerable
 ]
-answer_max_calls = 150              # full set: 40 cases x (1 embedding + 1 answer + 1 retry)
-correctness_judge_max_calls = 100
-ragas_judge_max_calls = 300         # first guess, to be retuned from the first run
-deepeval_judge_max_calls = 400      # first guess, to be retuned from the first run
+answer_max_calls = 120              # full set used 80 (40 cases x embedding + answer)
+correctness_judge_max_calls = 60    # full set used 33
+ragas_judge_max_calls = 120         # full set used 66
+deepeval_judge_max_calls = 180      # full set used 99
 
 [gate.smoke]
 # Measured on 3 baseline runs (2026-12-28): hit 0.75, answered 0.917, ragas 0.74 to 0.89
@@ -62,11 +62,13 @@ correct_refusal_rate = 0.67        # 2 of the 3 unanswerable cases; baseline 1.0
 min_answered = 5
 
 [gate.full]
-hit_rate = 0.0
-answered_share = 0.0
-ragas_faithfulness = 0.0
-deepeval_faithfulness = 0.0
-correct_refusal_rate = 0.0
+# Measured on 3 baseline runs (2026-12-28): hit 0.882, answered 0.941 to 0.971, ragas 0.839 to
+# 0.880, deepeval 0.990 to 1.0, correct refusals 1.0 (6 cases). Margins sit below the spread.
+hit_rate = 0.82
+answered_share = 0.88
+ragas_faithfulness = 0.78
+deepeval_faithfulness = 0.95
+correct_refusal_rate = 0.83        # 5 of the 6 unanswerable cases
 min_answered = 15
 
 [agent]
