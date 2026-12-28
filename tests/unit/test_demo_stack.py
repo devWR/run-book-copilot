@@ -1,3 +1,5 @@
+import math
+
 import httpx
 import pytest
 
@@ -34,16 +36,16 @@ def test_prometheus_value_is_the_largest_series_value():
     assert client(handler).promql("up") == 7.0
 
 
-def test_prometheus_with_no_series_is_zero():
+def test_prometheus_with_no_series_is_no_data_not_zero():
     handler = lambda r: httpx.Response(200, json={"status": "success", "data": {"result": []}})  # noqa: E731
-    assert client(handler).promql("up") == 0.0
+    assert math.isnan(client(handler).promql("up"))
 
 
-def test_prometheus_nan_is_zero():
+def test_prometheus_nan_is_no_data():
     handler = lambda r: httpx.Response(  # noqa: E731
         200, json={"data": {"result": [{"metric": {}, "value": [1, "NaN"]}]}}
     )
-    assert client(handler).promql("up") == 0.0
+    assert math.isnan(client(handler).promql("up"))
 
 
 def test_loki_counts_lines_in_the_window():
@@ -133,3 +135,15 @@ def test_the_compose_file_is_found_whatever_the_working_directory():
     from demo_system.stack import COMPOSE_FILE
 
     assert Path(COMPOSE_FILE).is_absolute() and Path(COMPOSE_FILE).is_file()
+
+
+def test_urls_come_from_the_environment_with_local_defaults():
+    from demo_system.stack import LOCAL_URLS, StackUrls
+
+    assert StackUrls.from_env({}) == LOCAL_URLS
+    urls = StackUrls.from_env(
+        {"DEMO_PROMETHEUS_URL": "http://prom:9090", "DEMO_ORDERS_URL": "http://o"}
+    )
+    assert urls.prometheus == "http://prom:9090"
+    assert urls.services["orders"] == "http://o"
+    assert urls.loki == LOCAL_URLS.loki

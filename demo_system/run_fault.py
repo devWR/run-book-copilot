@@ -10,7 +10,7 @@ import sys
 from collections.abc import Callable
 
 from demo_system.ground_truth import load_faults
-from demo_system.stack import LOCAL_URLS, StackClient, set_load_profile
+from demo_system.stack import StackClient, StackUrls, set_load_profile
 from demo_system.verify import Stack
 
 
@@ -55,7 +55,7 @@ def main() -> int:
     if not token:
         print("FAULT_ADMIN_TOKEN must be set", file=sys.stderr)
         return 2
-    stack = StackClient(LOCAL_URLS, token)
+    stack = StackClient(StackUrls.from_env(os.environ), token)
     try:
         return run(sys.argv[1:], stack, set_load_profile)
     finally:

@@ -59,9 +59,21 @@ def _signal(raw: dict[str, Any], where: str) -> Signal:
     return Signal(name=raw["name"], kind=kind, query=raw["query"])
 
 
-def _fault(raw: dict[str, Any]) -> Fault:
+def _signals(raw: Any, where: str) -> tuple[Signal, ...]:
+    signals = tuple(_signal(s, where) for s in raw)
+    names = [s.name for s in signals]
+    if len(set(names)) != len(names):
+        raise GroundTruthError(f"{where}: signal names must be unique")
+    return signals
+
+
+def _fault(raw: Any) -> Fault:
+    if not isinstance(raw, dict):
+        raise GroundTruthError(f"fault entry must be an object, got {type(raw).__name__}")
     where = f"fault {raw.get('id')}"
     try:
+        if not isinstance(raw["id"], int) or not isinstance(raw["switch"], str):
+            raise GroundTruthError(f"{where}: id must be an integer and switch a string")
         if raw["load_profile"] not in LOAD_PROFILES:
             raise GroundTruthError(f"{where}: unknown load profile {raw['load_profile']!r}")
         if not raw["symptom_question"].strip():
@@ -78,7 +90,7 @@ def _fault(raw: dict[str, Any]) -> Fault:
                 service=_service(raw["root_cause"]["service"], where),
                 cause=raw["root_cause"]["cause"],
             ),
-            proving_signals=tuple(_signal(s, where) for s in raw["proving_signals"]),
+            proving_signals=_signals(raw["proving_signals"], where),
             distractors=_strings(raw["distractors"], where),
         )
     except KeyError as missing:
@@ -96,4 +108,10 @@ def parse_faults(raw: list[dict[str, Any]]) -> list[Fault]:
 
 
 def load_faults(path: Path = FAULTS_PATH) -> list[Fault]:
-    return parse_faults(json.loads(path.read_text(encoding="utf-8"))["faults"])
+    try:
+        raw = json.loads(path.read_text(encoding="utf-8"))
+    except json.JSONDecodeError as error:
+        raise GroundTruthError(f"{path.name}: not valid JSON ({error})") from None
+    if not isinstance(raw, dict) or not isinstance(raw.get("faults"), list):
+        raise GroundTruthError(f'{path.name}: expected an object with a "faults" list')
+    return parse_faults(raw["faults"])

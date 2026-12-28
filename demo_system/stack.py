@@ -10,6 +10,8 @@ from pathlib import Path
 
 import httpx
 
+from demo_system.ground_truth import LOAD_PROFILES
+
 
 @dataclass(frozen=True)
 class StackUrls:
@@ -18,8 +20,22 @@ class StackUrls:
     tempo: str
     services: Mapping[str, str]
 
+    @classmethod
+    def from_env(cls, environ: Mapping[str, str]) -> "StackUrls":
+        """Defaults to the local compose stack; DEMO_<NAME>_URL points a tool elsewhere."""
 
-# Host ports published by docker-compose.yml, all bound to 127.0.0.1.
+        def pick(name: str, default: str) -> str:
+            return environ.get(f"DEMO_{name}_URL", default)
+
+        return cls(
+            prometheus=pick("PROMETHEUS", LOCAL_URLS.prometheus),
+            loki=pick("LOKI", LOCAL_URLS.loki),
+            tempo=pick("TEMPO", LOCAL_URLS.tempo),
+            services={name: pick(name.upper(), url) for name, url in LOCAL_URLS.services.items()},
+        )
+
+
+# Loopback only: compose binds every port to 127.0.0.1, so the admin token never leaves the host.
 LOCAL_URLS = StackUrls(
     prometheus="http://127.0.0.1:9090",
     loki="http://127.0.0.1:3100",
@@ -54,12 +70,15 @@ class StackClient:
         response.raise_for_status()
 
     def promql(self, query: str) -> float:
-        """The largest value across series, or 0 when the query returns nothing."""
+        """The largest value across series, or NaN when there is no data.
+
+        NaN and not 0, so a check on an empty stack cannot pass as if it were healthy.
+        """
         response = self._http.get(f"{self._urls.prometheus}/api/v1/query", params={"query": query})
         response.raise_for_status()
         values = [float(s["value"][1]) for s in response.json()["data"]["result"]]
         values = [v for v in values if not math.isnan(v)]
-        return max(values) if values else 0.0
+        return max(values) if values else math.nan
 
     def logql(self, query: str, window_seconds: int) -> int:
         end = int(self._clock() * 1_000_000_000)
@@ -109,7 +128,7 @@ def set_load_profile(
     base_env: Mapping[str, str] | None = None,
 ) -> None:
     """Restart only the load generator with another profile."""
-    if profile not in {"normal", "peak"}:
+    if profile not in LOAD_PROFILES:
         raise ValueError(f"unknown load profile {profile!r}")
     env = dict(os.environ if base_env is None else base_env)
     env["LOADGEN_PROFILE"] = profile

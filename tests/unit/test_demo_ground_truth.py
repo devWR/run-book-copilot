@@ -67,6 +67,15 @@ def test_parse_returns_typed_entries():
         entry(proving_signals=[{"name": "x", "kind": "promql", "query": None}]),
         entry(distractors=5),
         entry(root_cause="orders"),
+        entry(id="one"),
+        entry(switch=None),
+        entry(
+            proving_signals=[
+                {"name": "x", "kind": "promql", "query": "up"},
+                {"name": "x", "kind": "promql", "query": "up"},
+            ]
+        ),
+        "not a dict",
     ],
 )
 def test_parse_rejects_a_bad_entry(bad):
@@ -90,3 +99,11 @@ def test_the_file_is_plain_json_with_a_faults_list():
     from demo_system.ground_truth import FAULTS_PATH
 
     assert isinstance(json.loads(FAULTS_PATH.read_text())["faults"], list)
+
+
+@pytest.mark.parametrize("text", ["{not json", "[]", '{"faults": 3}', '{"other": []}'])
+def test_load_rejects_a_broken_file(tmp_path, text):
+    path = tmp_path / "faults.json"
+    path.write_text(text, encoding="utf-8")
+    with pytest.raises(GroundTruthError):
+        load_faults(path)

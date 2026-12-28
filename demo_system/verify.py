@@ -17,9 +17,12 @@ from typing import Protocol
 import httpx
 
 from demo_system.ground_truth import Fault, load_faults
-from demo_system.stack import LOCAL_URLS, StackClient, set_load_profile, wait_for
+from demo_system.stack import StackClient, StackUrls, set_load_profile, wait_for
 
 WINDOW_SECONDS = 120
+# The leak rate is a 5 minute regression, so it keeps showing growth for up to 5 minutes after
+# the fault is off. The timeout must outlast that window or a healthy stack fails the check.
+DEFAULT_CLEAR_TIMEOUT = 420
 
 
 @dataclass(frozen=True)
@@ -27,6 +30,8 @@ class Rule:
     signal: str
     op: str
     value: float | str
+    # A healthy service has no 5xx series at all, so "no data" is the cleared state there.
+    no_data_ok: bool = False
 
 
 class Stack(Protocol):
@@ -70,7 +75,7 @@ PRESENT: dict[int, list[Rule]] = {
 
 CLEARS: dict[int, list[Rule]] = {
     1: [Rule("orders p95 latency is high", "lt", 0.4)],
-    2: [Rule("payments 5xx rate", "lt", 0.005)],
+    2: [Rule("payments 5xx rate", "lt", 0.005, no_data_ok=True)],
     3: [Rule("database query p95", "lt", 0.2)],
     4: [Rule("payments memory grows", "lt", MEMORY_LEAK_BYTES_PER_SECOND / 2)],
     5: [Rule("pool connections in use", "lt_signal", "pool maximum")],
@@ -101,6 +106,15 @@ def failures(values: dict[str, float], rules: list[Rule]) -> list[str]:
     problems = []
     for rule in rules:
         got = values[rule.signal]
+        if math.isnan(got):
+            if rule.no_data_ok:
+                got = 0.0
+            else:
+                problems.append(f"{rule.signal}: no data")
+                continue
+        if rule.op in ("ge_signal", "lt_signal") and math.isnan(values[str(rule.value)]):
+            problems.append(f"{rule.signal}: no data for {rule.value}")
+            continue
         if rule.op == "gt":
             ok, shown = got > rule.value, f"> {rule.value}"
         elif rule.op == "lt":
@@ -113,6 +127,21 @@ def failures(values: dict[str, float], rules: list[Rule]) -> list[str]:
             ok, shown = got < other, f"< {rule.value} ({other})"
         if not ok:
             problems.append(f"{rule.signal}: {got} is not {shown}")
+    return problems
+
+
+def check_rule_coverage(faults: list[Fault]) -> list[str]:
+    """Mismatches between faults.json and the rules, found before a 30 minute run starts."""
+    problems = []
+    for fault in faults:
+        if fault.id not in PRESENT or fault.id not in CLEARS:
+            problems.append(f"fault {fault.id} has no present or clear rules")
+            continue
+        names = {s.name for s in fault.proving_signals}
+        for rule in PRESENT[fault.id] + CLEARS[fault.id]:
+            wanted = {rule.signal} | ({str(rule.value)} if rule.op.endswith("_signal") else set())
+            for missing in sorted(wanted - names):
+                problems.append(f"fault {fault.id}: rule names unknown signal {missing!r}")
     return problems
 
 
@@ -162,7 +191,7 @@ def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--only", type=int, action="append", help="fault id, repeatable")
     parser.add_argument("--present-timeout", type=float, default=300)
-    parser.add_argument("--clear-timeout", type=float, default=240)
+    parser.add_argument("--clear-timeout", type=float, default=DEFAULT_CLEAR_TIMEOUT)
     parser.add_argument("--interval", type=float, default=15)
     args = parser.parse_args(argv)
 
@@ -170,10 +199,15 @@ def main(argv: list[str] | None = None) -> int:
     if not token:
         print("FAULT_ADMIN_TOKEN must be set", file=sys.stderr)
         return 2
-    stack = StackClient(LOCAL_URLS, token)
+    faults = load_faults()
+    problems = check_rule_coverage(faults)
+    if problems:
+        print("\n".join(problems), file=sys.stderr)
+        return 2
+    stack = StackClient(StackUrls.from_env(os.environ), token)
     failed = False
     try:
-        for fault in load_faults():
+        for fault in faults:
             if args.only and fault.id not in args.only:
                 continue
             try:

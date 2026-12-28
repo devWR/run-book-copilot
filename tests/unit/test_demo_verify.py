@@ -7,6 +7,7 @@ from demo_system.verify import (
     CLEARS,
     PRESENT,
     Rule,
+    check_rule_coverage,
     failures,
     main,
     measure,
@@ -37,10 +38,39 @@ class FakeStack:
 
 
 def test_every_fault_has_rules_for_signals_it_actually_names():
-    for fault in load_faults():
-        names = {s.name for s in fault.proving_signals}
-        for rule in PRESENT[fault.id] + CLEARS[fault.id]:
-            assert rule.signal in names, (fault.id, rule.signal)
+    assert check_rule_coverage(load_faults()) == []
+
+
+def test_coverage_check_reports_a_fault_without_rules_and_a_rule_for_a_missing_signal():
+    import dataclasses
+
+    fault = load_faults()[0]
+    orphan = dataclasses.replace(fault, id=99)
+    assert any("99" in p for p in check_rule_coverage([orphan]))
+    PRESENT[98] = CLEARS[98] = [Rule("nonexistent", "gt", 1)]
+    try:
+        assert any(
+            "nonexistent" in p for p in check_rule_coverage([dataclasses.replace(fault, id=98)])
+        )
+    finally:
+        del PRESENT[98], CLEARS[98]
+
+
+def test_no_data_fails_a_rule_unless_it_says_no_data_is_fine():
+    nan = float("nan")
+    assert failures({"a": nan}, [Rule("a", "lt", 5.0)]) == ["a: no data"]
+    assert failures({"a": nan}, [Rule("a", "lt", 5.0, no_data_ok=True)]) == []
+    assert failures({"a": nan, "b": 1.0}, [Rule("b", "ge_signal", "a")]) == ["b: no data for a"]
+
+
+def test_the_5xx_clear_rule_accepts_no_data_because_a_healthy_service_has_no_5xx_series():
+    assert all(r.no_data_ok for r in CLEARS[2])
+
+
+def test_the_default_clear_timeout_outlasts_the_five_minute_rate_window():
+    import demo_system.verify as v
+
+    assert v.DEFAULT_CLEAR_TIMEOUT > 300
 
 
 def test_measure_uses_the_query_kind_of_each_signal():
