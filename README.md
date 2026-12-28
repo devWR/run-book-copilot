@@ -20,7 +20,7 @@ The documents describe a made-up shop with three services: `frontend`, `orders` 
 
 ### Known limits
 
-- **Do not follow an answer blindly.** Only 17 of 34 answerable questions were judged correct in the milestone 2 eval. The judge itself makes mistakes in both directions.
+- **Do not follow an answer blindly.** Only 18 of 34 answerable questions were judged correct in the latest eval run. The judge itself makes mistakes in both directions.
 - **Questions with several possible causes are the weakest.** At most 3 of 14 were judged correct in any setting. Answers tend to name one cause and leave out the others.
 - **Outdated documents can leak into answers.** Five documents are wrong on purpose. For example, an answer about an exhausted connection pool can quote `runbooks/db-connection-errors.md` (last reviewed in 2022), which says to raise the pool size to 200. That is more than Postgres accepts.
 - **A valid citation is not proof of a correct answer.** The check proves that the quote exists, not that the answer follows from it.
@@ -252,14 +252,14 @@ Milestone 2 compared 3 chunk sizes and 2 search modes. The first row is the live
 
 | Chunk size | Search | Right document in top 5 | Judged correct | Refused correctly |
 |---|---|---|---|---|
-| **2000** | **hybrid** | **30/34** | **17/34** | **6/6** |
-| 2000 | vector | 26/34 | 14/34 | 6/6 |
-| 800 | hybrid | 28/34 | 15/34 | 6/6 |
-| 800 | vector | 27/34 | 13/34 | 6/6 |
-| 300 | hybrid | 27/34 | 14/34 | 6/6 |
-| 300 | vector | 27/34 | 15/34 | 6/6 |
+| **2000** | **hybrid** | **30/34** | **18/34** | **6/6** |
+| 2000 | vector | 26/34 | 16/34 | 6/6 |
+| 800 | hybrid | 28/34 | 17/34 | 6/6 |
+| 800 | vector | 27/34 | 14/34 | 6/6 |
+| 300 | hybrid | 27/34 | 15/34 | 6/6 |
+| 300 | vector | 27/34 | 13/34 | 6/6 |
 
-These scores describe the corpus as it was before the demo system fixed metric and log names in the runbooks (D37). The live index holds the old text until it is re-ingested. There was one run per setting, so gaps of 1 or 2 mean nothing. The reasoning is in `docs/decisions.md` (D31 to D35).
+The scores come from a re-run after the runbooks were corrected against the demo system's real telemetry (D37) and the index was re-ingested. Retrieval did not change, and the judged-correct counts moved by 1 or 2, which is noise. There was one run per setting, so gaps of 1 or 2 mean nothing. The reasoning is in `docs/decisions.md` (D31 to D35).
 
 Notes on running the eval:
 - It uses its own index, `runbooks-eval`, and deletes it at the end. The live index is not touched.

@@ -443,7 +443,7 @@ The rule in D32 still keeps 2000 hybrid. Counting the 2 borderline fails as corr
 - **Alternatives.** Alias the old names in the services. Leave the corpus and accept queries that return nothing.
 - **Why.** The agent writes its queries from the runbooks, so a wrong name there is a wrong query in 3c. Aliases would hide the gap between documentation and system, which is the thing a real team must find.
 - **How it was found.** A spike against real `grafana/otel-lgtm` measured the metric names. Then every PromQL, LogQL and TraceQL block in the corpus ran against the live stack, with the matching fault on. One query returned nothing (`| json | level="ERROR"`) and was fixed. `db-connection-errors.md` keeps its stale metric on purpose, as a trap document.
-- **Keep in mind.** The live search index still holds the old text until it is re-ingested, which needs approval. The milestone 2 scores describe the old corpus. The two eval cases touching the edited passages (q13, q36) still match the new text.
+- **Keep in mind.** The index was re-ingested after the merge and the eval re-run (2026-12-28). "Right document in top 5" was identical in all six settings, judged-correct moved by 1 or 2 (noise), and the winner is unchanged. The D31 to D35 table above is the original milestone 2 run. The remaining failures are retrieval misses and "name every cause" answers, not stale names.
 - **Status.** Decided.
 
 ### D38. Demo faults: thin services, manual metrics where a library has a gap
