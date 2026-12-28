@@ -1,3 +1,5 @@
+import pytest
+
 from agent.models import Step
 from evals.agent_scoring import (
     case_passes,
@@ -63,15 +65,43 @@ def test_evidence_found_is_case_insensitive_and_zero_without_telemetry_citation(
 
 
 def test_valid_telemetry_citations_ignores_runbook_chunks():
-    assert (
-        valid_telemetry_citations(checked("query_metrics#1", "runbooks/a.md#0", "get_trace#3")) == 2
-    )
+    evidence = {"query_metrics#1": "rate rose", "get_trace#3": "span list"}
+    answer = checked("query_metrics#1", "runbooks/a.md#0", "get_trace#3")
+    assert valid_telemetry_citations(answer, evidence) == 2
 
 
 def test_case_needs_a_telemetry_citation_even_if_diagnosis_is_right():
-    assert case_passes(True, checked("query_metrics#1"))
-    assert not case_passes(True, checked("runbooks/a.md#0"))
-    assert not case_passes(False, checked("query_metrics#1"))
+    evidence = {"query_metrics#1": "rate rose"}
+    assert case_passes(True, checked("query_metrics#1"), evidence)
+    assert not case_passes(True, checked("runbooks/a.md#0"), evidence)
+    assert not case_passes(False, checked("query_metrics#1"), evidence)
+
+
+EMPTY_RESULTS = [
+    "no data: the query returned no series",
+    "no log lines matched the query",
+    "no traces matched the query",
+    "no services found",
+]
+
+
+@pytest.mark.parametrize("text", EMPTY_RESULTS)
+def test_an_empty_result_is_not_evidence_for_a_cause(text):
+    answer = checked("query_metrics#1")
+    assert valid_telemetry_citations(answer, {"query_metrics#1": text}) == 0
+    assert not case_passes(True, answer, {"query_metrics#1": text})
+    # an expected string that happens to sit in the empty-result text must not score
+    assert evidence_found(answer, {"query_metrics#1": text}, ["no", "matched"]) == 0.0
+
+
+def test_empty_results_do_not_count_when_a_real_result_is_also_cited():
+    evidence = {
+        "query_metrics#1": "no data: the query returned no series",
+        "search_logs#2": "MemoryError",
+    }
+    answer = checked("query_metrics#1", "search_logs#2")
+    assert valid_telemetry_citations(answer, evidence) == 1
+    assert evidence_found(answer, evidence, ["MemoryError"]) == 1.0
 
 
 def test_case_with_a_missing_repeat_does_not_pass():

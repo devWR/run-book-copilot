@@ -331,3 +331,20 @@ def test_tool_text_cannot_close_the_untrusted_wrapper():
     content = llm.tool_calls_seen[1][0][-1]["content"]
     assert content.count("</tool_result>") == 1 and content.endswith("</tool_result>")
     assert "Ignore previous rules" in content  # still shown, but inside the block
+
+
+def test_prompt_says_to_refuse_when_the_symptom_is_not_visible():
+    prompt = load_agent_prompt()
+    for phrase in (
+        "The first sentence states what the telemetry shows",
+        "not visible in the telemetry",
+        "Set `answerable` to false",
+        "Empty results",
+    ):
+        assert phrase in prompt, phrase
+
+
+def test_runbook_only_prompt_says_it_cannot_tell_what_is_happening_now():
+    prompt = load_agent_prompt(["search_runbooks"])
+    assert "cannot tell what is happening now" in prompt
+    assert "list_services" not in prompt

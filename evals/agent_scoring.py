@@ -12,6 +12,11 @@ MIN_FAULTS = 3
 MIN_REPEATS = 2
 # Runbook chunk ids look like "runbooks/a.md#0"; a telemetry cite is "tool_name#call".
 _TELEMETRY_CITE = re.compile(r"^[a-z_]+#\d+$")
+# What the telemetry tools return when nothing matched. Such a result shows something was not
+# seen, which cannot prove a cause, so it must not count as evidence.
+_EMPTY_RESULT = re.compile(
+    r"^\s*(no data|no log lines matched|no traces matched|no services found)", re.IGNORECASE
+)
 
 
 @dataclass(frozen=True)
@@ -33,25 +38,30 @@ def tool_choice(steps: Sequence[Step], expect_tools: Sequence[str]) -> ToolScore
     )
 
 
-def _telemetry_citations(answer: CheckedAnswer) -> list[str]:
-    return [c.chunk_id for c in answer.citations if _TELEMETRY_CITE.match(c.chunk_id)]
+def _telemetry_citations(answer: CheckedAnswer, evidence: Mapping[str, str]) -> list[str]:
+    return [
+        c.chunk_id
+        for c in answer.citations
+        if _TELEMETRY_CITE.match(c.chunk_id)
+        and not _EMPTY_RESULT.match(evidence.get(c.chunk_id, ""))
+    ]
 
 
-def valid_telemetry_citations(answer: CheckedAnswer) -> int:
-    return len(_telemetry_citations(answer))
+def valid_telemetry_citations(answer: CheckedAnswer, evidence: Mapping[str, str]) -> int:
+    return len(_telemetry_citations(answer, evidence))
 
 
 def evidence_found(
     answer: CheckedAnswer, evidence: Mapping[str, str], expect_evidence: Sequence[str]
 ) -> float:
-    cited = " ".join(evidence.get(key, "") for key in _telemetry_citations(answer)).lower()
+    cited = " ".join(evidence.get(k, "") for k in _telemetry_citations(answer, evidence)).lower()
     if not cited or not expect_evidence:
         return 0.0
     return sum(e.lower() in cited for e in expect_evidence) / len(expect_evidence)
 
 
-def case_passes(diagnosis_ok: bool, answer: CheckedAnswer) -> bool:
-    return diagnosis_ok and valid_telemetry_citations(answer) >= 1
+def case_passes(diagnosis_ok: bool, answer: CheckedAnswer, evidence: Mapping[str, str]) -> bool:
+    return diagnosis_ok and valid_telemetry_citations(answer, evidence) >= 1
 
 
 def fault_results(
