@@ -426,6 +426,13 @@ The rule in D32 still keeps 2000 hybrid. Counting the 2 borderline fails as corr
 - **Keep in mind.** For an ambiguous case, a correct answer must name every listed cause and give one way to tell them apart. One confident guess is not enough.
 - **Status.** Decided. Read the cases yourself before you call them hand-checked.
 
+### D36. Demo orders: retry the status update once, and keep admin routes internal
+- **Decision.** After payments answers, orders retries `set_status` once if the pool times out, after a pause (`ORDERS_STATUS_RETRY_BACKOFF_SECONDS`, default 0.1). If it still fails, orders logs `order left pending` with the order id and intended status. A paid order then returns 202 with the order id and status `pending`, so the client does not retry and charge twice. A failed payment still returns 503. The `/admin/fault` routes share the service port and one shared token. Today only the compose file keeps them local, by binding ports to `127.0.0.1`. Any deployment, such as Container Apps, must keep these routes off external ingress.
+- **Alternatives.** Document the orphaned order as known behaviour with no retry. A background job that repairs pending orders. A separate internal port for the admin router.
+- **Why.** The payment is already done, and a pool-exhaustion fault makes a lost update likely. One retry is cheap and the log line makes the remaining case visible. A repair job is too much for a demo system. A 500 would look like a failed checkout to the client.
+- **Keep in mind.** The retry adds load while the pool is exhausted, which matches the pool-exhaustion fault. The admin token protects a local demo, not an exposed service. Nothing in code enforces "no external ingress" yet.
+- **Status.** Decided.
+
 ## Open items
 
 These were not decided. Decide them while you build.
