@@ -610,7 +610,20 @@ The rule in D32 still keeps 2000 hybrid. Counting the 2 borderline fails as corr
   3. **Case wording does not match the fault size (6, `slow_handler`).** The questions say 2 seconds or more; the fault adds about 1 s. Not fixed: changing cases after seeing results is ruled out. Reported as a known limit. It makes cause 1 look larger than a prompt change can repair.
   4. **Invalid model output (1).**
 - **Why this matters for 5b part 2.** Only 14 answers reached the judge, all judged correct. The calibration pool from this run is 14 answers with no incorrect verdicts.
-- **Status.** Measured. The fix round (prompt only, aimed at cause 1, with a small nudge for cause 2) is next.
+- **Status.** Measured. The fix round is in D57.
+
+### D57. The fix round made the score worse, so the prompt change is reverted
+- **Decision.** One prompt-only fix round, then one full re-run with the same settings (record `evals/runs/agent-20261228T210724Z.json`, agent prompt `d5cc5015`, judge prompt `ccb8c2ed`). The result was worse, so the prompt change is reverted (agent prompt back to `4ea58a4a`) and there is no second round, as the 5b spec says.
+- **The change.** Three additions to `agent/prompts/agent.md`: judge the symptom by what the telemetry shows and not by the figures in the question; answer from a runbook rule that matches what was seen, even when one confirming query is empty; after two empty results for one kind of signal, stop looking for it.
+- **Result.** 0 of 5 faults pass (was 2 of 5). 8 of 30 runs passed (was 14). Refusals 18 (was 16). Answerable 12 (was 14), of which 9 judged correct (was 14 of 14). `max_calls` stops 8 (was 7). 3 runs newly passed and 9 newly failed.
+- **Why it did not work.**
+  - The refusals did not go down. The agent still refused as often as before, and slightly more.
+  - Answers built on a runbook rule cited only runbook text. The D50 rule needs a valid telemetry citation, so a correct diagnosis (`slow_handler-2`, repeat 1) still failed.
+  - The looser rules produced wrong answers: 3 of the 12 answered runs were judged incorrect (`payment_errors-1` twice, `slow_handler-1`).
+  - The call-budget sentence did not reduce `max_calls` stops, and `fraud_cache_leak` went from 2 passes to 0.
+- **Not explained.** The same case often flips between its two repeats, so a 30-run score is noisy. The record cannot prove that the prompt caused every drop. The log also shows `find_traces` rejecting an agent-written TraceQL query; that is a tool-description problem and was not touched.
+- **Alternatives.** A second round on tool descriptions, or on the case wording. Both are out of scope: one round only, and cases stay frozen after the first run.
+- **Status.** Decided. D50 stays unmet. The reportable score is 2 of 5 faults (first run). The pool for judge calibration is the answerable runs of both records (26 answers, 23 judged correct and 3 incorrect).
 
 ## Open items
 
