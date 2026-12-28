@@ -3,8 +3,10 @@
 uv run --env-file .env python -m evals.gate [--full] [--prompt-file PATH]
 """
 
+import argparse
 import importlib.metadata
 import json
+import sys
 from collections.abc import Callable, Sequence
 from dataclasses import asdict, dataclass
 from datetime import UTC, datetime
@@ -17,7 +19,7 @@ from azure.core.exceptions import AzureError
 from adapters.azure.llm_client import CallLimitExceeded, LlmClient, ModelOutputError
 from core.index import VectorIndex
 from core.models import SearchHit, SearchMode
-from core.settings import GateThresholdSettings, Settings
+from core.settings import GateThresholdSettings, Settings, load_settings
 from evals.cases import EvalCase, load_cases
 from evals.corpus import corpus_version
 from evals.gate_judges import JudgeError
@@ -256,3 +258,88 @@ def execute(
     }
     print(f"record written to {_write_record(out_dir, now, record)}")
     return exit_code
+
+
+def _read_prompt(path: Path | None) -> tuple[str, str] | None:
+    from rag.answering import load_prompt
+
+    if path is None:
+        return load_prompt(), "rag/prompts/answer.md"
+    try:
+        text = path.read_text(encoding="utf-8")
+    except OSError as e:
+        print(f"gate not run: cannot read the prompt file: {type(e).__name__}")
+        return None
+    if not text.strip():
+        print("gate not run: the prompt file is empty")
+        return None
+    return text, path.name
+
+
+def _client(sdk: Any, settings: Settings, deployment: str, max_calls: int) -> LlmClient:
+    oai = settings.azure_openai
+    return LlmClient(
+        sdk,
+        deployment,
+        oai.embedding_deployment,
+        oai.embedding_dimensions,
+        max_calls=max_calls,
+        temperature=0.0,
+    )
+
+
+def main(argv: Sequence[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--full", action="store_true", help="all 40 cases instead of the smoke set")
+    parser.add_argument(
+        "--prompt-file", type=Path, help="answer prompt to score instead of the live one"
+    )
+    args = parser.parse_args(argv)
+
+    prompt = _read_prompt(args.prompt_file)
+    if prompt is None:
+        return EXIT_INCOMPLETE
+    prompt_text, prompt_source = prompt
+
+    from adapters.azure.llm_client import build_sdk_client
+    from adapters.azure.vector_index import AzureVectorIndex
+    from evals.gate_judges import deepeval_faithfulness, ragas_faithfulness
+    from evals.judge import judge_answer, load_judge_prompt
+
+    settings = load_settings()
+    sdk = build_sdk_client(settings.azure_openai)
+    gate = settings.gate
+    judge = settings.eval.judge_deployment
+    answer_llm = _client(
+        sdk, settings, settings.azure_openai.chat_deployment, gate.answer_max_calls
+    )
+    correctness_llm = _client(sdk, settings, judge, gate.correctness_judge_max_calls)
+    ragas_llm = _client(sdk, settings, judge, gate.ragas_judge_max_calls)
+    deepeval_llm = _client(sdk, settings, judge, gate.deepeval_judge_max_calls)
+    judge_prompt = load_judge_prompt()
+
+    code = EXIT_INCOMPLETE
+    try:
+        code = execute(
+            settings,
+            full=args.full,
+            prompt_text=prompt_text,
+            prompt_source=prompt_source,
+            index=AzureVectorIndex(settings.search, settings.azure_openai.embedding_dimensions),
+            answer_llm=answer_llm,
+            correctness=lambda case, text: judge_answer(case, text, correctness_llm, judge_prompt),
+            ragas=lambda q, a, ctx: ragas_faithfulness(ragas_llm, q, a, ctx),
+            deepeval=lambda q, a, ctx: deepeval_faithfulness(deepeval_llm, q, a, ctx),
+            out_dir=RUNS_DIR,
+            now=datetime.now(UTC),
+        )
+    finally:
+        print(
+            f"llm calls: answers {answer_llm.calls}, correctness {correctness_llm.calls}, "
+            f"ragas {ragas_llm.calls}, deepeval {deepeval_llm.calls}"
+        )
+    return code
+
+
+if __name__ == "__main__":
+    sys.exit(main())

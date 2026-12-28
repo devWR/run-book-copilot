@@ -253,3 +253,18 @@ def test_the_gate_never_writes_to_the_index(full_env, tmp_path):
     index = _Index()
     _run(full_env, tmp_path, index=index)
     assert not index.recreated and not index.dropped and not index.chunks
+
+
+def test_main_exits_2_when_the_prompt_file_is_missing(tmp_path, capsys):
+    from evals.gate import main
+
+    assert main(["--prompt-file", str(tmp_path / "missing.md")]) == 2
+    assert "prompt file" in capsys.readouterr().out
+
+
+def test_main_exits_2_when_the_prompt_file_is_empty(tmp_path, capsys):
+    from evals.gate import main
+
+    empty = tmp_path / "empty.md"
+    empty.write_text("  \n")
+    assert main(["--prompt-file", str(empty)]) == 2
