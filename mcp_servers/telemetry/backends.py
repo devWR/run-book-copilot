@@ -1,0 +1,104 @@
+import re
+from collections.abc import Mapping
+from typing import Any, Literal
+
+import httpx
+
+Backend = Literal["prometheus", "loki", "tempo"]
+
+# One pattern per path, matched in full, so a path cannot smuggle in extra segments.
+_ALLOWED: dict[str, tuple[re.Pattern[str], ...]] = {
+    "prometheus": (
+        re.compile(r"/api/v1/query_range"),
+        re.compile(r"/api/v1/query"),
+        re.compile(r"/api/v1/label/service_name/values"),
+    ),
+    "loki": (re.compile(r"/loki/api/v1/query_range"),),
+    "tempo": (
+        re.compile(r"/api/search"),
+        re.compile(r"/api/traces/[0-9a-fA-F]{16,32}"),
+    ),
+}
+
+# Only these accept a server-side timeout, so the backend stops the query itself.
+_TIMEOUT_PARAM_PATHS = frozenset({"/api/v1/query_range", "/api/v1/query"})
+
+_BACKEND_MESSAGE_CHARS = 300
+
+
+class RefusedRequest(Exception):
+    """The request is outside what this client may send. Raised before any I/O."""
+
+
+class BackendError(Exception):
+    """The message is safe to show a model: no URL, host or key."""
+
+
+class ReadOnlyClient:
+    def __init__(
+        self,
+        base_urls: Mapping[Backend, str],
+        timeout_s: float,
+        transport: httpx.BaseTransport | None = None,
+    ) -> None:
+        self._base_urls: dict[str, str] = dict(base_urls)
+        self._timeout_s = timeout_s
+        self._client = httpx.Client(timeout=timeout_s, follow_redirects=False, transport=transport)
+
+    def send(
+        self,
+        method: str,
+        backend: str,
+        path: str,
+        params: Mapping[str, str | int | float] | None = None,
+    ) -> httpx.Response:
+        if method.upper() != "GET":
+            raise RefusedRequest("only GET requests are allowed")
+        patterns = _ALLOWED.get(backend)
+        base = self._base_urls.get(backend)
+        if patterns is None or base is None:
+            raise RefusedRequest("unknown backend")
+        if not any(p.fullmatch(path) for p in patterns):
+            raise RefusedRequest("path is not on the allowlist")
+
+        query: dict[str, str | int | float] = dict(params or {})
+        if backend == "prometheus" and path in _TIMEOUT_PARAM_PATHS:
+            query.setdefault("timeout", f"{self._timeout_s:g}s")
+
+        try:
+            return self._client.get(base.rstrip("/") + path, params=query)
+        except httpx.TimeoutException:
+            raise BackendError("the backend timed out") from None
+        except httpx.HTTPError:
+            raise BackendError("the backend could not be reached") from None
+
+    def get_json(
+        self,
+        backend: str,
+        path: str,
+        params: Mapping[str, str | int | float] | None = None,
+    ) -> Any:
+        response = self.send("GET", backend, path, params)
+        status = response.status_code
+        if status == 400:
+            raise BackendError(f"the backend rejected the query: {_backend_message(response)}")
+        if 300 <= status < 400:
+            raise BackendError("the backend answered with a redirect, which is not followed")
+        if status >= 400:
+            raise BackendError(f"the backend returned status {status}")
+        try:
+            return response.json()
+        except ValueError:
+            raise BackendError("the backend returned a body that is not JSON") from None
+
+
+def _backend_message(response: httpx.Response) -> str:
+    # Prometheus puts the reason in {"error": ...}; Loki and Tempo answer with plain text.
+    try:
+        body = response.json()
+    except ValueError:
+        body = None
+    text = body.get("error") if isinstance(body, dict) else None
+    if not isinstance(text, str):
+        text = response.text
+    return text.strip()[:_BACKEND_MESSAGE_CHARS] or "no detail given"
