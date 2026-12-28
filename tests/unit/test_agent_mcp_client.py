@@ -98,3 +98,19 @@ def test_repo_servers_start_from_a_plain_shell_environment(full_env):
     plain = {"PATH": "/usr/bin", **full_env}
     for server in settings.mcp_servers:
         assert stdio_params(server, plain).cwd == str(ROOT)
+
+
+def test_refused_http_connection_is_a_plain_error_naming_the_server():
+    from mcp_stubs import free_port
+
+    server = McpServerSettings(
+        name="remote", transport="http", url=f"http://127.0.0.1:{free_port()}/mcp"
+    )
+
+    async def scenario():
+        with anyio.fail_after(20):
+            async with open_toolbox([server], {}, 5):
+                pass
+
+    with pytest.raises(McpConnectError, match="remote"):
+        anyio.run(scenario)

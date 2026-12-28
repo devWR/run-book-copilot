@@ -9,6 +9,7 @@ RUNBOOK_SERVER = "runbook_search"
 TELEMETRY_SERVER = "telemetry"
 MIN_CASES_PER_FAULT = 2
 MIN_FAULTS = 3
+MIN_REPEATS = 2
 # Runbook chunk ids look like "runbooks/a.md#0"; a telemetry cite is "tool_name#call".
 _TELEMETRY_CITE = re.compile(r"^[a-z_]+#\d+$")
 

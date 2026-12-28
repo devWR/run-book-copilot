@@ -61,3 +61,7 @@ def test_max_model_calls_below_two_rejected(tmp_path, full_env):
     path.write_text(text)
     with pytest.raises(SettingsError, match="max_model_calls"):
         load_settings(path, full_env)
+
+
+def test_tool_timeout_is_configured(full_env):
+    assert load_settings(TOML, full_env).agent.tool_timeout_s == 30

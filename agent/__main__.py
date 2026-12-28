@@ -40,6 +40,10 @@ def main(argv: Sequence[str] | None = None, env: Mapping[str, str] | None = None
     except McpConnectError as exc:
         print(str(exc), file=sys.stderr)
         return 1
+    except Exception as exc:
+        # Type only: provider errors carry endpoints and request details.
+        print(f"run failed: {type(exc).__name__}", file=sys.stderr)
+        return 1
 
     print(format_steps(result))
     answer = result.answer

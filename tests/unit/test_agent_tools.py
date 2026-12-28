@@ -78,3 +78,13 @@ def test_session_exception_becomes_error_outcome_with_type_only():
 def test_is_error_result_is_flagged():
     outcome = run(registry(a=(FakeSession("bad query", is_error=True), ["x"])).call("x", {}))
     assert outcome.is_error and outcome.text == "bad query"
+
+
+def test_a_tool_call_that_never_returns_times_out_as_an_error_result():
+    class Hanging(FakeSession):
+        async def call_tool(self, name, arguments):
+            await anyio.sleep(30)
+
+    reg = ToolRegistry({"a": (Hanging(), [tool("x")])}, tool_timeout_s=0.1)
+    outcome = run(reg.call("x", {}))
+    assert outcome.is_error and "TimeoutError" in outcome.text

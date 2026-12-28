@@ -67,3 +67,18 @@ def test_comparison_lists_each_fault_with_and_without_telemetry():
     text = format_comparison(agent, base)
     assert "f1" in text and "f2" in text
     assert "1/1" in text and "0/1" in text
+
+
+def test_comparison_uses_the_diagnosis_not_the_telemetry_rule():
+    # a baseline has no telemetry tools, so its runs can never "pass"; its diagnosis still counts
+    agent = [rec("f1-1", "f1", 0, True)]
+    base = [rec("f1-1", "f1", 0, False, baseline=True)]
+    base[0].diagnosis_ok = True
+    text = format_comparison(agent, base)
+    assert "1/1" in text and "0/1" not in text
+
+
+def test_one_repeat_never_counts_as_the_milestone():
+    one = [r for r in passing_faults() if r.repeat == 0]
+    text = format_report(one, repeats=1).lower()
+    assert "milestone not met" in text and "2 repeats" in text

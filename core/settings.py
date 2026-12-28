@@ -105,6 +105,7 @@ class AgentSettings(_Strict):
     token_budget: int = Field(gt=0)
     max_tool_result_chars: int = Field(gt=0)
     connect_timeout_s: float = Field(gt=0)
+    tool_timeout_s: float = Field(gt=0, default=30)
 
 
 class McpServerSettings(_Strict):

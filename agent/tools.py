@@ -2,6 +2,8 @@ from collections.abc import Mapping
 from dataclasses import dataclass
 from typing import Any, Protocol
 
+import anyio
+
 
 class ToolConflict(RuntimeError):
     pass
@@ -24,7 +26,10 @@ class ToolBox(Protocol):
 class ToolRegistry:
     """Merges the tools of several MCP sessions into one list and routes each call back."""
 
-    def __init__(self, servers: Mapping[str, tuple[Any, list[Any]]]) -> None:
+    def __init__(
+        self, servers: Mapping[str, tuple[Any, list[Any]]], tool_timeout_s: float = 30.0
+    ) -> None:
+        self._timeout = tool_timeout_s
         self._owner: dict[str, tuple[str, Any]] = {}
         self.specs: list[dict[str, Any]] = []
         for server, (session, tools) in servers.items():
@@ -54,7 +59,9 @@ class ToolRegistry:
         if owner is None:
             return ToolOutcome(f"unknown tool {name!r}", True)
         try:
-            result = await owner[1].call_tool(name, arguments)
+            # A server that never answers would hold the run, and a fault, open for good.
+            with anyio.fail_after(self._timeout):
+                result = await owner[1].call_tool(name, arguments)
         except Exception as exc:
             # The message of a transport error can carry a URL, so only the type is passed on.
             return ToolOutcome(f"tool call failed: {type(exc).__name__}", True)

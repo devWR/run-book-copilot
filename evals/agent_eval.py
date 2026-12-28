@@ -125,6 +125,37 @@ def _score(
     )
 
 
+def _clear(
+    fault: Fault,
+    stack: Stack,
+    set_load: Callable[[str], None],
+    clear_wait: Callable[[Fault], object],
+) -> list[str]:
+    """Each step is tried on its own: a failed fault-off must not leave peak load running."""
+    problems: list[str] = []
+
+    def attempt(name: str, action: Callable[[], object], tries: int) -> None:
+        error = ""
+        for _ in range(tries):
+            try:
+                action()
+                return
+            except Exception as exc:
+                error = type(exc).__name__
+        problems.append(f"{fault.switch}: {name} failed ({error})")
+
+    attempt("fault off", lambda: stack.set_fault(fault.service, None), tries=2)
+    attempt("load reset", lambda: set_load("normal"), tries=2)
+    try:
+        if clear_wait(fault) is False:
+            problems.append(f"{fault.switch}: did not clear in time")
+    except Exception as exc:
+        problems.append(f"{fault.switch}: clear check failed ({type(exc).__name__})")
+    for problem in problems:
+        print(f"could not clear fault: {problem}", file=sys.stderr)
+    return problems
+
+
 def run_eval(
     cases: Sequence[AgentCase],
     repeats: int,
@@ -137,43 +168,47 @@ def run_eval(
     judge: Callable[[AgentCase, str], Verdict],
     clear_wait: Callable[[Fault], object],
     baseline: bool = False,
+    sink: list[RunRecord] | None = None,
 ) -> list[RunRecord]:
+    # `sink` receives each record as it is made, so an interrupt does not lose finished runs.
+    records = sink if sink is not None else []
     # One switch-on per fault, not per case: settling and clearing take minutes each.
     grouped: dict[str, list[AgentCase]] = defaultdict(list)
     for case in cases:
         grouped[case.fault].append(case)
-    records: list[RunRecord] = []
-    clear_errors: list[str] = []
     for switch, group in grouped.items():
         fault = faults[switch]
+        problems: list[str] = []
         try:
-            stack.set_fault(fault.service, fault.switch)
-            set_load(fault.load_profile)
-            settled = settle(fault)
+            setup_error = "not settled"
+            settled = False
+            try:
+                stack.set_fault(fault.service, fault.switch)
+                set_load(fault.load_profile)
+                settled = settle(fault)
+            except Exception as exc:
+                setup_error = f"setup: {type(exc).__name__}"
             for case in group:
                 for repeat in range(repeats):
                     if not settled:
-                        records.append(_failed(case, repeat, baseline, "not settled"))
+                        records.append(_failed(case, repeat, baseline, setup_error))
                         continue
                     try:
+                        # The fault 4 switch lives in process memory and is lost when payments
+                        # restarts, which that fault causes. Setting it again is harmless.
+                        stack.set_fault(fault.service, fault.switch)
                         result = run_one(case)
+                        records.append(_score(case, repeat, baseline, result, judge))
                     except CallLimitExceeded:
                         records.append(_failed(case, repeat, baseline, "call limit"))
                     except Exception as exc:
                         # Type only: the text of a provider error can carry endpoints or keys.
                         records.append(_failed(case, repeat, baseline, type(exc).__name__))
-                    else:
-                        records.append(_score(case, repeat, baseline, result, judge))
         finally:
-            try:
-                stack.set_fault(fault.service, None)
-                set_load("normal")
-                clear_wait(fault)
-            except Exception as exc:
-                clear_errors.append(f"{switch}: {type(exc).__name__}")
-                print(f"could not clear fault {switch}: {type(exc).__name__}", file=sys.stderr)
-    if clear_errors:
-        raise EvalCleanupError(records, clear_errors)
+            problems = _clear(fault, stack, set_load, clear_wait)
+        if problems:
+            # Later faults would be scored on a stack that still carries this one.
+            raise EvalCleanupError(records, problems)
     return records
 
 
@@ -237,6 +272,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         print("no cases selected", file=sys.stderr)
         return 2
 
+    faults_by_switch = {f.switch: f for f in faults}
     stack = StackClient(StackUrls.from_env(os.environ), token)
     oai = settings.azure_openai
     judge_llm = LlmClient(
@@ -272,12 +308,21 @@ def main(argv: Sequence[str] | None = None) -> int:
             case.question, "easy", case.expect_diagnosis, text, judge_llm, judge_prompt
         )
 
+    first = faults_by_switch[cases[0].fault]
+    if clear_wait(first) is False:
+        print(
+            f"the stack is not quiet before fault {first.switch}; clear it first", file=sys.stderr
+        )
+        return 1
+
     records: list[RunRecord] = []
+    code = 0
+    prompt = load_agent_prompt()
     try:
-        records = run_eval(
+        run_eval(
             cases,
             args.repeats,
-            faults={f.switch: f for f in faults},
+            faults=faults_by_switch,
             stack=stack,
             set_load=set_load_profile,
             settle=settle,
@@ -285,31 +330,30 @@ def main(argv: Sequence[str] | None = None) -> int:
             judge=judge,
             clear_wait=clear_wait,
             baseline=args.baseline,
+            sink=records,
         )
     except EvalCleanupError as exc:
-        records = exc.records
         print(str(exc), file=sys.stderr)
+        code = 1
     finally:
         stack.close()
-
-    prompt = load_agent_prompt()
-    path = write_record(
-        records,
-        {
-            "chat_deployment": oai.chat_deployment,
-            "judge_deployment": settings.eval.judge_deployment,
-            "prompt_version": prompt_version(prompt),
-            "corpus_version": corpus_version(settings.ingestion.corpus_dir),
-            "agent_settings": settings.agent.model_dump(),
-            "repeats": args.repeats,
-            "baseline": args.baseline,
-        },
-        args.baseline,
-        RUNS_DIR,
-    )
+        path = write_record(
+            records,
+            {
+                "chat_deployment": oai.chat_deployment,
+                "judge_deployment": settings.eval.judge_deployment,
+                "prompt_version": prompt_version(prompt),
+                "corpus_version": corpus_version(settings.ingestion.corpus_dir),
+                "agent_settings": settings.agent.model_dump(),
+                "repeats": args.repeats,
+                "baseline": args.baseline,
+            },
+            args.baseline,
+            RUNS_DIR,
+        )
+        print(f"run record: {path}")
     print(format_report(records, args.repeats))
-    print(f"\nrun record: {path}")
-    return 0
+    return code
 
 
 if __name__ == "__main__":

@@ -53,7 +53,8 @@ def good_result() -> AgentResult:
 class Env:
     """Records every collaborator call in one list so ordering can be asserted."""
 
-    def __init__(self, run_one=None, settled=True, fail_clear=False, verdict=True):
+    def __init__(self, run_one=None, settled=True, fail_clear=False, verdict=True, clear_ok=True):
+        self.clear_ok = clear_ok
         self.log: list = []
         self._run_one, self._settled = run_one, settled
         self._fail_clear, self._verdict = fail_clear, verdict
@@ -72,6 +73,7 @@ class Env:
 
     def clear_wait(self, fault):
         self.log.append(("cleared", fault.switch))
+        return self.clear_ok
 
     def run_one(self, case):
         self.log.append(("run", case.id))
@@ -81,7 +83,7 @@ class Env:
         self.log.append(("judge", case.id))
         return Verdict(reason="r", correct=self._verdict)
 
-    def run(self, cases, repeats=2):
+    def run(self, cases, repeats=2, sink=None, baseline=False):
         return run_eval(
             cases,
             repeats,
@@ -92,6 +94,8 @@ class Env:
             run_one=self.run_one,
             judge=self.judge,
             clear_wait=self.clear_wait,
+            sink=sink,
+            baseline=baseline,
         )
 
 
@@ -103,7 +107,11 @@ def test_cases_are_grouped_by_fault_and_fault_is_switched_once():
     records = env.run(mixed, repeats=1)
     on = [e for e in env.log if e[0] == "fault" and e[2] is not None]
     off = [e for e in env.log if e[0] == "fault" and e[2] is None]
-    assert [e[2] for e in on] == ["slow_query", "fraud_cache_leak"] and len(off) == 2
+    assert [e[2] for e in on][0] == "slow_query" and set(e[2] for e in on) == {
+        "slow_query",
+        "fraud_cache_leak",
+    }
+    assert len(off) == 2
     assert len(records) == 6
 
 
@@ -225,3 +233,88 @@ def test_run_record_file_has_metadata_and_no_endpoint_or_key(tmp_path, full_env)
         assert value not in text
     baseline = write_record(records, {}, True, tmp_path)
     assert baseline.name.endswith("-baseline.json")
+
+
+def test_judge_failure_is_a_failed_run_not_a_lost_eval():
+    env = Env()
+
+    def bad_judge(case, text):
+        raise RuntimeError("429 for https://oai.example.com")
+
+    env.judge = bad_judge
+    records = env.run(cases_for("slow_query", per=1), repeats=1)
+    assert records[0].error == "RuntimeError" and not records[0].passed
+    assert "oai.example.com" not in json.dumps(records[0].__dict__, default=str)
+
+
+def test_setup_error_fails_that_faults_runs_and_the_eval_goes_on():
+    env = Env()
+    original = env.settle
+
+    def settle(fault):
+        if fault.switch == "slow_query":
+            raise ConnectionError("prometheus down")
+        return original(fault)
+
+    env.settle = settle
+    records = env.run(cases_for("slow_query", "fraud_cache_leak", per=1), repeats=1)
+    by_fault = {r.fault: r for r in records}
+    assert by_fault["slow_query"].error == "setup: ConnectionError"
+    assert by_fault["fraud_cache_leak"].error is None
+    assert ("fault", "orders", None) in env.log
+
+
+def test_records_reach_the_sink_even_when_interrupted():
+    calls = {"n": 0}
+
+    def interrupt_second(case):
+        calls["n"] += 1
+        if calls["n"] == 2:
+            raise KeyboardInterrupt
+        return good_result()
+
+    sink: list = []
+    with pytest.raises(KeyboardInterrupt):
+        Env(run_one=interrupt_second).run(cases_for("slow_query", per=2), repeats=1, sink=sink)
+    assert len(sink) == 1
+
+
+def test_cleanup_steps_are_attempted_independently():
+    env = Env(fail_clear=True)
+    with pytest.raises(EvalCleanupError):
+        env.run(cases_for("slow_query", per=1), repeats=1)
+    assert ("load", "normal") in env.log and ("cleared", "slow_query") in env.log
+
+
+def test_clear_is_retried_once():
+    env = Env()
+    attempts = {"n": 0}
+    original = env.set_fault
+
+    def flaky(service, name):
+        if name is None:
+            attempts["n"] += 1
+            if attempts["n"] == 1:
+                raise RuntimeError("blip")
+        original(service, name)
+
+    env.set_fault = flaky
+    records = env.run(cases_for("slow_query", per=1), repeats=1)
+    assert len(records) == 1 and attempts["n"] == 2
+
+
+def test_a_fault_that_did_not_clear_stops_the_eval_before_the_next_fault():
+    env = Env(clear_ok=False)
+    with pytest.raises(EvalCleanupError) as caught:
+        env.run(cases_for("slow_query", "fraud_cache_leak", per=1), repeats=1)
+    assert {r.fault for r in caught.value.records} == {"slow_query"}
+    assert not [e for e in env.log if e == ("settle", "fraud_cache_leak")]
+
+
+def test_fault_is_re_armed_before_every_run():
+    # fault 4 switches itself off when payments restarts, so one switch-on is not enough
+    env = Env()
+    env.run(cases_for("fraud_cache_leak", per=2), repeats=2)
+    runs = [i for i, e in enumerate(env.log) if e[0] == "run"]
+    for i in runs:
+        assert env.log[i - 1] == ("fault", "payments", "fraud_cache_leak")

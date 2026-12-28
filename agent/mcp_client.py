@@ -42,9 +42,18 @@ def http_headers(server: McpServerSettings, env: Mapping[str, str]) -> dict[str,
     return {"Authorization": f"Bearer {token}"}
 
 
+def _leaf_name(exc: BaseException) -> str:
+    while isinstance(exc, BaseExceptionGroup) and exc.exceptions:
+        exc = exc.exceptions[0]
+    return type(exc).__name__
+
+
 @asynccontextmanager
 async def open_toolbox(
-    servers: Sequence[McpServerSettings], env: Mapping[str, str], connect_timeout_s: float
+    servers: Sequence[McpServerSettings],
+    env: Mapping[str, str],
+    connect_timeout_s: float,
+    tool_timeout_s: float = 30.0,
 ) -> AsyncIterator[ToolRegistry]:
     # Closed by hand, not with `async with`: a transport's task group wraps an exception that
     # passes through it in an ExceptionGroup, and callers need the plain error.
@@ -72,14 +81,28 @@ async def open_toolbox(
                     tools = (await session.list_tools()).tools
             except McpConnectError:
                 raise
-            except Exception as exc:
+            except (KeyboardInterrupt, SystemExit):
+                raise
+            except BaseException as exc:
+                # A transport reports its real error only when its task group exits, and until
+                # then this task just sees a cancellation. Closing the stack surfaces the error.
+                cause: BaseException = exc
+                try:
+                    await stack.aclose()
+                except Exception as closed:
+                    cause = closed
                 raise McpConnectError(
-                    f"could not connect to MCP server {server.name}: {type(exc).__name__}"
+                    f"could not connect to MCP server {server.name}: {_leaf_name(cause)}"
                 ) from None
             connected[server.name] = (session, tools)
-        registry = ToolRegistry(connected)
+        registry = ToolRegistry(connected, tool_timeout_s)
     except BaseException:
-        await stack.aclose()
+        try:
+            await stack.aclose()
+        except Exception:
+            # The transport's own close error (an ExceptionGroup) must not replace the error
+            # that is already on its way out.
+            pass
         raise
     try:
         yield registry

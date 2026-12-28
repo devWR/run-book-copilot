@@ -39,9 +39,10 @@ agent_judge_max_calls = 100
 
 [agent]
 max_model_calls = 8          # 7 with tools, the last one is the final answer without tools
-token_budget = 40000         # first guess, retuned from live runs
+token_budget = 40000         # first guess, to be retuned from live runs
 max_tool_result_chars = 6000 # below the server cap of 8000 on purpose
 connect_timeout_s = 20
+tool_timeout_s = 30
 
 [[mcp_servers]]
 name = "runbook_search"

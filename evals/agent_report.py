@@ -11,7 +11,7 @@ from dataclasses import fields
 from pathlib import Path
 
 from evals.agent_eval import RunRecord
-from evals.agent_scoring import fault_results, milestone_met
+from evals.agent_scoring import MIN_REPEATS, fault_results, milestone_met
 
 
 def _mark(r: RunRecord) -> str:
@@ -47,11 +47,14 @@ def format_report(records: Sequence[RunRecord], repeats: int) -> str:
     by_fault = fault_results({k: [r.passed for r in v] for k, v in grouped.items()}, repeats)
     lines.append("")
     lines += [f"fault {name}: {'pass' if ok else 'fail'}" for name, ok in by_fault.items()]
-    verdict = "milestone met" if milestone_met(by_fault) else "milestone not met"
+    met = milestone_met(by_fault) and repeats >= MIN_REPEATS
     lines.append(
-        f"{verdict}: {sum(by_fault.values())} of {len(by_fault)} faults pass "
+        f"{'milestone met' if met else 'milestone not met'}: "
+        f"{sum(by_fault.values())} of {len(by_fault)} faults pass "
         f"(needs 3 of 5, each with 2 of 3 cases passing in all {repeats} repeats)"
     )
+    if repeats < MIN_REPEATS:
+        lines.append(f"the rule needs at least {MIN_REPEATS} repeats; this run used {repeats}")
     stops = Counter(r.stop_reason for r in records)
     lines.append("stop reasons: " + ", ".join(f"{k} {v}" for k, v in sorted(stops.items())))
     lines.append("the diagnosis judge is uncalibrated (D14)")
@@ -62,12 +65,14 @@ def format_comparison(agent: Sequence[RunRecord], baseline: Sequence[RunRecord])
     def tally(records: Sequence[RunRecord]) -> dict[str, tuple[int, int]]:
         out: dict[str, list[int]] = defaultdict(lambda: [0, 0])
         for r in records:
-            out[r.fault][0] += r.passed
+            # A baseline has no telemetry tools and cannot meet the telemetry citation rule, so the
+            # comparison is about the diagnosis only.
+            out[r.fault][0] += r.diagnosis_ok
             out[r.fault][1] += 1
         return {k: (v[0], v[1]) for k, v in out.items()}
 
     full, base = tally(agent), tally(baseline)
-    lines = ["fault                 runs passed with telemetry   runbook search only"]
+    lines = ["fault                 runs diagnosed correctly: with telemetry   runbook search only"]
     for fault in sorted(set(full) | set(base)):
         a, b = full.get(fault, (0, 0)), base.get(fault, (0, 0))
         lines.append(f"{fault:<21} {a[0]}/{a[1]:<26} {b[0]}/{b[1]}")

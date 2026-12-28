@@ -40,7 +40,10 @@ async def run_question(
         raise ValueError("no MCP servers configured")
     # Connect per run: no session outlives the question, so no state leaks between runs.
     async with open_toolbox(
-        chosen, os.environ if env is None else env, settings.agent.connect_timeout_s
+        chosen,
+        os.environ if env is None else env,
+        settings.agent.connect_timeout_s,
+        settings.agent.tool_timeout_s,
     ) as toolbox:
         return await run_agent(
             question,

@@ -52,7 +52,7 @@ def test_servers_filter_keeps_only_named_servers(settings, monkeypatch):
     seen = []
 
     @asynccontextmanager
-    async def fake_open(servers, env, timeout):
+    async def fake_open(servers, env, timeout, tool_timeout):
         seen.append([s.name for s in servers])
         yield Box()
 
@@ -109,3 +109,13 @@ def test_cli_prints_steps_answer_and_stop_reason(monkeypatch, capsys, full_env):
     assert cli.main(["q"], env=full_env) == 0
     out = capsys.readouterr().out
     assert "max_calls" in out and "900" in out and "no valid citation" in out
+
+
+def test_cli_any_other_failure_exits_1_with_the_type_only(monkeypatch, capsys, full_env):
+    async def boom(*a, **k):
+        raise RuntimeError("401 from https://oai.example.com key=SECRET")
+
+    monkeypatch.setattr(cli, "run_question", boom)
+    assert cli.main(["q"], env=full_env) == 1
+    err = capsys.readouterr().err
+    assert "RuntimeError" in err and "SECRET" not in err and "oai.example.com" not in err
