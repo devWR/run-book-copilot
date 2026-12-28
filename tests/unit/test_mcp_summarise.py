@@ -487,7 +487,10 @@ def test_more_than_three_root_causes_are_capped_slowest_first_with_a_count():
 
 def test_exactly_three_root_causes_have_no_more_suffix():
     spans = [_span(i, i * 10, **_ERR) for i in range(1, 4)]
-    assert "more" not in _errors_line(summarise_trace(_trace(spans), L))
+    assert _errors_line(summarise_trace(_trace(spans), L)) == (
+        "errors: orders op3 -> error (30 ms); orders op2 -> error (20 ms); "
+        "orders op1 -> error (10 ms)"
+    )
 
 
 def _detail(**extra):
@@ -608,3 +611,22 @@ def test_group_line_never_repeats_in_the_block():
     shown = group.rsplit(": ", 1)[1]
     block = out.split("newest lines:")[1].strip().splitlines()
     assert shown not in block and len(block) == 2
+
+
+def test_error_span_that_is_its_own_parent_is_still_named():
+    spans = [_span(1, 5, parentSpanId="s1", **_ERR)]
+    assert _errors_line(summarise_trace(_trace(spans), L)) == "errors: orders op1 -> error (5 ms)"
+
+
+def test_error_parent_cycle_still_names_the_spans_in_it():
+    spans = [_span(1, 5, parentSpanId="s2", **_ERR), _span(2, 9, parentSpanId="s1", **_ERR)]
+    assert _errors_line(summarise_trace(_trace(spans), L)) == (
+        "errors: orders op2 -> error (9 ms); orders op1 -> error (5 ms)"
+    )
+
+
+def test_error_span_name_is_cut_at_the_line_limit():
+    spans = [{**_span(1, 5, **_ERR), "name": "y" * 1000}]
+    line = _errors_line(summarise_trace(_trace(spans), L))
+    assert "y" * 300 in line and "y" * 301 not in line
+    assert "...[cut 700 chars]" in line

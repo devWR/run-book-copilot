@@ -331,7 +331,13 @@ def _root_cause_errors(spans: list[tuple[str, dict]], by_id: dict) -> list[tuple
     for _, span in spans:
         parent_id = span.get("parentSpanId")
         # A send span only mirrors its handler's status, so it must not hide the handler as a cause.
-        if _status(span) == "error" and parent_id in by_id and not _is_noise(span):
+        is_own_parent = parent_id == span.get("spanId")
+        if (
+            _status(span) == "error"
+            and parent_id in by_id
+            and not is_own_parent
+            and not _is_noise(span)
+        ):
             has_error_child.add(parent_id)
     causes = []
     for service, span in spans:
@@ -341,6 +347,9 @@ def _root_cause_errors(spans: list[tuple[str, dict]], by_id: dict) -> list[tuple
         if _is_noise(span) and parent and _status(parent[1]) == "error":
             continue
         causes.append((service, span))
+    if not causes:
+        # A parent cycle of errors leaves no leaf, but the header must still name the errors.
+        causes = [(svc, s) for svc, s in spans if _status(s) == "error"]
     causes.sort(key=lambda s: _duration_ms(s[1]), reverse=True)
     return causes
 
@@ -371,7 +380,8 @@ def summarise_trace(trace: dict, limits: Limits) -> str:
     causes = _root_cause_errors(spans, by_id)
     if causes:
         shown = [
-            f"{svc} {s.get('name', '?')} -> {_error_detail(s)} ({_fmt(_duration_ms(s))} ms)"
+            f"{svc} {_cut_line(str(s.get('name', '?')), limits.max_log_line_chars)} "
+            f"-> {_error_detail(s)} ({_fmt(_duration_ms(s))} ms)"
             for svc, s in causes[:_MAX_ERROR_SPANS]
         ]
         if len(causes) > _MAX_ERROR_SPANS:

@@ -18,8 +18,8 @@ from mcp_servers.telemetry.server import create_server
 NOW = 1_700_000_000.0
 
 
-def call(client, tool, args=None, limits=None):
-    server = create_server(client, limits or Limits(), clock=lambda: NOW)
+def call(client, tool, args=None, limits=None, clock=None):
+    server = create_server(client, limits or Limits(), clock=clock or (lambda: NOW))
 
     async def run():
         async with Client(server) as mcp_client:
@@ -242,5 +242,14 @@ def test_search_logs_reports_age_from_the_server_clock():
     ts = int((NOW - 7) * 1e9)
     lines = [(ts, "waiting for a database connection")]
     client = make_client(lambda r: httpx.Response(200, json=loki_streams(({"a": "b"}, lines))))
-    out = text(call(client, "search_logs", {"query": '{a="b"}'}))
+    ticks = []
+
+    def advancing_clock():
+        ticks.append(None)
+        return NOW + 1000 * (len(ticks) - 1)
+
+    out = text(call(client, "search_logs", {"query": '{a="b"}'}, clock=advancing_clock))
+    # A second clock() call for the age would move it by 1000 s and change this output.
     assert "newest 7 s ago" in out
+    assert len(ticks) == 1
+    assert int(client.seen[0].url.params["end"]) == int(NOW * 1e9)
