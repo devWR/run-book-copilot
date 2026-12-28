@@ -99,7 +99,12 @@ def create_server(
         lookback_minutes: int = limits.default_lookback_minutes,
         limit: int | None = None,
     ) -> str:
-        """Search logs with LogQL over a recent window, newest first, grouped by message."""
+        """Search logs with LogQL over a recent window, newest first, grouped by message.
+
+        The query must start with a stream selector in braces, then optional filters, for
+        example {service_name="orders"} |= "timeout". Plain words or a quoted string alone are
+        a syntax error. Get service names from list_services.
+        """
         query = limits.query(query)
         count, clamped = limits.clamp(limit, limits.max_log_lines, limits.default_log_limit)
         _, start, end = window(lookback_minutes)
@@ -129,7 +134,11 @@ def create_server(
         lookback_minutes: int = limits.default_lookback_minutes,
         limit: int | None = None,
     ) -> str:
-        """Find traces with TraceQL over a recent window, for example slow or failing requests."""
+        """Find traces with TraceQL over a recent window, for example slow or failing requests.
+
+        The query is a span filter in braces, for example
+        { resource.service.name = "orders" && duration > 500ms }.
+        """
         query = limits.query(query)
         count, clamped = limits.clamp(limit, limits.max_traces, limits.default_trace_limit)
         _, start, end = window(lookback_minutes)
