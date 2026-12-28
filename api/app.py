@@ -39,7 +39,9 @@ async def lifespan(_: FastAPI) -> AsyncIterator[None]:
     await anyio.to_thread.run_sync(flush_tracing, _FLUSH_TIMEOUT_S)
 
 
-app = FastAPI(title="Runbook Copilot", lifespan=lifespan)
+# FastAPI's own spans would start a second trace per request and trace /health; the question
+# span is the one trace.
+app = FastAPI(title="Runbook Copilot", lifespan=lifespan, telemetry={"tracing": False})
 
 
 class ChatRequest(BaseModel):

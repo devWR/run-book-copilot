@@ -121,11 +121,7 @@ def _by_name(spans) -> dict:
 
 
 def _tree(spans) -> list[tuple[str, str | None]]:
-    # FastAPI makes its own "POST /chat" spans, in a trace of their own.
-    root = next(s for s in spans.get_finished_spans() if s.name == "chat_request")
-    finished = [
-        s for s in spans.get_finished_spans() if s.context.trace_id == root.context.trace_id
-    ]
+    finished = spans.get_finished_spans()
     names = {s.context.span_id: s.name for s in finished}
     ordered = sorted(finished, key=lambda s: s.start_time)
     return [(s.name, names.get(s.parent.span_id) if s.parent else None) for s in ordered]
@@ -350,3 +346,13 @@ def test_lifespan_needs_no_environment(monkeypatch, fresh_tracing):
     monkeypatch.delenv("OTEL_EXPORTER_OTLP_TRACES_ENDPOINT", raising=False)
     with TestClient(app) as client:
         assert client.get("/health").status_code == 200
+
+
+def test_one_chat_request_exports_one_trace(chat, spans):
+    chat(_llm([GOOD]), _index([_row()]))
+    assert len({s.context.trace_id for s in spans.get_finished_spans()}) == 1
+
+
+def test_health_exports_no_spans(spans):
+    assert TestClient(app).get("/health").status_code == 200
+    assert spans.get_finished_spans() == ()
