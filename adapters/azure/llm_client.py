@@ -17,6 +17,19 @@ class ModelOutputError(RuntimeError):
     pass
 
 
+def _strict_schema(node: Any) -> Any:
+    """Structured outputs in strict mode need every object closed and every property required."""
+    if isinstance(node, list):
+        return [_strict_schema(n) for n in node]
+    if not isinstance(node, dict):
+        return node
+    out = {k: _strict_schema(v) for k, v in node.items()}
+    if out.get("type") == "object" and "properties" in out:
+        out["additionalProperties"] = False
+        out["required"] = list(out["properties"])
+    return out
+
+
 def build_sdk_client(settings: AzureOpenAISettings) -> openai.AzureOpenAI:
     # AWS: Amazon Bedrock (Claude for chat, Titan for embeddings)
     return openai.AzureOpenAI(
@@ -86,28 +99,36 @@ class LlmClient:
         kwargs: dict[str, Any] = {}
         if tools:
             kwargs = {"tools": tools, "parallel_tool_calls": True}
-        try:
-            completion = self._sdk.chat.completions.parse(
-                messages=messages,
-                model=self._chat_deployment,
-                response_format=response_model,
-                temperature=self._temperature,
-                **kwargs,
-            )
-        except (
-            ValidationError,
-            openai.LengthFinishReasonError,
-            openai.ContentFilterFinishReasonError,
-        ) as e:
-            raise ModelOutputError(f"model output did not parse: {type(e).__name__}") from e
-        message = completion.choices[0].message
+        # create(), not parse(): parse() only accepts strict tool schemas, and MCP tool schemas
+        # are not strict. The answer is validated with pydantic below instead.
+        completion = self._sdk.chat.completions.create(
+            messages=messages,
+            model=self._chat_deployment,
+            response_format={
+                "type": "json_schema",
+                "json_schema": {
+                    "name": response_model.__name__,
+                    "strict": True,
+                    "schema": _strict_schema(response_model.model_json_schema()),
+                },
+            },
+            temperature=self._temperature,
+            **kwargs,
+        )
+        choice = completion.choices[0]
+        message = choice.message
         calls = tuple(
             ToolCall(id=c.id, name=c.function.name, arguments=c.function.arguments)
             for c in (message.tool_calls or [])
         )
-        parsed = None if calls else message.parsed
-        if not calls and parsed is None:
-            raise ModelOutputError("model returned neither tool calls nor a parsed answer")
+        parsed = None
+        if not calls:
+            if choice.finish_reason in ("length", "content_filter") or not message.content:
+                raise ModelOutputError(f"model returned no usable answer: {choice.finish_reason}")
+            try:
+                parsed = response_model.model_validate_json(message.content)
+            except ValidationError as e:
+                raise ModelOutputError("model output did not parse: ValidationError") from e
         usage = getattr(completion, "usage", None)
         wire: dict[str, Any] = {"role": "assistant", "content": message.content}
         if calls:
