@@ -5,6 +5,8 @@ from pydantic import BaseModel
 from evals.cases import EvalCase
 
 PROMPT_PATH = Path(__file__).parent / "prompts" / "judge.md"
+# Tuning judge.md would silently move the gate and retrieval scores; the agent eval tunes a copy.
+AGENT_PROMPT_PATH = Path(__file__).parent / "prompts" / "agent_judge.md"
 
 
 class Verdict(BaseModel):
@@ -15,6 +17,10 @@ class Verdict(BaseModel):
 
 def load_judge_prompt() -> str:
     return PROMPT_PATH.read_text(encoding="utf-8")
+
+
+def load_agent_judge_prompt() -> str:
+    return AGENT_PROMPT_PATH.read_text(encoding="utf-8")
 
 
 def judge_text(question: str, kind: str, reference: str, answer: str, llm, prompt: str) -> Verdict:
