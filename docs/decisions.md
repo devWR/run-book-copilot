@@ -637,6 +637,23 @@ The rule in D32 still keeps 2000 hybrid. Counting the 2 borderline fails as corr
   - The agent judge prompt passes the type `"easy"`, so the rules for the "ambiguous" type in the copied prompt never fire.
 - **Status.** Decided. The gate's correctness judge (`judge.md`) stays uncalibrated.
 
+### D59. Container Apps as two Bicep files, written but not deployed
+- **Decision.**
+  - `infra/foundation.bicep` makes the shared base (log workspace, registry, Key Vault, one user-assigned managed identity, the environment, role assignments). `infra/apps.bicep` reads it with `existing` and makes eight apps and three manual jobs (`ingestion`, `loadgen`, `fault`) through two modules. Two new images (`api`, `ingestion`) and `scripts/build_images.sh` go with them.
+  - Only `api` has external ingress, limited to a required, non-empty `allowedIpRanges`, because `/chat` has no authentication. Everything else, Grafana and the fault routes included, is internal (D36). The MCP servers stay internal because their HTTP port has no authentication (D40, still open).
+  - Faults and load run as manual jobs inside the environment. The `fault` job posts to `/admin/fault` with the token from Key Vault; it does not use `run_fault`, which restarts the load generator through `docker compose`.
+  - One shared managed identity pulls images and reads every secret. A fifth vault secret, `orders-database-url`, holds the whole URL because a container app cannot build a value from a secret.
+  - `main.bicep` is unchanged: a refactor of the live resources cannot be proved identical without a what-if.
+- **Alternatives.** One `main.bicep` with a `deployApps` flag. One deploy with placeholder images, then image updates from the CLI (the template and the live apps drift). A temporary external ingress for faults (breaks D36). Per-app identities.
+- **Why.** An app cannot start before its image and secrets exist, so two entry files match the real order. The author wants to learn Bicep and does not want to deploy yet.
+- **Keep in mind.**
+  - Nothing was deployed and no what-if was run. The files pass `az bicep build` and lint, and the two new images build and run as a non-root user.
+  - `api` runs retrieval and answer only, so the two MCP apps are deployed but nothing calls them until the agent is added to the API.
+  - Cloud Grafana is not reachable, so traces are shown on the local Compose stack. The agent eval stays local.
+  - A compromised app could read every vault secret.
+  - `lgtm` and `postgres` default to 1 replica (`stateMinReplicas`), against the D9 default of 0: a Postgres that restarts empty while `orders` keeps running makes every query fail, and the demo would show a fault nobody set. Set it to 0 when not in use.
+- **Status.** Verify. Unverified: OTLP through ingress with scale to zero (D9), `additionalPortMappings` on `lgtm`, Key Vault references on the first deploy, `az acr build` with the shared `.dockerignore`, prices. List in `infra/README.md`.
+
 ## Open items
 
 These were not decided. Decide them while you build.
