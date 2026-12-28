@@ -5,12 +5,16 @@ faults.json on purpose: 3c reads the file, and it must not depend on how strict 
 """
 
 import argparse
+import math
 import os
+import subprocess
 import sys
 import time
 from collections.abc import Callable
 from dataclasses import dataclass
 from typing import Protocol
+
+import httpx
 
 from demo_system.ground_truth import Fault, load_faults
 from demo_system.stack import LOCAL_URLS, StackClient, set_load_profile, wait_for
@@ -21,7 +25,7 @@ WINDOW_SECONDS = 120
 @dataclass(frozen=True)
 class Rule:
     signal: str
-    op: str  # gt, lt, ge_signal, lt_signal
+    op: str
     value: float | str
 
 
@@ -32,7 +36,11 @@ class Stack(Protocol):
     def set_fault(self, service: str, name: str | None) -> None: ...
 
 
-# Seconds and bytes per second, as the queries return them. Tuned against the live stack.
+# Private to this check on purpose: 3c reads faults.json and must not depend on how strict these
+# are. Units are what the queries return (seconds, bytes per second). Tuned against the live
+# stack, where a healthy baseline sits far below every "present" value and above every "clear" one.
+# Rule ops: gt and lt compare to a number; ge_signal and lt_signal compare to another signal.
+MEMORY_LEAK_BYTES_PER_SECOND = 100_000
 PRESENT: dict[int, list[Rule]] = {
     1: [
         Rule("orders p95 latency is high", "gt", 0.4),
@@ -50,7 +58,7 @@ PRESENT: dict[int, list[Rule]] = {
         Rule("long database spans", "gt", 0),
     ],
     4: [
-        Rule("payments memory grows", "gt", 0),
+        Rule("payments memory grows", "gt", MEMORY_LEAK_BYTES_PER_SECOND),
         Rule("memory error before exit", "gt", 0),
     ],
     5: [
@@ -64,7 +72,7 @@ CLEARS: dict[int, list[Rule]] = {
     1: [Rule("orders p95 latency is high", "lt", 0.4)],
     2: [Rule("payments 5xx rate", "lt", 0.005)],
     3: [Rule("database query p95", "lt", 0.2)],
-    4: [Rule("payments memory grows", "lt", 50_000)],
+    4: [Rule("payments memory grows", "lt", MEMORY_LEAK_BYTES_PER_SECOND / 2)],
     5: [Rule("pool connections in use", "lt_signal", "pool maximum")],
 }
 
@@ -115,27 +123,36 @@ def run_fault_check(
     clear_timeout: float,
     interval: float,
     sleep: Callable[[float], None] = time.sleep,
+    clock: Callable[[], float] = time.time,
 ) -> FaultResult:
     problems: list[str] = []
-    stack.set_fault(fault.service, fault.switch)
-    try:
 
-        def present() -> bool:
-            nonlocal problems
-            problems = failures(measure(stack, fault), PRESENT[fault.id])
-            return not problems
-
-        present_ok = wait_for(present, present_timeout, interval, sleep=sleep)
-        shown = [] if present_ok else [f"present: {p}" for p in problems]
-    finally:
-        stack.set_fault(fault.service, None)
-
-    def cleared() -> bool:
+    def quiet() -> bool:
         nonlocal problems
         problems = failures(measure(stack, fault), CLEARS[fault.id])
         return not problems
 
-    cleared_ok = wait_for(cleared, clear_timeout, interval, sleep=sleep)
+    # Rate windows and the previous fault's tail would otherwise satisfy the present rules.
+    if not wait_for(quiet, clear_timeout, interval, sleep=sleep, clock=clock):
+        return FaultResult(fault, False, False, [f"before: {p}" for p in problems])
+
+    stack.set_fault(fault.service, fault.switch)
+    started = clock()
+    try:
+
+        def present() -> bool:
+            nonlocal problems
+            # Count logs and traces only since the switch, never what came before it.
+            window = min(WINDOW_SECONDS, max(1, math.ceil(clock() - started)))
+            problems = failures(measure(stack, fault, window), PRESENT[fault.id])
+            return not problems
+
+        present_ok = wait_for(present, present_timeout, interval, sleep=sleep, clock=clock)
+        shown = [] if present_ok else [f"present: {p}" for p in problems]
+    finally:
+        stack.set_fault(fault.service, None)
+
+    cleared_ok = wait_for(quiet, clear_timeout, interval, sleep=sleep, clock=clock)
     if not cleared_ok:
         shown += [f"after clearing: {p}" for p in problems]
     return FaultResult(fault, present_ok, cleared_ok, shown)
@@ -159,19 +176,36 @@ def main(argv: list[str] | None = None) -> int:
         for fault in load_faults():
             if args.only and fault.id not in args.only:
                 continue
-            set_load_profile(fault.load_profile)
-            result = run_fault_check(
-                stack, fault, args.present_timeout, args.clear_timeout, args.interval
-            )
-            ok = result.present_ok and result.cleared_ok
+            try:
+                set_load_profile(fault.load_profile)
+                result = run_fault_check(
+                    stack, fault, args.present_timeout, args.clear_timeout, args.interval
+                )
+                ok = result.present_ok and result.cleared_ok
+                problems = result.problems
+            except (httpx.HTTPError, subprocess.CalledProcessError, OSError) as error:
+                # One unreachable service should not throw away the rest of a 30 minute run.
+                ok, problems = False, [f"error: {error!r}"]
+                _best_effort_clear(stack, fault)
             failed = failed or not ok
             print(f"fault {fault.id} {fault.switch}: {'ok' if ok else 'FAILED'}")
-            for problem in result.problems:
+            for problem in problems:
                 print(f"  {problem}")
     finally:
-        set_load_profile("normal")
+        _best_effort(lambda: set_load_profile("normal"), "reset the load profile")
         stack.close()
     return 1 if failed else 0
+
+
+def _best_effort_clear(stack: Stack, fault: Fault) -> None:
+    _best_effort(lambda: stack.set_fault(fault.service, None), f"clear {fault.switch}")
+
+
+def _best_effort(action: Callable[[], object], what: str) -> None:
+    try:
+        action()
+    except (httpx.HTTPError, subprocess.CalledProcessError, OSError) as error:
+        print(f"could not {what}: {error!r}", file=sys.stderr)
 
 
 if __name__ == "__main__":

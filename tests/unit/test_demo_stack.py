@@ -125,3 +125,11 @@ def test_wait_for_gives_up_at_the_timeout():
 
     assert not wait_for(lambda: False, timeout=12, interval=5, sleep=sleep, clock=lambda: now[0])
     assert now[0] >= 12
+
+
+def test_the_compose_file_is_found_whatever_the_working_directory():
+    from pathlib import Path
+
+    from demo_system.stack import COMPOSE_FILE
+
+    assert Path(COMPOSE_FILE).is_absolute() and Path(COMPOSE_FILE).is_file()

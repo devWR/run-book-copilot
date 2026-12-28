@@ -64,6 +64,9 @@ def test_parse_returns_typed_entries():
         entry(proving_signals=[{"name": "x", "kind": "sql", "query": "select 1"}]),
         entry(symptom_question=" "),
         entry(service="nowhere"),
+        entry(proving_signals=[{"name": "x", "kind": "promql", "query": None}]),
+        entry(distractors=5),
+        entry(root_cause="orders"),
     ],
 )
 def test_parse_rejects_a_bad_entry(bad):

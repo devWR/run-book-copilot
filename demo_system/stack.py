@@ -6,6 +6,7 @@ import subprocess
 import time
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass
+from pathlib import Path
 
 import httpx
 
@@ -99,7 +100,7 @@ def wait_for(
         sleep(interval)
 
 
-COMPOSE_FILE = "demo_system/docker-compose.yml"
+COMPOSE_FILE = str(Path(__file__).resolve().parent / "docker-compose.yml")
 
 
 def set_load_profile(
@@ -107,7 +108,7 @@ def set_load_profile(
     runner: Callable[..., object] = subprocess.run,
     base_env: Mapping[str, str] | None = None,
 ) -> None:
-    """Restart only the load generator with another profile; run from the repository root."""
+    """Restart only the load generator with another profile."""
     if profile not in {"normal", "peak"}:
         raise ValueError(f"unknown load profile {profile!r}")
     env = dict(os.environ if base_env is None else base_env)

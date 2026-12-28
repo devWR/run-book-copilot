@@ -44,6 +44,12 @@ def _service(value: str, where: str) -> str:
     return value
 
 
+def _strings(value: Any, where: str) -> tuple[str, ...]:
+    if not isinstance(value, list) or not all(isinstance(v, str) for v in value):
+        raise GroundTruthError(f"{where}: distractors must be a list of strings")
+    return tuple(value)
+
+
 def _signal(raw: dict[str, Any], where: str) -> Signal:
     kind = raw["kind"]
     if kind not in QUERY_KINDS:
@@ -73,10 +79,12 @@ def _fault(raw: dict[str, Any]) -> Fault:
                 cause=raw["root_cause"]["cause"],
             ),
             proving_signals=tuple(_signal(s, where) for s in raw["proving_signals"]),
-            distractors=tuple(raw["distractors"]),
+            distractors=_strings(raw["distractors"], where),
         )
     except KeyError as missing:
         raise GroundTruthError(f"{where}: missing key {missing}") from None
+    except (AttributeError, TypeError) as wrong:
+        raise GroundTruthError(f"{where}: wrong type in entry ({wrong})") from None
 
 
 def parse_faults(raw: list[dict[str, Any]]) -> list[Fault]:

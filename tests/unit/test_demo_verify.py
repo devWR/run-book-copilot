@@ -1,8 +1,17 @@
+import httpx
 import pytest
 
 from demo_system.ground_truth import load_faults
 from demo_system.stack import set_load_profile
-from demo_system.verify import CLEARS, PRESENT, Rule, failures, measure, run_fault_check
+from demo_system.verify import (
+    CLEARS,
+    PRESENT,
+    Rule,
+    failures,
+    main,
+    measure,
+    run_fault_check,
+)
 
 
 class FakeStack:
@@ -72,7 +81,7 @@ def test_a_healthy_stack_fails_every_present_rule():
 def test_a_faulty_stack_that_recovers_passes():
     fault = load_faults()[2]
     by_name = {s.name: s.query for s in fault.proving_signals}
-    state = {"on": True}
+    state = {"on": False}
 
     class Stack(FakeStack):
         def _v(self, query):
@@ -123,3 +132,76 @@ def test_set_load_profile_runs_compose_with_the_profile_in_the_environment():
 def test_set_load_profile_rejects_an_unknown_profile():
     with pytest.raises(ValueError):
         set_load_profile("huge", runner=lambda *a, **k: None, base_env={})
+
+
+def test_the_memory_rule_demands_real_growth_not_just_any_growth():
+    rule = next(r for r in PRESENT[4] if r.signal == "payments memory grows")
+    assert rule.op == "gt" and rule.value >= 50_000
+
+
+def test_logs_and_traces_are_counted_only_since_the_fault_was_switched_on():
+    fault = load_faults()[2]
+    windows = []
+    now = {"t": 1000.0}
+
+    class Stack(FakeStack):
+        def logql(self, query, window_seconds):
+            if self.faults:
+                windows.append(window_seconds)
+            return 0
+
+    def sleep(seconds):
+        now["t"] += 30
+
+    run_fault_check(
+        Stack(),
+        fault,
+        present_timeout=100,
+        clear_timeout=0,
+        interval=30,
+        sleep=sleep,
+        clock=lambda: now["t"],
+    )
+    assert windows
+    assert windows[0] < 30 and max(windows) <= 120
+    assert windows == sorted(windows)
+
+
+def test_a_stack_that_is_not_quiet_before_the_fault_is_reported_and_left_alone():
+    fault = load_faults()[2]
+    by_name = {s.name: s.query for s in fault.proving_signals}
+    busy = by_name["database query p95"]
+    stack = FakeStack({busy: 9.0})
+    result = run_fault_check(
+        stack, fault, present_timeout=0, clear_timeout=0, interval=0, sleep=lambda s: None
+    )
+    assert not result.present_ok
+    assert any(p.startswith("before:") for p in result.problems)
+    assert stack.faults == []
+
+
+def test_a_transport_error_fails_that_fault_and_the_run_continues(monkeypatch, capsys):
+    monkeypatch.setenv("FAULT_ADMIN_TOKEN", "t")
+    loads, cleared = [], []
+
+    class Boom(FakeStack):
+        def __init__(self, *a, **k):
+            super().__init__()
+
+        def set_fault(self, service, name):
+            if name is None:
+                cleared.append(service)
+            else:
+                raise httpx.ConnectError("refused")
+
+        def close(self):
+            pass
+
+    monkeypatch.setattr("demo_system.verify.StackClient", Boom)
+    monkeypatch.setattr("demo_system.verify.set_load_profile", loads.append)
+    code = main(["--only", "1", "--only", "2"])
+    out = capsys.readouterr().out
+    assert code == 1
+    assert "fault 1" in out and "fault 2" in out and "FAILED" in out
+    assert loads[-1] == "normal"
+    assert cleared

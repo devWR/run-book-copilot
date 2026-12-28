@@ -24,15 +24,27 @@ def run(argv: list[str], stack: Stack, load: Callable[[str], None]) -> int:
         parser.error("give a fault id or --clear")
 
     if args.clear:
+        errors = []
         for service in sorted({f.service for f in faults}):
-            stack.set_fault(service, None)
-        load("normal")
+            try:
+                stack.set_fault(service, None)
+            except Exception as error:  # one dead service must not keep the other faults on
+                errors.append(f"{service}: {error}")
+        try:
+            load("normal")
+        except Exception as error:
+            errors.append(f"load: {error}")
+        for line in errors:
+            print(f"could not clear {line}", file=sys.stderr)
+        if errors:
+            return 1
         print("All faults cleared, load back to normal.")
         return 0
 
     fault = next(f for f in faults if f.id == args.fault)
-    load(fault.load_profile)
+    # Fault first: if the service is unreachable we must not be left at peak load with no fault.
     stack.set_fault(fault.service, fault.switch)
+    load(fault.load_profile)
     print(f"Fault {fault.id} is on ({fault.load_profile} load). Give it a few minutes, then ask:")
     print(f"\n  {fault.symptom_question}\n")
     return 0
