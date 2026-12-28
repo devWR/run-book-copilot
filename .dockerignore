@@ -1,0 +1,20 @@
+# The demo image needs only demo_system/ and the dependency files; keep secrets and the rest out.
+.env
+.env.*
+**/.env
+**/.env.*
+.git
+.venv
+.claude
+corpus
+docs
+evals
+tests
+core
+rag
+adapters
+api
+ingestion
+infra
+scripts
+**/__pycache__

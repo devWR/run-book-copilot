@@ -13,11 +13,29 @@ dependencies = [
 ]
 
 [dependency-groups]
+demo = [
+    "greenlet>=3.5.6",
+    "httpx>=0.29.0",
+    "opentelemetry-exporter-otlp-proto-http==1.46.2",
+    "opentelemetry-instrumentation-fastapi==0.67b2",
+    "opentelemetry-instrumentation-httpx==0.67b2",
+    "opentelemetry-instrumentation-logging==0.67b2",
+    "opentelemetry-instrumentation-sqlalchemy==0.67b2",
+    "opentelemetry-instrumentation-system-metrics==0.67b2",
+    "opentelemetry-sdk==1.46.2",
+    "psutil>=7.2.2",
+    "psycopg[binary]>=3.3.11",
+    "sqlalchemy>=2.1.10",
+]
 dev = [
     "httpx>=0.29.0",
     "pytest>=9.2.0",
     "ruff>=0.17.8",
 ]
+
+# The demo group is a default group so the demo-system unit tests run under a plain `uv run pytest`.
+[tool.uv]
+default-groups = ["dev", "demo"]
 
 [build-system]
 requires = ["hatchling"]
@@ -41,4 +59,4 @@ extend-exclude = [".claude", "tests/hooks", "docs"]
 select = ["E", "F", "I", "B", "UP"]
 
 [tool.ruff.lint.isort]
-known-first-party = ["core", "adapters", "ingestion", "rag", "api", "evals", "fakes", "scripts"]
+known-first-party = ["core", "adapters", "ingestion", "rag", "api", "evals", "fakes", "scripts", "demo_system"]
