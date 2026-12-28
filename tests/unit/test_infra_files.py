@@ -291,3 +291,27 @@ def test_every_dockerfile_runs_as_non_root() -> None:
         text = (ROOT / path).read_text()
         assert "useradd" in text and "USER app" in text, path
         assert text.index("useradd") < text.index("USER app"), path
+
+
+def test_stateful_apps_use_their_own_min_replicas_param() -> None:
+    text = _text("apps.bicep")
+    assert re.search(r"param stateMinReplicas int = 1\n", text)
+    assert "minReplicas: stateMinReplicas" in _module_block(text, "postgres")
+    assert "minReplicas: stateMinReplicas" in _module_block(text, "lgtm")
+    for symbol in ["payments", "orders", "frontend"]:
+        assert "minReplicas: demoMinReplicas" in _module_block(text, symbol)
+
+
+def test_tcp_ingress_omits_http_only_settings() -> None:
+    text = _text("modules/containerapp.bicep")
+    match = re.search(r"var tcpIngress = \{.*?^\}$", text, re.S | re.M)
+    assert match
+    assert "allowInsecure" not in match.group(0)
+    assert "ipSecurityRestrictions" not in match.group(0)
+    assert "additionalPortMappings" not in match.group(0)
+    assert "transport == 'tcp' ? tcpIngress : httpIngress" in text
+
+
+def test_dockerignore_secret_patterns_are_recursive() -> None:
+    lines = set((ROOT / ".dockerignore").read_text().splitlines())
+    assert {"**/*.pem", "**/*.key"} <= lines

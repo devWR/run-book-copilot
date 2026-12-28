@@ -24,10 +24,15 @@ param openAiEndpoint string
 @description('Azure AI Search endpoint (a URL, not a key).')
 param searchEndpoint string
 
-@description('Use 1 for a demo: lgtm and postgres take non-http traffic and may not wake from 0. Set it back to 0 afterwards.')
+@description('Replicas kept warm for payments, orders and frontend during a test session. Set it back to 0 afterwards.')
 @minValue(0)
 @maxValue(1)
 param demoMinReplicas int = 0
+
+@description('lgtm and postgres keep state in memory and take non-http traffic. At 0 they can restart empty while orders keeps running, which looks like a fault. Costs money while idle.')
+@minValue(0)
+@maxValue(1)
+param stateMinReplicas int = 1
 
 @allowed(['normal', 'peak'])
 param loadgenProfile string = 'normal'
@@ -104,7 +109,7 @@ module lgtm 'modules/containerapp.bicep' = {
     ingress: 'internal'
     cpu: '1'
     memory: '2Gi'
-    minReplicas: demoMinReplicas
+    minReplicas: stateMinReplicas
   }
 }
 
@@ -134,7 +139,7 @@ module postgres 'modules/containerapp.bicep' = {
     ]
     cpu: '0.5'
     memory: '1Gi'
-    minReplicas: demoMinReplicas
+    minReplicas: stateMinReplicas
     secrets: [postgresPassword]
     env: [
       { name: 'POSTGRES_DB', value: 'orders' }

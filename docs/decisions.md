@@ -651,6 +651,7 @@ The rule in D32 still keeps 2000 hybrid. Counting the 2 borderline fails as corr
   - `api` runs retrieval and answer only, so the two MCP apps are deployed but nothing calls them until the agent is added to the API.
   - Cloud Grafana is not reachable, so traces are shown on the local Compose stack. The agent eval stays local.
   - A compromised app could read every vault secret.
+  - `lgtm` and `postgres` default to 1 replica (`stateMinReplicas`), against the D9 default of 0: a Postgres that restarts empty while `orders` keeps running makes every query fail, and the demo would show a fault nobody set. Set it to 0 when not in use.
 - **Status.** Verify. Unverified: OTLP through ingress with scale to zero (D9), `additionalPortMappings` on `lgtm`, Key Vault references on the first deploy, `az acr build` with the shared `.dockerignore`, prices. List in `infra/README.md`.
 
 ## Open items

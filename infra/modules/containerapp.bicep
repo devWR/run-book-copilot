@@ -61,6 +61,25 @@ var denyAll = [
 ]
 var ipRestrictions = ingress != 'external' ? [] : (empty(allowedIpRanges) ? denyAll : allowRules)
 
+// http-only settings (redirect, IP rules, extra ports) are not valid on tcp ingress.
+var tcpIngress = {
+  external: ingress == 'external'
+  targetPort: targetPort
+  transport: 'tcp'
+}
+
+var httpIngress = {
+  external: ingress == 'external'
+  targetPort: targetPort
+  transport: transport
+  // Internal apps call each other over plain http, and an http redirect would break clients that do not follow it.
+  allowInsecure: ingress == 'internal'
+  additionalPortMappings: portMappings
+  ipSecurityRestrictions: ipRestrictions
+}
+
+var ingressConfig = ingress == 'none' ? null : (transport == 'tcp' ? tcpIngress : httpIngress)
+
 // AWS: an ECS Fargate service or App Runner, with the task role replaced by a managed identity.
 resource app 'Microsoft.App/containerApps@2024-03-01' = {
   name: name
@@ -89,17 +108,7 @@ resource app 'Microsoft.App/containerApps@2024-03-01' = {
           identity: identityId
         }
       ]
-      ingress: ingress == 'none'
-        ? null
-        : {
-            external: ingress == 'external'
-            targetPort: targetPort
-            transport: transport
-            // Internal apps call each other over plain http, and an http redirect would break clients that do not follow it.
-            allowInsecure: ingress == 'internal'
-            additionalPortMappings: portMappings
-            ipSecurityRestrictions: ipRestrictions
-          }
+      ingress: ingressConfig
     }
     template: {
       containers: [

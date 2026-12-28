@@ -106,7 +106,7 @@ Switch names are in `demo_system/faults.json`. The `fault` job posts to the inte
 
 ### Cost
 
-Defaults are `minReplicas 0` and `maxReplicas 1`. Set `demoMinReplicas = 1` for a test session, then put it back to 0 and redeploy. Data in Postgres and LGTM is lost on a cold start (D9). Generate load for about 10 minutes before asking the agent.
+Defaults are `minReplicas 0` and `maxReplicas 1` for `payments`, `orders`, `frontend`, the API and the MCP apps. `lgtm` and `postgres` default to 1 (`stateMinReplicas`), because they hold their data in memory: if Postgres restarted empty while `orders` kept running, `orders` would not re-create its tables and every query would fail, which looks like a fault. They cost money while idle. Set `demoMinReplicas = 1` to keep the demo apps warm for a test session, and put both back to 0 and redeploy when you stop. Data in Postgres and LGTM is lost on a cold start (D9). Generate load for about 10 minutes before asking the agent.
 
 ## Bicep primer
 
@@ -129,19 +129,19 @@ Run `what-if` before every `create` and read every line. `foundation.bicep` and 
 Nothing here was deployed, so all of it is unproven. The risky parts:
 
 - Plain http between apps (internal ingress sets `allowInsecure`), and calling an app by its name on its extra ports.
-- Waking `lgtm` and `postgres` from zero replicas: Postgres has a tcp scale rule, `lgtm` has none for OTLP. Use `demoMinReplicas = 1` for a demo.
+- Waking `lgtm` and `postgres` from zero replicas: Postgres has a tcp scale rule, `lgtm` has none for OTLP. `stateMinReplicas` defaults to 1 for that reason.
 - `job start --yaml` for the `fault` job.
 - OTLP through Container Apps ingress to `lgtm` with scale to zero (open since D9).
 - `lgtm` as one `targetPort` plus `additionalPortMappings`, and other apps reaching `http://<fqdn>:4318`, `:9090`, `:3100` and `:3200`.
 - Key Vault secret references on the first deployment, and the identity getting its roles before the apps start.
 - `az acr build` with the shared `.dockerignore` (a per-Dockerfile ignore file was not relied on).
-- TCP ingress for Postgres, and whether `postgres:16` and `grafana/otel-lgtm` pull from Docker Hub without rate limits.
+- TCP ingress for Postgres (the module sends only `external`, `targetPort` and `transport` for tcp), and whether `postgres:16` and `grafana/otel-lgtm` pull from Docker Hub without rate limits.
 - The inline `fault` job command, current prices, and the CPU and memory sizes.
 - One shared managed identity: a compromised app could read every vault secret. Per-app identities are the production choice.
 
 ## Stop spending
 
-1. Set `demoMinReplicas = 0` and redeploy `apps.bicep`.
+1. Set `demoMinReplicas = 0` and `stateMinReplicas = 0` and redeploy `apps.bicep`.
 2. Delete the apps and jobs: `az containerapp delete` and `az containerapp job delete`, or delete the environment, which removes everything inside it.
 3. The registry (Basic) and the log workspace cost a little while idle. Delete them if you are finished.
 4. A budget only alerts. Check the cost view yourself.
