@@ -2,7 +2,7 @@ import os
 import tomllib
 from collections.abc import Mapping
 from pathlib import Path
-from typing import Any
+from typing import Any, Literal
 
 from pydantic import (
     BaseModel,
@@ -90,6 +90,7 @@ class EvalSettings(_Strict):
     chunk_sizes: tuple[int, ...]
     max_calls: int = Field(gt=0)
     judge_max_calls: int = Field(gt=0)
+    agent_judge_max_calls: int = Field(gt=0, default=100)
 
     @field_validator("chunk_sizes")
     @classmethod
@@ -97,6 +98,36 @@ class EvalSettings(_Strict):
         if not v or any(n <= 0 for n in v) or len(set(v)) != len(v):
             raise ValueError("chunk_sizes must be a non-empty list of unique positive integers")
         return v
+
+
+class AgentSettings(_Strict):
+    max_model_calls: int = Field(ge=2)  # one call is kept for the final answer without tools
+    token_budget: int = Field(gt=0)
+    max_tool_result_chars: int = Field(gt=0)
+    connect_timeout_s: float = Field(gt=0)
+    tool_timeout_s: float = Field(gt=0, default=30)
+
+
+class McpServerSettings(_Strict):
+    name: str = Field(min_length=1)
+    transport: Literal["stdio", "http"]
+    command: str | None = None
+    args: tuple[str, ...] = ()
+    url: str | None = None
+    # Only used on http; a stdio child has no transport to authenticate.
+    auth: Literal["none", "bearer"] = "none"
+    env: dict[str, str] = Field(default_factory=dict)
+    forward_env: tuple[str, ...] = ()
+
+    @model_validator(mode="after")
+    def _transport_fields(self) -> "McpServerSettings":
+        if not self.name.strip():
+            raise ValueError("name must not be blank")
+        if self.transport == "stdio" and not self.command:
+            raise ValueError("a stdio server needs a command")
+        if self.transport == "http" and not self.url:
+            raise ValueError("an http server needs a url")
+        return self
 
 
 class Settings(_Strict):
@@ -107,6 +138,16 @@ class Settings(_Strict):
     ingestion: IngestionSettings
     answer: AnswerSettings
     eval: EvalSettings
+    agent: AgentSettings
+    mcp_servers: tuple[McpServerSettings, ...] = ()
+
+    @field_validator("mcp_servers")
+    @classmethod
+    def _names_unique(cls, v: tuple[McpServerSettings, ...]) -> tuple[McpServerSettings, ...]:
+        names = [m.name for m in v]
+        if len(set(names)) != len(names):
+            raise ValueError("mcp server names must be unique")
+        return v
 
 
 def load_settings(

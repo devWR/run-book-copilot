@@ -206,6 +206,10 @@ def test_tool_names_are_exactly_the_five():
     assert "histogram_quantile" in described["query_metrics"]
     assert "LogQL" in described["search_logs"]
     assert "TraceQL" in described["find_traces"]
+    # Live smoke runs showed models sending bare words to Loki: it needs a stream selector first.
+    assert '{service_name="orders"}' in described["search_logs"]
+    assert "must start with" in described["search_logs"]
+    assert 'resource.service.name = "orders"' in described["find_traces"]
 
 
 @pytest.mark.parametrize(

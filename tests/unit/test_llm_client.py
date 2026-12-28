@@ -100,3 +100,121 @@ def test_content_filter_becomes_model_output_error():
     sdk.chat.completions.parse = filtered
     with pytest.raises(ModelOutputError):
         LlmClient(sdk, "chat", "emb", 3, max_calls=2).chat_structured(MSG, Echo)
+
+
+USAGE = SimpleNamespace(total_tokens=321)
+
+
+class ToolSdk:
+    """Records the kwargs of every create call and returns a scripted message."""
+
+    def __init__(self, tool_calls=(), content=None, usage=USAGE, raises=None, finish_reason="stop"):
+        self.kwargs: list[dict] = []
+        self._tool_calls, self._content, self._usage = tool_calls, content, usage
+        self._raises, self._finish = raises, finish_reason
+        self.chat = SimpleNamespace(completions=SimpleNamespace(create=self._create))
+
+    def _create(self, **kwargs):
+        self.kwargs.append(kwargs)
+        if self._raises:
+            raise self._raises
+        calls = [
+            SimpleNamespace(
+                id=cid, type="function", function=SimpleNamespace(name=name, arguments=args)
+            )
+            for cid, name, args in self._tool_calls
+        ]
+        msg = SimpleNamespace(content=self._content, tool_calls=calls or None, refusal=None)
+        choice = SimpleNamespace(message=msg, finish_reason=self._finish)
+        return SimpleNamespace(choices=[choice], usage=self._usage)
+
+
+TOOLS = [{"type": "function", "function": {"name": "t", "description": "d", "parameters": {}}}]
+HI_JSON = HI.model_dump_json()
+
+
+def tool_llm(sdk, max_calls=5):
+    return LlmClient(sdk, "chat", "emb", 3, max_calls=max_calls)
+
+
+def test_chat_with_tools_counts_before_calling():
+    sdk = ToolSdk(content=HI_JSON)
+    llm = tool_llm(sdk, max_calls=1)
+    llm.chat_with_tools(MSG, TOOLS, Echo)
+    with pytest.raises(CallLimitExceeded):
+        llm.chat_with_tools(MSG, TOOLS, Echo)
+    assert len(sdk.kwargs) == 1
+
+
+def test_tools_are_sent_with_parallel_calls():
+    sdk = ToolSdk(content=HI_JSON)
+    tool_llm(sdk).chat_with_tools(MSG, TOOLS, Echo)
+    assert sdk.kwargs[0]["tools"] == TOOLS
+    assert sdk.kwargs[0]["parallel_tool_calls"] is True
+
+
+def test_no_tools_means_no_tool_arguments():
+    sdk = ToolSdk(content=HI_JSON)
+    tool_llm(sdk).chat_with_tools(MSG, None, Echo)
+    assert "tools" not in sdk.kwargs[0]
+    assert "parallel_tool_calls" not in sdk.kwargs[0]
+
+
+def test_response_format_is_a_strict_schema_of_the_model():
+    sdk = ToolSdk(content=HI_JSON)
+    tool_llm(sdk).chat_with_tools(MSG, TOOLS, Echo)
+    fmt = sdk.kwargs[0]["response_format"]["json_schema"]
+    assert fmt["strict"] is True and fmt["name"] == "Echo"
+    assert fmt["schema"]["additionalProperties"] is False
+    assert fmt["schema"]["required"] == ["text"]
+
+
+def test_strict_schema_closes_nested_objects():
+    from rag.models import ModelAnswer
+
+    sdk = ToolSdk(
+        content='{"answerable": false, "answer": "x", "citations": []}',
+    )
+    tool_llm(sdk).chat_with_tools(MSG, None, ModelAnswer)
+    defs = sdk.kwargs[0]["response_format"]["json_schema"]["schema"]["$defs"]
+    assert defs["Citation"]["additionalProperties"] is False
+    assert defs["Citation"]["required"] == ["chunk_id", "quote"]
+
+
+def test_tool_calls_and_message_are_returned():
+    sdk = ToolSdk(tool_calls=[("c1", "a", '{"x": 1}'), ("c2", "b", "{}")])
+    reply = tool_llm(sdk).chat_with_tools(MSG, TOOLS, Echo)
+    assert [(c.id, c.name, c.arguments) for c in reply.tool_calls] == [
+        ("c1", "a", '{"x": 1}'),
+        ("c2", "b", "{}"),
+    ]
+    assert reply.parsed is None
+    assert reply.message["role"] == "assistant"
+    assert reply.message["tool_calls"][0]["function"]["name"] == "a"
+    assert reply.message["tool_calls"][0]["id"] == "c1"
+
+
+def test_text_turn_is_parsed_into_the_model():
+    reply = tool_llm(ToolSdk(content=HI_JSON)).chat_with_tools(MSG, TOOLS, Echo)
+    assert reply.parsed == HI and reply.tool_calls == ()
+
+
+def test_total_tokens_read_from_usage():
+    assert tool_llm(ToolSdk(content=HI_JSON)).chat_with_tools(MSG, TOOLS, Echo).total_tokens == 321
+    reply = tool_llm(ToolSdk(content=HI_JSON, usage=None)).chat_with_tools(MSG, TOOLS, Echo)
+    assert reply.total_tokens == 0
+
+
+@pytest.mark.parametrize(
+    "sdk",
+    [
+        ToolSdk(content="not json"),
+        ToolSdk(content='{"wrong": 1}'),
+        ToolSdk(content=HI_JSON, finish_reason="length"),
+        ToolSdk(content=HI_JSON, finish_reason="content_filter"),
+        ToolSdk(content=None),
+    ],
+)
+def test_unusable_reply_raises_model_output_error(sdk):
+    with pytest.raises(ModelOutputError):
+        tool_llm(sdk).chat_with_tools(MSG, TOOLS, Echo)

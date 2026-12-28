@@ -3,10 +3,10 @@
 An on-call assistant for a platform team.
 
 An engineer asks "why is service X returning 503s?" and gets an answer that cites runbooks and service docs.
-Later milestones add an agent that also checks live metrics, logs and traces.
+An agent (milestone 3c, built but not yet scored on faults) also checks live metrics, logs and traces.
 
 > **Status:** milestones 1 and 2 are done, and milestone 3 is in progress. You can ask questions through `POST /chat` and get cited answers from the documents.
-> The demo system with its five faults exists (milestone 3a), and so do the two MCP servers (3b). The assistant does not see live telemetry yet, because the agent (3c) is *planned*.
+> The demo system with its five faults exists (milestone 3a), and so do the two MCP servers (3b). The agent (3c) calls both servers from a hand-written loop (`python -m agent`). Its fault eval (`python -m evals.agent_eval`) exists, but **has not been run against the faults yet**, so there is no diagnosis score.
 
 ## What works today
 
@@ -15,7 +15,7 @@ Later milestones add an agent that also checks live metrics, logs and traces.
 - **Cite the sources.** Every answer quotes the documents. Code checks each quote against the retrieved text.
 - **Refuse.** If the documents do not support an answer, the system says so.
 - **Measure quality.** An eval of 40 labelled questions compares chunk sizes and search modes.
-- **Serve tools over MCP.** Two servers exist: runbook search, and read-only telemetry (Prometheus, Loki, Tempo) with five tools. Each runs over stdio or HTTP. No agent calls them yet. See "Run the MCP servers".
+- **Serve tools over MCP.** Two servers exist: runbook search, and read-only telemetry (Prometheus, Loki, Tempo) with five tools. Each runs over stdio or HTTP. The agent calls them. See "Run the MCP servers" and "Ask the agent".
 
 The documents describe a made-up shop with three services: `frontend`, `orders` and `payments`. Questions about anything else should be refused, unless a public document covers them (Kubernetes, Prometheus, OpenTelemetry, Jaeger, incident response).
 
@@ -28,9 +28,9 @@ The documents describe a made-up shop with three services: `frontend`, `orders` 
 
 ## What comes next (planned)
 
-1. **Investigate.** An agent calls the read-only MCP tools. Examples: a PromQL query for the error rate, a Loki log search, a Tempo trace search.
+1. **Investigate (built, see "Ask the agent").** An agent calls the read-only MCP tools. Examples: a PromQL query for the error rate, a Loki log search, a Tempo trace search.
 2. **Observe.** Every request produces a trace with token cost and latency.
-3. **Evaluate diagnoses.** Eval runs score the agent against faults with a known root cause.
+3. **Evaluate diagnoses.** Eval runs score the agent against faults with a known root cause. The runner exists; the first full run is still to do.
 
 The project runs against a demo system with injected faults. It uses no real customer data.
 
@@ -132,6 +132,28 @@ uv run python -m demo_system.run_fault 3
 uv run --env-file .env python -m mcp_servers.live_check --fault 3    # --fault takes 1 to 5; --no-runbooks skips the runbook search
 ```
 
+## Ask the agent
+
+The agent gets one question, calls the runbook and telemetry tools (up to 7 calls with tools and one final call without), and answers with citations it can prove. A telemetry citation is `tool#call-number` with a quote copied from that call's result; a runbook citation is a chunk id. An answer with no valid citation becomes a refusal.
+
+```bash
+uv run python -m demo_system.run_fault 2          # optional: start a fault first
+uv run --env-file .env python -m agent "orders returns 503"            # --servers runbook_search runs without telemetry
+```
+
+It prints each step (tool, argument hash, result size), then the answer and why the run stopped. Limits (calls, token budget, result size, repeated calls) are in `config/settings.toml` under `[agent]`; the MCP servers it connects to are the `[[mcp_servers]]` entries. Sessions are opened per run.
+
+The eval runs 15 cases (3 per fault, 2 repeats each) and writes a record to `evals/runs/`. It needs the demo stack and `FAULT_ADMIN_TOKEN` in the shell, and takes about an hour:
+
+```bash
+uv run --env-file .env python -m evals.agent_eval --faults 2,5 --repeats 1     # smoke run
+uv run --env-file .env python -m evals.agent_eval                              # full run
+uv run --env-file .env python -m evals.agent_eval --baseline                   # runbook search only
+uv run python -m evals.agent_report evals/runs/<run>.json evals/runs/<baseline>.json
+```
+
+The milestone rule: at least 3 of 5 faults pass, a fault needs 2 of its 3 cases, and a case must pass in both repeats. The diagnosis judge is uncalibrated.
+
 ## Repository layout
 
 ```
@@ -184,7 +206,7 @@ tests/hooks/         tests for the Claude Code hook
 .claude/             Claude Code settings, a hook that blocks reading secret files, project skills
 ```
 
-*Planned* for later milestones: `agent/` (agent loop and MCP client), and Container Apps in `infra/`.
+`agent/` holds the loop (`loop.py`), the four limits (`limits.py`), citation evidence (`evidence.py`), the MCP client (`mcp_client.py`, `tools.py`) and the system prompt. `evals/agent_*` hold the agent eval. *Planned* for later milestones: Container Apps in `infra/`.
 
 The demo system lives in `demo_system/`: `common/` (OpenTelemetry setup, fault switch), `frontend/`, `orders/`, `payments/`, `loadgen/`, `faults.json` with its loader `ground_truth.py`, `run_fault.py` and `verify.py`.
 

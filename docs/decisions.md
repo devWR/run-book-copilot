@@ -527,6 +527,31 @@ The rule in D32 still keeps 2000 hybrid. Counting the 2 borderline fails as corr
 - **Keep in mind.** Both images install the whole main dependency set, 456 MB each. That is a known trade-off. Fix it later with a dependency split for each server.
 - **Status.** Decided.
 
+### D47. Telemetry citations are `tool#call-number`, checked by the M1 code
+- **Decision.** An agent citation is either a chunk id returned by `search_runbooks` in this run, or `tool#n` where `n` counts the tool calls executed in this run (the first executed call is 1, across all tools). Both go into one mapping of evidence, and the unchanged M1 `check_answer` checks that the quote is verbatim in that entry. Errors, skipped repeats and calls that never happened are not evidence. The tool message shows the model its tag (`[cite as query_metrics#2]`).
+- **Alternatives.** Cite runbook chunks only and score telemetry use from the call log.
+- **Why.** The call log would let an answer claim evidence it never shows. With a verbatim quote, a telemetry claim must exist in a result of this run, and "evidence cited" becomes measurable.
+- **Status.** Decided. Reusing `check_answer` meant no new citation code.
+
+### D48. Tools and the structured answer in one call, through `create`
+- **Decision.** `LlmClient.chat_with_tools` sends `tools` and a strict JSON schema `response_format` in one request. A reply with tool calls continues the loop; a text reply is the answer, validated with pydantic. It uses `chat.completions.create`, not `parse`.
+- **Alternatives.** `parse` (the live probe showed it only accepts `strict` tool schemas, and MCP tool schemas are not strict). A tool-calling turn followed by a separate formatting call (one more call out of 8).
+- **Why.** One call per turn keeps the budget honest. The strict-schema helper is 10 lines of our own, so no private `openai` API is used.
+- **Status.** Decided, probed live on `gpt-4.1-mini` on 2026-12-28.
+
+### D49. MCP sessions are opened per run
+- **Decision.** `run_question` opens each configured server, runs the loop, and closes everything. A stdio child gets only the variables its config entry names.
+- **Alternatives.** Keep sessions open between runs.
+- **Why.** No leaks, and it matches servers that keep no state. The cost is a start-up of a second or two per run, accepted for 30 eval runs.
+- **Keep in mind.** A transport's task group wraps errors in an `ExceptionGroup`, so the toolbox is closed by hand and the connect timeout wraps only `initialize`.
+- **Status.** Decided.
+
+### D50. The agent done rule, and a runner that groups by fault
+- **Decision.** Milestone 3c is met when at least 3 of 5 faults pass. A fault passes when 2 of its 3 cases pass, and a case passes only if all of its 2 repeats pass (diagnosis judged correct and at least one valid telemetry citation). The runner switches each fault on once, settles it with the `verify.py` present rules, runs its cases and repeats, then clears it (the clear rules of `verify.py`), instead of switching per case.
+- **Alternatives.** Switch per case (30 settle and clear waits).
+- **Why.** Settling and clearing take minutes each. The rule is fixed before the first run so "3 of 5" cannot be argued afterwards.
+- **Status.** Decided. **Result: not run yet.** The runner and 15 cases exist and a smoke run of the agent on a healthy stack worked (6 calls, about 10.5k tokens, a correct "no 503 seen" answer), but no fault run was made because `FAULT_ADMIN_TOKEN` was not available in the session. The `expect_evidence` strings in `evals/agent_cases.jsonl` are guesses and must be checked against real tool output before the first run.
+
 ## Open items
 
 These were not decided. Decide them while you build.
