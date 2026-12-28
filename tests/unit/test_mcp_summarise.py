@@ -193,3 +193,32 @@ def test_span_list_handles_missing_attributes_and_status():
     assert "x" in out
     assert "no spans" in summarise_trace({}, L)
     assert "no spans" in summarise_trace({"batches": [{}]}, L)
+
+
+def test_sample_points_of_one_does_not_crash():
+    one = Limits(sample_points=1)
+    out = summarise_series([_series([1, 2, 3], service_name="a")], one)
+    assert "samples=[3]" in out
+    assert "samples=[7]" in summarise_series([_series([7], service_name="a")], one)
+
+
+def test_non_dict_entries_are_skipped_not_fatal():
+    good_series = _series([1, 2], service_name="ok")
+    out = summarise_series([None, "x", ["y"], good_series], L)
+    assert "service_name=ok" in out
+    assert "no data" in summarise_series([None, "x"], L)
+
+    out = summarise_logs([None, "x", [1], _stream(["hello 1"])], L)
+    assert "hello" in out
+
+    trace = {"traceID": "t1", "rootServiceName": "web", "rootTraceName": "GET", "durationMs": 5}
+    out = summarise_traces([None, "x", [1], trace], 10**18)
+    assert "t1" in out
+    assert "no traces" in summarise_traces([None], 10**18)
+
+
+def test_log_group_shows_newest_raw_line():
+    lines = [f"pool timeout after {n} ms" for n in (100, 200, 30001)]
+    out = summarise_logs([_stream(lines)], L)
+    group = next(ln for ln in out.splitlines() if ln.startswith("3x"))
+    assert "newest: pool timeout after 30001 ms" in group

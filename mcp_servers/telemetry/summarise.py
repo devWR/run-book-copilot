@@ -59,6 +59,8 @@ def _finite_values(series: dict) -> list[float]:
 def _sample(values: list[float], count: int) -> list[float]:
     if len(values) <= count:
         return values
+    if count <= 1:
+        return values[-1:]
     last = len(values) - 1
     return [values[round(i * last / (count - 1))] for i in range(count)]
 
@@ -69,6 +71,8 @@ def _labels(metric: dict) -> str:
 
 
 def summarise_series(result: list[dict], limits: Limits) -> str:
+    # A malformed backend entry should be skipped, not crash the whole tool call.
+    result = [s for s in result if isinstance(s, dict)]
     if not result:
         return "no data: the query returned no series"
     lines = []
@@ -106,6 +110,8 @@ def _cut_line(line: str, max_chars: int) -> str:
 def summarise_logs(streams: list[dict], limits: Limits) -> str:
     entries: list[tuple[int, str]] = []
     for stream in streams:
+        if not isinstance(stream, dict):
+            continue
         for value in stream.get("values") or []:
             try:
                 entries.append((int(value[0]), str(value[1])))
@@ -115,11 +121,18 @@ def summarise_logs(streams: list[dict], limits: Limits) -> str:
         return "no log lines matched the query"
     entries.sort(key=lambda e: e[0], reverse=True)
 
-    groups = Counter(normalise_message(line) for _, line in entries)
+    groups: Counter[str] = Counter()
+    newest: dict[str, str] = {}
+    for _, line in entries:
+        key = normalise_message(line)
+        groups[key] += 1
+        # Entries are newest first, so the first hit is the newest; the template alone loses values.
+        newest.setdefault(key, line)
     out = [f"{len(entries)} log lines in {len(groups)} groups"]
     ranked = groups.most_common()
     for message, count in ranked[:_MAX_LOG_GROUPS]:
-        out.append(f"{count}x {_cut_line(message, limits.max_log_line_chars)}")
+        sample = _cut_line(newest[message], limits.max_log_line_chars)
+        out.append(f"{count}x {_cut_line(message, limits.max_log_line_chars)} | newest: {sample}")
     if len(ranked) > _MAX_LOG_GROUPS:
         out.append(f"{len(ranked) - _MAX_LOG_GROUPS} more groups not shown")
 
@@ -130,6 +143,7 @@ def summarise_logs(streams: list[dict], limits: Limits) -> str:
 
 
 def summarise_traces(traces: list[dict], now_ns: int) -> str:
+    traces = [t for t in traces if isinstance(t, dict)]
     if not traces:
         return "no traces matched the query"
     lines = []
