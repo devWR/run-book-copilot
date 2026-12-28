@@ -15,18 +15,28 @@ HI = Echo(text="hi")
 
 
 class FakeSdk:
-    def __init__(self, parsed=HI, dims=3, fail=False):
+    def __init__(self, parsed=HI, dims=3, fail=False, text="plain", finish_reason="stop"):
         self.parsed, self.dims, self.fail = parsed, dims, fail
+        self.text, self.finish_reason = text, finish_reason
         self.embedding_calls = 0
         self.last_embed_model = self.last_chat_model = None
         self.last_temperature = None
-        self.chat = SimpleNamespace(completions=SimpleNamespace(parse=self._parse))
+        self.chat = SimpleNamespace(
+            completions=SimpleNamespace(parse=self._parse, create=self._create)
+        )
         self.embeddings = SimpleNamespace(create=self._embed)
 
     def _parse(self, *, messages, model, response_format, temperature):
         self.last_chat_model, self.last_temperature = model, temperature
         msg = SimpleNamespace(parsed=self.parsed, refusal=None)
         return SimpleNamespace(choices=[SimpleNamespace(message=msg)])
+
+    def _create(self, *, messages, model, temperature):
+        self.last_chat_model, self.last_temperature = model, temperature
+        choice = SimpleNamespace(
+            message=SimpleNamespace(content=self.text), finish_reason=self.finish_reason
+        )
+        return SimpleNamespace(choices=[choice])
 
     def _embed(self, *, input, model):
         self.embedding_calls += 1
@@ -218,3 +228,30 @@ def test_total_tokens_read_from_usage():
 def test_unusable_reply_raises_model_output_error(sdk):
     with pytest.raises(ModelOutputError):
         tool_llm(sdk).chat_with_tools(MSG, TOOLS, Echo)
+
+
+def test_chat_text_returns_the_content_and_counts_one_call():
+    sdk = FakeSdk(text="hello")
+    llm = LlmClient(sdk, "chat", "emb", 3, max_calls=5, temperature=0.0)
+    assert llm.chat_text(MSG) == "hello"
+    assert llm.calls == 1 and sdk.last_chat_model == "chat"
+
+
+def test_chat_text_passes_a_temperature_override():
+    sdk = FakeSdk()
+    LlmClient(sdk, "chat", "emb", 3, max_calls=5, temperature=0.0).chat_text(MSG, temperature=0.7)
+    assert sdk.last_temperature == 0.7
+
+
+def test_chat_text_stops_at_the_call_limit():
+    llm = LlmClient(FakeSdk(), "chat", "emb", 3, max_calls=1)
+    llm.chat_text(MSG)
+    with pytest.raises(CallLimitExceeded):
+        llm.chat_text(MSG)
+
+
+@pytest.mark.parametrize(("text", "finish"), [("", "stop"), (None, "stop"), ("cut", "length")])
+def test_chat_text_rejects_empty_or_truncated_output(text, finish):
+    llm = LlmClient(FakeSdk(text=text, finish_reason=finish), "chat", "emb", 3, max_calls=5)
+    with pytest.raises(ModelOutputError):
+        llm.chat_text(MSG)
