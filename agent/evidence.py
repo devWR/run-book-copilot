@@ -1,6 +1,6 @@
 import re
 
-from rag.citations import check_answer
+from rag.citations import check_answer_traced
 from rag.models import CheckedAnswer, ModelAnswer
 
 RUNBOOK_TOOL = "search_runbooks"
@@ -38,4 +38,4 @@ class EvidenceStore:
 
 
 def check_agent_answer(answer: ModelAnswer, store: EvidenceStore) -> CheckedAnswer:
-    return check_answer(answer, store.as_mapping())
+    return check_answer_traced(answer, store.as_mapping())

@@ -1,11 +1,13 @@
 import os
 from collections.abc import Mapping, Sequence
+from contextlib import AsyncExitStack
 
 from adapters.azure.llm_client import LlmClient, build_sdk_client
-from agent.loop import ToolLlm, load_agent_prompt, run_agent
+from agent.loop import ToolLlm, load_agent_prompt, prompt_version, run_agent
 from agent.mcp_client import open_toolbox
 from agent.models import AgentResult
 from core.settings import Settings
+from core.tracing import current_trace_id, question_span, set_output
 
 
 def build_agent_llm(settings: Settings) -> LlmClient:
@@ -39,20 +41,33 @@ async def run_question(
     if not chosen:
         raise ValueError("no MCP servers configured")
     # Connect per run: no session outlives the question, so no state leaks between runs.
-    async with open_toolbox(
-        chosen,
-        os.environ if env is None else env,
-        settings.agent.connect_timeout_s,
-        settings.agent.tool_timeout_s,
-    ) as toolbox:
-        names = [spec["function"]["name"] for spec in toolbox.specs]
-        return await run_agent(
-            question,
-            llm if llm is not None else build_agent_llm(settings),
-            toolbox,
-            load_agent_prompt(names),
-            settings.agent,
-        )
+    # The stack is outside the span, so connecting counts as part of the run and shutdown does not.
+    async with AsyncExitStack() as stack:
+        with question_span("invoke_agent", "agent", question) as root:
+            root.set_attribute("gen_ai.operation.name", "invoke_agent")
+            toolbox = await stack.enter_async_context(
+                open_toolbox(
+                    chosen,
+                    os.environ if env is None else env,
+                    settings.agent.connect_timeout_s,
+                    settings.agent.tool_timeout_s,
+                )
+            )
+            prompt = load_agent_prompt([spec["function"]["name"] for spec in toolbox.specs])
+            root.set_attribute("copilot.prompt_version", prompt_version(prompt))
+            result = await run_agent(
+                question,
+                llm if llm is not None else build_agent_llm(settings),
+                toolbox,
+                prompt,
+                settings.agent,
+            )
+            root.set_attribute("copilot.stop_reason", result.stop_reason)
+            root.set_attribute("copilot.model_calls", result.model_calls)
+            root.set_attribute("copilot.wall_seconds", result.wall_seconds)
+            set_output(root, result.answer.answer)
+            result.trace_id = current_trace_id()
+        return result
 
 
 def format_steps(result: AgentResult) -> str:
