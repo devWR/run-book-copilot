@@ -1,0 +1,139 @@
+import functools
+import re
+import time
+from collections.abc import Callable
+from typing import Any
+
+from mcp.server.mcpserver import MCPServer
+from mcp.server.mcpserver.exceptions import ToolError
+
+from mcp_servers.telemetry.backends import BackendError, ReadOnlyClient, RefusedRequest
+from mcp_servers.telemetry.limits import LimitError, Limits
+from mcp_servers.telemetry.summarise import (
+    summarise_logs,
+    summarise_series,
+    summarise_trace,
+    summarise_traces,
+    truncate_result,
+)
+
+_TRACE_ID = re.compile(r"[0-9a-fA-F]{16,32}")
+
+
+def create_server(
+    client: ReadOnlyClient, limits: Limits, clock: Callable[[], float] = time.time
+) -> MCPServer:
+    server = MCPServer("telemetry")
+
+    def guarded(fn: Callable[..., str]) -> Callable[..., str]:
+        # The one place every result passes, so no tool can skip the size cap or leak an exception.
+        @functools.wraps(fn)
+        def wrapper(*args: Any, **kwargs: Any) -> str:
+            try:
+                text = fn(*args, **kwargs)
+            except (LimitError, RefusedRequest, BackendError) as exc:
+                raise ToolError(str(exc)) from None
+            return truncate_result(text, limits.max_result_chars)
+
+        return wrapper
+
+    def tool(fn: Callable[..., str]) -> Callable[..., str]:
+        return server.tool()(guarded(fn))
+
+    def window(lookback_minutes: int) -> tuple[int, float, float]:
+        minutes = limits.lookback(lookback_minutes)
+        end = clock()
+        return minutes, end - minutes * 60, end
+
+    def with_note(text: str, clamped: bool, limit: int) -> str:
+        return f"limit clamped to {limit}\n{text}" if clamped else text
+
+    @tool
+    def list_services() -> str:
+        """List the services that report telemetry, so you can name one in a query."""
+        body = client.get_json("prometheus", "/api/v1/label/service_name/values")
+        names = body.get("data") if isinstance(body, dict) else None
+        if not isinstance(names, list):
+            raise BackendError("the backend returned an unexpected answer")
+        excluded = limits.excluded_services
+        kept = sorted(n for n in names if isinstance(n, str) and not n.startswith(tuple(excluded)))
+        return "\n".join(kept) if kept else "no services found"
+
+    @tool
+    def query_metrics(query: str, lookback_minutes: int = limits.default_lookback_minutes) -> str:
+        """Query metrics with PromQL over a recent window and get a per-series summary.
+
+        Send histogram_quantile(...) rather than raw histogram buckets.
+        """
+        query = limits.query(query)
+        minutes, start, end = window(lookback_minutes)
+        body = client.get_json(
+            "prometheus",
+            "/api/v1/query_range",
+            {"query": query, "start": start, "end": end, "step": limits.step_seconds(minutes)},
+        )
+        result = (body.get("data") or {}).get("result") if isinstance(body, dict) else None
+        if not isinstance(result, list):
+            raise BackendError("the backend returned an unexpected answer")
+        return summarise_series(result, limits)
+
+    @tool
+    def search_logs(
+        query: str,
+        lookback_minutes: int = limits.default_lookback_minutes,
+        limit: int = 50,
+    ) -> str:
+        """Search logs with LogQL over a recent window, newest first, grouped by message."""
+        query = limits.query(query)
+        count, clamped = limits.clamp(limit, limits.max_log_lines, 50)
+        _, start, end = window(lookback_minutes)
+        body = client.get_json(
+            "loki",
+            "/loki/api/v1/query_range",
+            {
+                "query": query,
+                "start": int(start * 1e9),
+                "end": int(end * 1e9),
+                "limit": count,
+                "direction": "backward",
+            },
+        )
+        streams = (body.get("data") or {}).get("result") if isinstance(body, dict) else None
+        if not isinstance(streams, list):
+            raise BackendError("the backend returned an unexpected answer")
+        return with_note(summarise_logs(streams, limits), clamped, count)
+
+    @tool
+    def find_traces(
+        query: str,
+        lookback_minutes: int = limits.default_lookback_minutes,
+        limit: int = 5,
+    ) -> str:
+        """Find traces with TraceQL over a recent window, for example slow or failing requests."""
+        query = limits.query(query)
+        count, clamped = limits.clamp(limit, limits.max_traces, 5)
+        _, start, end = window(lookback_minutes)
+        body = client.get_json(
+            "tempo",
+            "/api/search",
+            {"q": query, "start": int(start), "end": int(end), "limit": count},
+        )
+        traces = body.get("traces") if isinstance(body, dict) else None
+        if not isinstance(traces, list):
+            raise BackendError("the backend returned an unexpected answer")
+        # The summariser does not cap, so the server enforces the trace count itself.
+        text = summarise_traces(traces[:count], int(clock() * 1e9))
+        return with_note(text, clamped, count)
+
+    @tool
+    def get_trace(trace_id: str) -> str:
+        """Get one trace by its hexadecimal id, as a list of spans with the slowest first."""
+        trace_id = trace_id.strip()
+        if not _TRACE_ID.fullmatch(trace_id):
+            raise LimitError("trace_id must be 16 to 32 hexadecimal characters")
+        body = client.get_json("tempo", f"/api/traces/{trace_id}")
+        if not isinstance(body, dict):
+            raise BackendError("the backend returned an unexpected answer")
+        return summarise_trace(body, limits)
+
+    return server
