@@ -58,4 +58,6 @@ The `superpowers` plugin is enabled for this project. Use these skills:
 - Demo system up: `docker compose -f demo_system/docker-compose.yml up -d --build` (needs `FAULT_ADMIN_TOKEN` in the shell)
 - Start a fault: `uv run python -m demo_system.run_fault <1-5>` (add `--clear` to stop all faults)
 - Verify the faults: `uv run python -m demo_system.verify` (live check, about 30 minutes; `--only <id>` for one)
+- MCP servers: `uv run python -m mcp_servers.telemetry --transport stdio|http` and `uv run --env-file .env python -m mcp_servers.runbook_search --transport stdio|http` (telemetry needs the three `TELEMETRY_*_URL` variables)
+- MCP live check: `uv run --env-file .env python -m mcp_servers.live_check --fault <1-5>` (clear faults between runs with `run_fault --clear`; `--no-runbooks` skips the search)
 - Retrieval eval: `uv run --env-file .env python -m evals.retrieval_eval` (add `--retrieval-only` to skip answers and the judge)
