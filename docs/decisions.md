@@ -478,8 +478,8 @@ The rule in D32 still keeps 2000 hybrid. Counting the 2 borderline fails as corr
 - **Alternatives.** Parse the query and reject expensive patterns. Allow only a fixed list of queries.
 - **Why.** A parser for two query languages is a large piece of code with its own bugs, and an allowlist takes away what makes the agent useful. These bounds are simple, testable and live in server code, not in a prompt (D17).
 - **Keep in mind.** Known gaps:
-  - An expensive regex is stopped by the timeout, not before it. The backend spends up to 10 s on it.
-  - `lookback_minutes` bounds the evaluation window, not the data the query reads. A range selector or `offset` is not parsed, so `rate(x[30d] offset 90d)` is accepted and sent.
+  - An expensive regex is stopped by the timeout, not before it. Prometheus spends up to 10 s on it. Loki and Tempo have no backend timeout (see below).
+  - `lookback_minutes` bounds the evaluation window, not the data the query reads. A range selector, `offset` or the PromQL `@` modifier is not parsed, so `rate(x[30d] offset 90d)` is accepted and sent.
   - Loki and Tempo have no total deadline, only the httpx per-operation timeout, so a slow trickle of bytes can outlast 10 s.
 - **Status.** Decided.
 
@@ -498,7 +498,7 @@ The rule in D32 still keeps 2000 hybrid. Counting the 2 borderline fails as corr
   - redirects are not followed, and `trust_env` is off, so a proxy variable cannot reroute requests;
   - an error never carries a URL.
 
-  Every telemetry tool result also goes through one wrapper. It cuts the text at 8000 characters and adds a note that says how much was left out. Runbook search has its own limits in its server code: a query of at most 1000 characters, at most 8 chunks, and at most 8000 characters in total. When the total is too large, whole trailing chunks are dropped and a note says how many, so every chunk id that is shown stays complete.
+  Every telemetry tool result also goes through one wrapper. It cuts the text at 8000 characters and adds a note that says how much was left out. Runbook search has its own limits in its server code: a query of at most 1000 characters, at most 8 chunks, and at most 8000 characters in total. When the total is too large, whole trailing chunks are dropped and a note says how many, so every chunk id that is shown stays complete. If the first chunk alone is too large, it is cut and a note says at how many characters.
 - **Alternatives.** Check each tool on its own. Rely on a read-only account at the backend.
 - **Why.** One place to review and one place to test. A new tool cannot skip a rule it never calls. The model never sees a backend address, so it cannot learn or repeat one.
 - **Status.** Decided.
