@@ -1,0 +1,84 @@
+# Run from the repository root: docker compose -f demo_system/docker-compose.yml up --build
+# FAULT_ADMIN_TOKEN comes from your shell or from demo_system/.env (ignored by git).
+x-service: &service
+  build:
+    context: ..
+    dockerfile: demo_system/Dockerfile
+  restart: unless-stopped
+  environment: &common-env
+    OTEL_EXPORTER_OTLP_ENDPOINT: http://lgtm:4318
+    DEPLOYMENT_ENVIRONMENT: dev
+    FAULT_ADMIN_TOKEN: ${FAULT_ADMIN_TOKEN:?set FAULT_ADMIN_TOKEN in your shell or demo_system/.env}
+
+services:
+  lgtm:
+    image: grafana/otel-lgtm:latest
+    ports:
+      - "127.0.0.1:3000:3000" # Grafana
+      - "127.0.0.1:9090:9090" # Prometheus
+      - "127.0.0.1:3100:3100" # Loki
+      - "127.0.0.1:3200:3200" # Tempo
+
+  postgres:
+    image: postgres:16
+    environment:
+      POSTGRES_DB: orders
+      # Local demo database that is never published to the host.
+      POSTGRES_PASSWORD: ${DEMO_POSTGRES_PASSWORD:-demo-local-only}
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U postgres -d orders"]
+      interval: 3s
+      timeout: 3s
+      retries: 20
+
+  payments:
+    <<: *service
+    command: ["uvicorn", "demo_system.payments.main:app", "--host", "0.0.0.0", "--port", "8000"]
+    # The container limit is the backstop; the service exits itself at 90% (see payments.watchdog).
+    mem_limit: 512m
+    environment:
+      <<: *common-env
+      SERVICE_NAME: payments
+      PAYMENTS_FRAUD_CACHE_MAX_ENTRIES: "10000"
+      PAYMENTS_MEMORY_LIMIT: 512Mi
+    ports:
+      - "127.0.0.1:8003:8000"
+    depends_on:
+      - lgtm
+
+  orders:
+    <<: *service
+    command: ["uvicorn", "demo_system.orders.main:app", "--host", "0.0.0.0", "--port", "8000"]
+    environment:
+      <<: *common-env
+      SERVICE_NAME: orders
+      ORDERS_DATABASE_URL: postgresql+psycopg://postgres:${DEMO_POSTGRES_PASSWORD:-demo-local-only}@postgres:5432/orders
+      ORDERS_PAYMENTS_URL: http://payments:8000
+    ports:
+      - "127.0.0.1:8002:8000"
+    depends_on:
+      postgres:
+        condition: service_healthy
+      payments:
+        condition: service_started
+
+  frontend:
+    <<: *service
+    command: ["uvicorn", "demo_system.frontend.main:app", "--host", "0.0.0.0", "--port", "8000"]
+    environment:
+      <<: *common-env
+      SERVICE_NAME: frontend
+      FRONTEND_ORDERS_URL: http://orders:8000
+    ports:
+      - "127.0.0.1:8001:8000"
+    depends_on:
+      - orders
+
+  loadgen:
+    <<: *service
+    command: ["python", "-m", "demo_system.loadgen"]
+    environment:
+      LOADGEN_TARGET: http://frontend:8000
+      LOADGEN_PROFILE: ${LOADGEN_PROFILE:-normal}
+    depends_on:
+      - frontend
