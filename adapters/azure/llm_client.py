@@ -3,6 +3,7 @@ from typing import Any, TypeVar
 import openai
 from pydantic import BaseModel, ValidationError
 
+from core.models import ToolCall, ToolReply
 from core.settings import AzureOpenAISettings
 
 T = TypeVar("T", bound=BaseModel)
@@ -74,6 +75,56 @@ class LlmClient:
         if parsed is None:
             raise ModelOutputError("model returned no parsed output")
         return parsed
+
+    def chat_with_tools(
+        self,
+        messages: list[dict[str, Any]],
+        tools: list[dict[str, Any]] | None,
+        response_model: type[T],
+    ) -> ToolReply[T]:
+        self._count()
+        kwargs: dict[str, Any] = {}
+        if tools:
+            kwargs = {"tools": tools, "parallel_tool_calls": True}
+        try:
+            completion = self._sdk.chat.completions.parse(
+                messages=messages,
+                model=self._chat_deployment,
+                response_format=response_model,
+                temperature=self._temperature,
+                **kwargs,
+            )
+        except (
+            ValidationError,
+            openai.LengthFinishReasonError,
+            openai.ContentFilterFinishReasonError,
+        ) as e:
+            raise ModelOutputError(f"model output did not parse: {type(e).__name__}") from e
+        message = completion.choices[0].message
+        calls = tuple(
+            ToolCall(id=c.id, name=c.function.name, arguments=c.function.arguments)
+            for c in (message.tool_calls or [])
+        )
+        parsed = None if calls else message.parsed
+        if not calls and parsed is None:
+            raise ModelOutputError("model returned neither tool calls nor a parsed answer")
+        usage = getattr(completion, "usage", None)
+        wire: dict[str, Any] = {"role": "assistant", "content": message.content}
+        if calls:
+            wire["tool_calls"] = [
+                {
+                    "id": c.id,
+                    "type": "function",
+                    "function": {"name": c.name, "arguments": c.arguments},
+                }
+                for c in calls
+            ]
+        return ToolReply(
+            tool_calls=calls,
+            parsed=parsed,
+            total_tokens=usage.total_tokens if usage else 0,
+            message=wire,
+        )
 
     def embed(self, texts: list[str]) -> list[list[float]]:
         self._count()

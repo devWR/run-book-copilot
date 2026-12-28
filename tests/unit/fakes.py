@@ -1,10 +1,12 @@
 """In-memory stand-ins for LlmClient and VectorIndex, shared by the unit tests."""
 
+import json
 from collections.abc import Iterable, Sequence
+from typing import Any
 
 from adapters.azure.llm_client import CallLimitExceeded
 from core.index import IndexStats
-from core.models import IndexedChunk, SearchHit, SearchMode
+from core.models import IndexedChunk, SearchHit, SearchMode, ToolCall, ToolReply
 
 
 class FakeIndex:
@@ -61,6 +63,7 @@ class FakeLlm:
         self.calls = 0
         self.embedded: list[list[str]] = []
         self.last_messages: list[dict[str, str]] | None = None
+        self.tool_calls_seen: list[tuple[list[dict[str, Any]], list[dict[str, Any]] | None]] = []
 
     def _count(self) -> None:
         if self.calls >= self.max_calls:
@@ -79,3 +82,30 @@ class FakeLlm:
         if isinstance(result, Exception):
             raise result
         return result
+
+    def chat_with_tools(self, messages, tools, response_model):
+        self._count()
+        self.tool_calls_seen.append((list(messages), tools))
+        result = self.chat.pop(0)
+        if isinstance(result, Exception):
+            raise result
+        return result
+
+
+def tool_reply(*calls: tuple[str, str, dict], tokens: int = 100) -> ToolReply:
+    """Each call is (call id, tool name, arguments)."""
+    tool_calls = tuple(ToolCall(cid, name, json.dumps(args)) for cid, name, args in calls)
+    message = {
+        "role": "assistant",
+        "content": None,
+        "tool_calls": [
+            {"id": c.id, "type": "function", "function": {"name": c.name, "arguments": c.arguments}}
+            for c in tool_calls
+        ],
+    }
+    return ToolReply(tool_calls=tool_calls, parsed=None, total_tokens=tokens, message=message)
+
+
+def answer_reply(model_answer, tokens: int = 100) -> ToolReply:
+    message = {"role": "assistant", "content": model_answer.model_dump_json()}
+    return ToolReply(tool_calls=(), parsed=model_answer, total_tokens=tokens, message=message)

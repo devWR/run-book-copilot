@@ -100,3 +100,95 @@ def test_content_filter_becomes_model_output_error():
     sdk.chat.completions.parse = filtered
     with pytest.raises(ModelOutputError):
         LlmClient(sdk, "chat", "emb", 3, max_calls=2).chat_structured(MSG, Echo)
+
+
+USAGE = SimpleNamespace(total_tokens=321)
+
+
+class ToolSdk:
+    """Records the kwargs of every parse call and returns a scripted message."""
+
+    def __init__(self, tool_calls=(), parsed=None, usage=USAGE, raises=None):
+        self.kwargs: list[dict] = []
+        self._tool_calls, self._parsed, self._usage, self._raises = (
+            tool_calls,
+            parsed,
+            usage,
+            raises,
+        )
+        self.chat = SimpleNamespace(completions=SimpleNamespace(parse=self._parse))
+
+    def _parse(self, **kwargs):
+        self.kwargs.append(kwargs)
+        if self._raises:
+            raise self._raises
+        calls = [
+            SimpleNamespace(
+                id=cid, type="function", function=SimpleNamespace(name=name, arguments=args)
+            )
+            for cid, name, args in self._tool_calls
+        ]
+        msg = SimpleNamespace(
+            content=None, parsed=self._parsed, tool_calls=calls or None, refusal=None
+        )
+        return SimpleNamespace(choices=[SimpleNamespace(message=msg)], usage=self._usage)
+
+
+TOOLS = [{"type": "function", "function": {"name": "t", "description": "d", "parameters": {}}}]
+
+
+def tool_llm(sdk, max_calls=5):
+    return LlmClient(sdk, "chat", "emb", 3, max_calls=max_calls)
+
+
+def test_chat_with_tools_counts_before_calling():
+    sdk = ToolSdk(parsed=HI)
+    llm = tool_llm(sdk, max_calls=1)
+    llm.chat_with_tools(MSG, TOOLS, Echo)
+    with pytest.raises(CallLimitExceeded):
+        llm.chat_with_tools(MSG, TOOLS, Echo)
+    assert len(sdk.kwargs) == 1
+
+
+def test_tools_are_sent_with_parallel_calls():
+    sdk = ToolSdk(parsed=HI)
+    tool_llm(sdk).chat_with_tools(MSG, TOOLS, Echo)
+    assert sdk.kwargs[0]["tools"] == TOOLS
+    assert sdk.kwargs[0]["parallel_tool_calls"] is True
+
+
+def test_no_tools_means_no_tool_arguments():
+    sdk = ToolSdk(parsed=HI)
+    tool_llm(sdk).chat_with_tools(MSG, None, Echo)
+    assert "tools" not in sdk.kwargs[0]
+    assert "parallel_tool_calls" not in sdk.kwargs[0]
+
+
+def test_tool_calls_and_message_are_returned():
+    sdk = ToolSdk(tool_calls=[("c1", "a", '{"x": 1}'), ("c2", "b", "{}")])
+    reply = tool_llm(sdk).chat_with_tools(MSG, TOOLS, Echo)
+    assert [(c.id, c.name, c.arguments) for c in reply.tool_calls] == [
+        ("c1", "a", '{"x": 1}'),
+        ("c2", "b", "{}"),
+    ]
+    assert reply.parsed is None
+    assert reply.message["role"] == "assistant"
+    assert reply.message["tool_calls"][0]["function"]["name"] == "a"
+    assert reply.message["tool_calls"][0]["id"] == "c1"
+
+
+def test_total_tokens_read_from_usage():
+    assert tool_llm(ToolSdk(parsed=HI)).chat_with_tools(MSG, TOOLS, Echo).total_tokens == 321
+    reply = tool_llm(ToolSdk(parsed=HI, usage=None)).chat_with_tools(MSG, TOOLS, Echo)
+    assert reply.total_tokens == 0
+
+
+def test_parse_failure_raises_model_output_error():
+    err = openai.LengthFinishReasonError(completion=SimpleNamespace(usage=None))
+    with pytest.raises(ModelOutputError):
+        tool_llm(ToolSdk(raises=err)).chat_with_tools(MSG, TOOLS, Echo)
+
+
+def test_reply_with_neither_calls_nor_parsed_raises():
+    with pytest.raises(ModelOutputError):
+        tool_llm(ToolSdk()).chat_with_tools(MSG, TOOLS, Echo)
