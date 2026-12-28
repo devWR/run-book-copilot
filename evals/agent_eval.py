@@ -317,7 +317,8 @@ def main(argv: Sequence[str] | None = None) -> int:
 
     records: list[RunRecord] = []
     code = 0
-    prompt = load_agent_prompt()
+    # The baseline gets the runbook-only prompt, so record the version it actually used.
+    prompt = load_agent_prompt(["search_runbooks"] if args.baseline else None)
     try:
         run_eval(
             cases,

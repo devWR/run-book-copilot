@@ -119,3 +119,35 @@ def test_cli_any_other_failure_exits_1_with_the_type_only(monkeypatch, capsys, f
     assert cli.main(["q"], env=full_env) == 1
     err = capsys.readouterr().err
     assert "RuntimeError" in err and "SECRET" not in err and "oai.example.com" not in err
+
+
+def test_runbook_only_toolbox_gets_a_prompt_without_telemetry_instructions(settings, monkeypatch):
+    class RunbookBox(Box):
+        specs = [{"type": "function", "function": {"name": "search_runbooks"}}]
+
+    @asynccontextmanager
+    async def fake_open(servers, env, timeout, tool_timeout):
+        yield RunbookBox()
+
+    monkeypatch.setattr(run_mod, "open_toolbox", fake_open)
+    llm = refusing_llm()
+    anyio.run(lambda: run_question("q", settings, servers=["runbook_search"], llm=llm))
+    system = llm.tool_calls_seen[0][0][0]["content"]
+    assert "list_services" not in system and "search_runbooks" in system
+
+
+def test_full_toolbox_keeps_the_telemetry_prompt(settings, monkeypatch):
+    class FullBox(Box):
+        specs = [
+            {"type": "function", "function": {"name": n}}
+            for n in ("search_runbooks", "list_services", "query_metrics")
+        ]
+
+    @asynccontextmanager
+    async def fake_open(servers, env, timeout, tool_timeout):
+        yield FullBox()
+
+    monkeypatch.setattr(run_mod, "open_toolbox", fake_open)
+    llm = refusing_llm()
+    anyio.run(lambda: run_question("q", settings, llm=llm))
+    assert "list_services" in llm.tool_calls_seen[0][0][0]["content"]

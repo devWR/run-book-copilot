@@ -1,6 +1,8 @@
 import json
 import logging
+import re
 import time
+from collections.abc import Collection
 from hashlib import sha256
 from importlib.resources import files
 from typing import Any, Protocol
@@ -17,6 +19,7 @@ from rag.models import CheckedAnswer, ModelAnswer
 
 _steps_log = logging.getLogger("agent.steps")
 
+_CLOSING_TAG = re.compile(r"</(\s*)tool_result", re.IGNORECASE)
 FINAL_REQUEST = "Answer now with what you have. Say what is missing."
 
 
@@ -29,8 +32,16 @@ class ToolLlm(Protocol):
     ) -> ToolReply[ModelAnswer]: ...
 
 
-def load_agent_prompt() -> str:
-    return files("agent").joinpath("prompts/agent.md").read_text(encoding="utf-8")
+TELEMETRY_TOOLS = frozenset(
+    {"list_services", "query_metrics", "search_logs", "find_traces", "get_trace"}
+)
+
+
+def load_agent_prompt(tool_names: Collection[str] | None = None) -> str:
+    # A prompt that tells the model to call tools it does not have wastes calls on errors.
+    telemetry = tool_names is None or bool(TELEMETRY_TOOLS & set(tool_names))
+    name = "agent.md" if telemetry else "agent_runbooks.md"
+    return files("agent").joinpath("prompts", name).read_text(encoding="utf-8")
 
 
 def prompt_version(prompt: str) -> str:
@@ -40,6 +51,8 @@ def prompt_version(prompt: str) -> str:
 def _tool_message(call_id: str, text: str, cite: str | None, error: bool) -> dict[str, str]:
     tag = '<tool_result error="true">' if error else "<tool_result>"
     header = f"[cite as {cite}]\n" if cite else ""
+    # Tool text is data from the system under diagnosis; it must not be able to end its own block.
+    text = _CLOSING_TAG.sub(r"<\\/\1tool_result", text)
     return {
         "role": "tool",
         "tool_call_id": call_id,
@@ -131,6 +144,8 @@ async def run_agent(
             text = guard.cap(outcome.text)
             cite = store.add(call.name, index, text, outcome.is_error)
             made[key] = cite or call.name
+            if outcome.is_error:
+                guard.forget(call.name, arguments)
             messages.append(_tool_message(call.id, text, cite, outcome.is_error))
             steps.append(
                 Step(index, call.name, server, key, len(text), outcome.is_error, False, cite)

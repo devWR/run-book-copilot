@@ -45,11 +45,12 @@ async def run_question(
         settings.agent.connect_timeout_s,
         settings.agent.tool_timeout_s,
     ) as toolbox:
+        names = [spec["function"]["name"] for spec in toolbox.specs]
         return await run_agent(
             question,
             llm if llm is not None else build_agent_llm(settings),
             toolbox,
-            load_agent_prompt(),
+            load_agent_prompt(names),
             settings.agent,
         )
 

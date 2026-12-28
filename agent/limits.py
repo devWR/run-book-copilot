@@ -53,6 +53,10 @@ class RunGuard:
         self._repeats += 1
         return "skip" if self._repeats == 1 else "stop"
 
+    def forget(self, tool: str, arguments: Mapping[str, Any]) -> None:
+        # A failed call may be a timeout or a backend blip, so the same call is allowed again.
+        self._seen.discard(_key(tool, arguments))
+
     def cap(self, text: str) -> str:
         limit = self._s.max_tool_result_chars
         if len(text) <= limit:
