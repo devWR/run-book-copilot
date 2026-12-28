@@ -456,6 +456,74 @@ The rule in D32 still keeps 2000 hybrid. Counting the 2 borderline fails as corr
 - **Keep in mind.** Fault 3 is a `pg_sleep` in the SQL, not a missing index, so the runbook's `EXPLAIN` advice is not literally reproducible. Fault 4 ends in a self-reported exit at 90% of the memory limit. Thresholds in `verify.py` are private to it and are not part of the 3c contract. Measured on the live stack: the payments memory growth `deriv(...[5m])` is about 6 KB/s when healthy and 1 to 1.4 MB/s with the leak, so the 100 KB/s "present" and 50 KB/s "clear" thresholds sit far from both. That rate is a 5 minute regression, so the default clear timeout is 420 s. An empty Prometheus result is NaN and fails a rule (no data is not healthy), except where a rule says it is fine.
 - **Status.** Decided.
 
+### D39. A fifth telemetry tool: `get_trace`
+- **Decision.** The telemetry server has five tools. The fifth, `get_trace`, takes a trace id and returns a summary of its spans.
+- **Alternatives.** Four tools only, with trace search returning more detail per trace. Let the agent read raw trace JSON.
+- **Why.** Faults 1 and 5 look the same in a trace search: both give a slow `orders` request. They differ only by where the time sits inside the trace. Search results cannot show that.
+- **Status.** Decided.
+
+### D40. HTTP transport is tested now, and it is stateless
+- **Decision.** Both servers run over stdio or HTTP (`--transport stdio|http`, D10). HTTP uses `stateless_http=True`, so nothing about a session stays in memory. It binds to `127.0.0.1` by default. Only the flag `--host 0.0.0.0` opens it to other machines. The contract tests run every server over stdio and over HTTP.
+- **Alternatives.** Test stdio only and add HTTP in milestone 5.
+- **Why.** D10 rules 4, 5 and 7 are cheap to keep now and expensive to retrofit. A test that runs both transports finds a session-state bug before a remote deployment does.
+- **Keep in mind.** There is no authentication on the HTTP transport yet. That belongs to milestone 5, so do not expose the port.
+- **Status.** Decided.
+
+### D41. No query parsing: bound the cost with range, step, series and timeout
+- **Decision.** The server does not parse PromQL or LogQL. It bounds the cost around the query instead:
+  - the time range (D42);
+  - the step: at least 15 s, and at most 120 points per series;
+  - at most 20 series per result;
+  - a 10 s timeout, which the backend enforces.
+- **Alternatives.** Parse the query and reject expensive patterns. Allow only a fixed list of queries.
+- **Why.** A parser for two query languages is a large piece of code with its own bugs, and an allowlist takes away what makes the agent useful. These bounds are simple, testable and live in server code, not in a prompt (D17).
+- **Keep in mind.** Known gap: an expensive regex is stopped by the timeout, not before it. The backend spends up to 10 s on it.
+- **Status.** Decided.
+
+### D42. Relative time ranges only
+- **Decision.** Tools take `lookback_minutes`, default 15 and at most 60. There are no absolute start and end times.
+- **Alternatives.** Let the model pass timestamps.
+- **Why.** Models get absolute timestamps wrong, and a relative range is the only thing the on-call question needs ("what happened just now"). One number is easy to cap.
+- **Keep in mind.** The agent cannot look at an incident from yesterday. That is not a goal of this project.
+- **Status.** Decided.
+
+### D43. Read-only is enforced by one HTTP client
+- **Decision.** All backend calls go through one client with these rules:
+  - GET only;
+  - a path allowlist for each backend;
+  - a trace id must be 16 to 32 hex characters;
+  - redirects are not followed, and `trust_env` is off, so a proxy variable cannot reroute requests;
+  - an error never carries a URL.
+
+  Every tool result also goes through one wrapper. It cuts the text at 8000 characters and adds a note that says how much was left out.
+- **Alternatives.** Check each tool on its own. Rely on a read-only account at the backend.
+- **Why.** One place to review and one place to test. A new tool cannot skip a rule it never calls. The model never sees a backend address, so it cannot learn or repeat one.
+- **Status.** Decided.
+
+### D44. Tool results are summaries, shaped by what the live runs showed
+- **Decision.** Tools return short text summaries, not raw JSON. Raw responses cost 20K to 40K tokens (D14). Four details came from live runs against the faults:
+  1. **Fault 1.** A `connect` span of 1457 ms looked like a database problem. The real cause was a blocking sleep in the handler that blocked the event loop. `get_trace` now shows `parent=` and `self=` for each span, and a `largest self time:` header.
+  2. **Fault 2.** The self-time header alone points at the wrong service. An `errors:` header names the deepest error spans. Send and receive spans never count as error children.
+  3. **Fault 3 and logs.** Log lines are grouped. A group shows the count, the numeric range of the first changing value (`n=2502..2514`), the age of the newest line and at most 2 sample lines.
+  4. **Noise.** Noisy span attributes are dropped, and `http send` and `http receive` spans are folded into a count.
+- **Alternatives.** Return raw JSON and cap it. Let the model summarise.
+- **Why.** A cap cuts the end, and the useful part may be there. The summary is plain code, so a test can check it. The live runs showed what a model needs to tell the faults apart.
+- **Keep in mind.** The summary hides data on purpose, so a wrong rule can hide the cause. Live results per fault were 24 to 2713 characters, all far below the 8000 cap. Largest: the runbook search at 2713.
+- **Status.** Decided. Verify: the fault 4 `MemoryError` log line was not seen live, because `payments` had not restarted yet when the check ran.
+
+### D45. One shared `serving.py`, and a quieter Azure log
+- **Decision.** `mcp_servers/serving.py` holds argument parsing, stderr logging and the transport switch. It has no server logic. Each server stays its own package and calls it. The Azure SDK HTTP logger is set to WARNING.
+- **Alternatives.** Copy the start-up code into each server.
+- **Why.** The transport rules of D10 must be identical in both servers. The Azure logger printed full request URLs and headers at INFO, which breaks the rule that logs hold no endpoints or keys.
+- **Status.** Decided.
+
+### D46. One Dockerfile per server, not in Compose yet
+- **Decision.** Each server has its own Dockerfile. Both are built from the repository root and run as a non-root user. They are not in the demo Compose file.
+- **Alternatives.** One image for both servers. Add them to Compose.
+- **Why.** Separate images let milestone 5 deploy and scale them separately. Compose is for the demo system, which the servers observe, not part of.
+- **Keep in mind.** Both images install the whole main dependency set, 456 MB each. That is a known trade-off. Fix it later with a dependency split for each server.
+- **Status.** Decided.
+
 ## Open items
 
 These were not decided. Decide them while you build.

@@ -6,7 +6,7 @@ An engineer asks "why is service X returning 503s?" and gets an answer that cite
 Later milestones add an agent that also checks live metrics, logs and traces.
 
 > **Status:** milestones 1 and 2 are done, and milestone 3 is in progress. You can ask questions through `POST /chat` and get cited answers from the documents.
-> The demo system with its five faults exists (milestone 3a). The assistant does not see live telemetry yet: the MCP servers (3b) and the agent (3c) are *planned*.
+> The demo system with its five faults exists (milestone 3a), and so do the two MCP servers (3b). The assistant does not see live telemetry yet, because the agent (3c) is *planned*.
 
 ## What works today
 
@@ -15,6 +15,7 @@ Later milestones add an agent that also checks live metrics, logs and traces.
 - **Cite the sources.** Every answer quotes the documents. Code checks each quote against the retrieved text.
 - **Refuse.** If the documents do not support an answer, the system says so.
 - **Measure quality.** An eval of 40 labelled questions compares chunk sizes and search modes.
+- **Serve tools over MCP.** Two servers exist: runbook search, and read-only telemetry (Prometheus, Loki, Tempo) with five tools. Each runs over stdio or HTTP. No agent calls them yet. See "Run the MCP servers".
 
 The documents describe a made-up shop with three services: `frontend`, `orders` and `payments`. Questions about anything else should be refused, unless a public document covers them (Kubernetes, Prometheus, OpenTelemetry, Jaeger, incident response).
 
@@ -27,7 +28,7 @@ The documents describe a made-up shop with three services: `frontend`, `orders` 
 
 ## What comes next (planned)
 
-1. **Investigate.** An agent calls read-only tools through MCP. Examples: a PromQL query for the error rate, a Loki log search, a Tempo trace search.
+1. **Investigate.** An agent calls the read-only MCP tools. Examples: a PromQL query for the error rate, a Loki log search, a Tempo trace search.
 2. **Observe.** Every request produces a trace with token cost and latency.
 3. **Evaluate diagnoses.** Eval runs score the agent against faults with a known root cause.
 
@@ -63,7 +64,7 @@ The copilot's own telemetry goes to Langfuse, so the investigator is never confu
 | Language | Python 3.12 |
 | LLM access | Azure OpenAI through the plain `openai` SDK |
 | Agent (*planned*) | A hand-written loop with step, token and repeat limits |
-| Tools (*planned*) | MCP servers, stdio first and remote HTTP later |
+| Tools | Two MCP servers (`mcp` Python SDK): stdio and HTTP work, remote deployment is *planned* |
 | Search | Azure AI Search, Free tier |
 | Evals | Own script for retrieval and answers; RAGAS and DeepEval *planned* |
 | LLM traces (*planned*) | OpenTelemetry and Langfuse Cloud |
@@ -94,6 +95,35 @@ docker compose -f demo_system/docker-compose.yml down
 ```
 
 Grafana is at `http://127.0.0.1:3000`. All ports are bound to `127.0.0.1`. The `/admin/fault` routes share each service port and use one shared token, so they must never get external ingress.
+
+## Run the MCP servers
+
+Each server is its own package. It reads only its own environment variables, writes logs to stderr, and takes `--transport stdio|http`. HTTP is stateless and binds to `127.0.0.1` unless you pass `--host 0.0.0.0`. There is no authentication yet, so do not expose the port.
+
+```bash
+# Telemetry: needs the three backend URLs of the demo system
+export TELEMETRY_PROMETHEUS_URL=<prometheus-url>
+export TELEMETRY_LOKI_URL=<loki-url>
+export TELEMETRY_TEMPO_URL=<tempo-url>
+uv run python -m mcp_servers.telemetry --transport stdio
+uv run python -m mcp_servers.telemetry --transport http --port 8000
+
+# Runbook search: needs the Azure settings in .env
+uv run --env-file .env python -m mcp_servers.runbook_search --transport stdio
+uv run --env-file .env python -m mcp_servers.runbook_search --transport http --port 8001
+
+# Images: build from the repository root
+docker build -f mcp_servers/telemetry/Dockerfile -t mcp-telemetry .
+docker build -f mcp_servers/runbook_search/Dockerfile -t mcp-runbook-search .
+```
+
+Live check against the demo system. It starts both servers, asks the questions an agent would ask for one fault, and prints what the model would see. Start the demo system and a fault first (see above). Starting a fault does not clear the others, so clear between runs:
+
+```bash
+uv run python -m demo_system.run_fault --clear
+uv run python -m demo_system.run_fault 3
+uv run --env-file .env python -m mcp_servers.live_check --fault 3    # --fault takes 1 to 5; --no-runbooks skips the runbook search
+```
 
 ## Repository layout
 
@@ -134,6 +164,11 @@ evals/               evaluation
   prompts/judge.md   system prompt of the judge
   report.py          prints the score table and writes the output file
   output/            every answer and verdict of a run; ignored by git
+mcp_servers/        MCP servers, each its own package
+  serving.py         shared start-up: arguments, stderr logging, transport switch; no server logic
+  telemetry/         read-only Prometheus, Loki and Tempo tools, with limits and summaries
+  runbook_search/    search over the runbook index
+  live_check.py      calls the tools against the demo system for one fault
 scripts/import_public_docs.py  re-downloads docs/public from GitHub at pinned commits
 infra/               Bicep for the Azure resources (see "Deploying the infrastructure")
 docs/                design notes: decisions.md and interview-qa.md
@@ -142,7 +177,7 @@ tests/hooks/         tests for the Claude Code hook
 .claude/             Claude Code settings, a hook that blocks reading secret files, project skills
 ```
 
-*Planned* for later milestones: `agent/` (agent loop and MCP client), `mcp_servers/` (runbook search and read-only telemetry), and Container Apps in `infra/`.
+*Planned* for later milestones: `agent/` (agent loop and MCP client), and Container Apps in `infra/`.
 
 The demo system lives in `demo_system/`: `common/` (OpenTelemetry setup, fault switch), `frontend/`, `orders/`, `payments/`, `loadgen/`, `faults.json` with its loader `ground_truth.py`, `run_fault.py` and `verify.py`.
 
