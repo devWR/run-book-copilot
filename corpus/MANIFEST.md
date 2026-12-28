@@ -12,11 +12,13 @@ They were drafted with an LLM and edited by hand. Teams, addresses and hosts are
 |---|---|---|
 | `http_server_request_duration_seconds` (histogram, labels `http_route`, `http_response_status_code`) | all | latency, errors |
 | `db_client_operation_duration_seconds` (labels `db_operation_name`, `db_collection_name`) | orders | slow query |
-| `db_client_connections_usage` (label `state` = `used` / `idle`) | orders | pool exhaustion |
-| `db_client_connections_max` | orders | pool exhaustion |
-| `db_client_connections_pending_requests` | orders | pool exhaustion |
+| `db_client_connection_count` (label `db_client_connection_state` = `used` / `idle`) | orders | pool exhaustion |
+| `db_client_connection_max` | orders | pool exhaustion |
+| `db_client_connection_pending_requests` | orders | pool exhaustion |
 | `process_memory_usage_bytes` | payments | memory leak |
 | Label `service_name` on metrics and Loki streams; `resource.service.name` in Tempo | all | every query |
+
+Log bodies are plain text. The severity is structured metadata, queried as `| severity_text="ERROR"`.
 
 Log lines the runbooks expect: `orders request timed out after 3s` (frontend), `payment call failed`, `slow query`, `waiting for a database connection`, `pool timeout` (orders), `MemoryError` and `processor returned error` (payments).
 

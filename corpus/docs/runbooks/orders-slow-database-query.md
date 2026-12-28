@@ -26,7 +26,7 @@ Use this runbook when a database query in `orders` takes much longer than normal
    { resource.service.name = "orders" && span.db.system = "postgresql" && duration > 200ms }
    ```
 
-   The span attribute `db.query.text` holds the statement. A sequential scan over `orders` filtered by `customer_id` is the classic case.
+   The span attribute `db.statement` holds the statement. A sequential scan over `orders` filtered by `customer_id` is the classic case.
 
 3. Check the slow-query log line that orders writes for statements over 500 ms:
 

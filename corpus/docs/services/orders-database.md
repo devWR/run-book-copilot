@@ -25,9 +25,9 @@ Orders exports these database client metrics over OTLP:
 | Metric | Meaning |
 |---|---|
 | `db_client_operation_duration_seconds` | query duration histogram, labels `db_operation_name`, `db_collection_name` |
-| `db_client_connections_usage` | connections by `state` (`used`, `idle`) |
-| `db_client_connections_max` | the pool size |
-| `db_client_connections_pending_requests` | requests waiting for a connection |
+| `db_client_connection_count` | connections by `db_client_connection_state` (`used`, `idle`) |
+| `db_client_connection_max` | the pool size |
+| `db_client_connection_pending_requests` | requests waiting for a connection |
 
 ## Maintenance
 

@@ -6,7 +6,7 @@ Use this runbook when callers of `orders` see HTTP 503 responses.
 
 ## How orders produces a 503
 
-`orders` returns 503 when a dependency it needs to finish the request fails. It does not return 503 for its own bugs; those are 500. The dependency for checkout is `payments`. When `payments` fails, `orders` retries once and then answers 503 with the body `payment service unavailable`.
+`orders` returns 503 when a dependency it needs to finish the request fails. It does not return 503 for its own bugs or for a full connection pool; those are 500 (`pool timeout` after 5 s without a database connection). If you see 500 with `pool timeout`, use [Orders connection pool exhaustion](orders-connection-pool-exhaustion.md) instead. The dependency for checkout is `payments`. When `payments` fails, `orders` retries once and then answers 503 with the body `payment service unavailable`.
 
 So a 503 from orders usually means the root cause is in **payments**, not in orders.
 

@@ -19,15 +19,15 @@ A service that is slow and busy is short of CPU. A service that is slow and idle
 1. Check the pool:
 
    ```promql
-   db_client_connections_usage{service_name="orders", state="used"}
+   db_client_connection_count{service_name="orders", db_client_connection_state="used"}
    ```
 
-   Compare with `db_client_connections_max{service_name="orders"}`. If used equals max during the hang, the pool is exhausted.
+   Compare with `db_client_connection_max{service_name="orders"}`. If used equals max during the hang, the pool is exhausted.
 
 2. Check requests waiting for a connection:
 
    ```promql
-   db_client_connections_pending_requests{service_name="orders"}
+   db_client_connection_pending_requests{service_name="orders"}
    ```
 
 3. Check the logs:

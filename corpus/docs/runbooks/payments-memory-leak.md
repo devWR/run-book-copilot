@@ -28,7 +28,7 @@ Use this runbook when `payments` memory grows steadily until the process is kill
    {service_name="payments"} |= "MemoryError"
    ```
 
-4. Known leak: the in-process cache of fraud-rule results in `payments` has no size limit. It grows with every distinct card fingerprint. Check that `PAYMENTS_FRAUD_CACHE_MAX_ENTRIES` is set; the default is 10000.
+4. Known leak: the in-process cache of fraud-rule results in `payments` has no size limit. It grows with every distinct card fingerprint. Check that `PAYMENTS_FRAUD_CACHE_MAX_ENTRIES` is set. Production sets `10000`. If it is unset or `0` the cache has no bound.
 
 ## Mitigation
 
