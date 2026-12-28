@@ -82,13 +82,13 @@ Draft: Documents and log lines can contain instructions. I treat all retrieved t
 ## Evals
 
 **15. How do you know your judge is right?**
-Draft: I labelled 30 real answers by hand: 10 clearly good, 10 clearly bad and 10 borderline. I used 10 to tune the judge prompt and 20 to measure agreement. I never measured on the tuning set, because that would inflate the number. Fill in: the agreement rate, the disagreements, and what you changed in the judge prompt.
+I labelled 26 agent answers by hand without seeing the judge's verdict, then compared. I split them by fault, 8 for tuning and 18 held out, because the same case appears in both runs with near-identical answers and a split by answer would leak. Tuning agreement was 100%, above my 80% line, so I did not change the judge prompt. The held-out split, measured once with the tool refusing a second run, gave 89% agreement (16 of 18). Both disagreements were the same case, where the judge said the answer missed the 500 and 503 chain and my own notes said the same thing. The honest limit: only 1 of my 26 labels was "incorrect", so this shows the judge does not reject good answers but barely tests that it catches bad ones, and kappa on the held-out split was 0.00 because I used one label there. Details: `docs/judge-calibration.md`, D58.
 
 **16. What does the judge see, and why not the full transcript?**
 Draft: The judge gets the final diagnosis, a short evidence summary and the expected root cause. Raw telemetry can be 20K to 40K tokens per call. That is slow at my rate limit and expensive. Fill in: the token and cost difference you measured.
 
 **17. How do you test an agent that depends on live systems?**
-Draft: I run it against a demo system with known faults. Each case triggers a fault, asks a question and checks the tool choice, the evidence cited and the final diagnosis. Live runs are flaky, so I wait for a warm-up check and run each case 3 times. I compare scores as relative changes. Fill in: how much the three repeats varied.
+I run it against a demo system with five known faults, three cases per fault, two repeats. Each fault is switched on once, settled with the same checks as the demo's verify script, queried, then cleared. A case passes only if both repeats give a correct diagnosis with a valid telemetry citation. The first full run passed 2 of 5 faults (14 of 30 runs); my own rule needs 3. Live runs are noisy: in both full runs 4 of 15 cases passed once and failed once. One prompt fix aimed at the top cause made it worse (0 of 5, 8 of 30), so I reverted it and reported it (D56, D57).
 
 **18. What are the weaknesses of LLM-as-judge?**
 Draft: The judge can favour its own style, drift when the model version changes, and cost money on every run. I pin the judge version, keep a hand-labelled set and use a stronger model than the one answering. Fill in: whether you saw self-preference.
@@ -171,9 +171,9 @@ Collect these during the project. Use them in your answers.
 
 - Hit rate at 5 for each chunk size and for hybrid versus vector-only search. Done in milestone 2: question 4, and the full table in `decisions.md` (D31).
 - Gate baselines (milestone 5a): in `decisions.md` D54, and the break-it numbers in D55.
-- Judge agreement rate on the 20 measurement answers.
-- Agent diagnosis score for each of the five faults, over 2 repeats. Not measured yet: the eval runner exists (milestone 3c) but no fault run was made.
-- Tokens and cost per answer, and the share from tool results.
+- Judge agreement rate on the held-out answers: 89% (16 of 18), kappa 0.00 because of one human class. Tuning split 100% on 8. Done in milestone 5b: `docs/judge-calibration.md`, D58.
+- Agent diagnosis score, runs passed out of 6 per fault (first run, then after the reverted prompt change): `slow_handler` 0 and 1, `payment_errors` 5 and 2, `slow_query` 2 and 3, `fraud_cache_leak` 2 and 0, `connection_hold` 5 and 2. Faults passing: 2 of 5, then 0 of 5. D50 is not met (D56, D57).
+- Tokens per agent run: about 11,800 (first run) and 12,300 (fix run) on average, 6.0 model calls. Cost and the tool-result share are not measured.
 - Cold start time and the time until telemetry is useful.
-- How often each agent limit ended a run.
+- How often each agent limit ended a run: the 8-call limit ended 7 of 30 runs (first run) and 8 of 30 (fix run). One run ended on invalid model output. No other limit was hit.
 - Total spend per milestone against the 50 USD budget.

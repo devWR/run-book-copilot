@@ -3,10 +3,10 @@
 An on-call assistant for a platform team.
 
 An engineer asks "why is service X returning 503s?" and gets an answer that cites runbooks and service docs.
-An agent (milestone 3c, built but not yet scored on faults) also checks live metrics, logs and traces.
+An agent (milestone 3c) also checks live metrics, logs and traces. It passes 2 of 5 demo faults, short of the 3 of 5 target.
 
-> **Status:** milestones 1 and 2 are done, milestone 3 is in progress, and the eval gate of milestone 5 (5a) is built and measured. Judge calibration (5b) and the deployment files (5c) are not done. You can ask questions through `POST /chat` and get cited answers from the documents.
-> The demo system with its five faults exists (milestone 3a), and so do the two MCP servers (3b). The agent (3c) calls both servers from a hand-written loop (`python -m agent`). Its fault eval (`python -m evals.agent_eval`) exists, but **has not been run against the faults yet**, so there is no diagnosis score.
+> **Status:** milestones 1 and 2 are done, milestone 3 is in progress, and the eval gate of milestone 5 (5a) is built and measured. Judge calibration (5b) is done: the agent diagnosis judge agreed with the author on 89% of 18 held-out answers (`docs/judge-calibration.md`). The deployment files (5c) are not done. You can ask questions through `POST /chat` and get cited answers from the documents.
+> The demo system with its five faults exists (milestone 3a), and so do the two MCP servers (3b). The agent (3c) calls both servers from a hand-written loop (`python -m agent`). Its fault eval (`python -m evals.agent_eval`) passed 2 of 5 faults (14 of 30 runs) on the first full run, below the 3 of 5 target. One prompt fix made it worse (0 of 5) and was reverted. See D56 and D57 in `docs/decisions.md`.
 
 ## What works today
 
@@ -348,9 +348,9 @@ Other commands:
 - `uv run python -m scripts.import_public_docs` re-downloads `corpus/docs/public`. Ingest again afterwards.
 - `python3 -m unittest discover -s tests -t .` runs the hook tests.
 
-### Judge calibration (tooling only, not yet run)
+### Judge calibration
 
-The agent eval judges each diagnosis with `evals/prompts/agent_judge.md`, a copy of `judge.md` that can be tuned without moving the gate scores. Each run record stores `judge_prompt_version`. To check the judge against your own labels:
+The agent eval judges each diagnosis with `evals/prompts/agent_judge.md`, a copy of `judge.md` that can be tuned without moving the gate scores. Each run record stores `judge_prompt_version`. The first calibration is done (26 labels, see `docs/judge-calibration.md`). To repeat it against your own labels:
 
 1. `uv run python -m evals.calibration.sample --runs evals/runs/agent-<stamp>.json ... --seed <n>` draws 30 answers (10 tuning, 20 measurement, split by fault) into `evals/calibration/sample.json`. It holds no verdicts.
 2. `uv run python -m evals.calibration.label` shows one answer at a time, without the judge verdict, and saves each label to `evals/calibration/labels.jsonl`. Run it again to resume.
