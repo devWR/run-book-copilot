@@ -1,0 +1,90 @@
+import os
+import sys
+from pathlib import Path
+
+import anyio
+import pytest
+
+from agent.mcp_client import McpConnectError, http_headers, open_toolbox, stdio_params
+from core.settings import McpServerSettings
+
+ROOT = Path(__file__).resolve().parents[2]
+STUB = str(ROOT / "tests" / "unit" / "stub_runbook_server.py")
+
+
+def stdio(name="s", **kw):
+    return McpServerSettings(
+        name=name, transport="stdio", command=kw.pop("command", "python"), **kw
+    )
+
+
+def test_missing_forwarded_variable_names_the_variable():
+    server = stdio("runbook_search", forward_env=("AZURE_SEARCH_API_KEY",))
+    with pytest.raises(McpConnectError, match="AZURE_SEARCH_API_KEY"):
+        stdio_params(server, {"PATH": "/bin"})
+
+
+def test_stdio_child_gets_only_listed_variables():
+    server = stdio(env={"LITERAL": "1"}, forward_env=("WANTED",))
+    env = {"PATH": "/bin", "WANTED": "w", "SECRET_X": "nope", "AZURE_OPENAI_API_KEY": "k"}
+    params = stdio_params(server, env)
+    assert params.env == {"PATH": "/bin", "LITERAL": "1", "WANTED": "w"}
+
+
+def test_bearer_without_token_variable_names_it():
+    server = McpServerSettings(
+        name="my-server", transport="http", url="http://x/mcp", auth="bearer"
+    )
+    with pytest.raises(McpConnectError, match="MCP_MY_SERVER_TOKEN"):
+        http_headers(server, {})
+
+
+def test_bearer_header_built_from_the_token_variable():
+    server = McpServerSettings(
+        name="my-server", transport="http", url="http://x/mcp", auth="bearer"
+    )
+    assert http_headers(server, {"MCP_MY_SERVER_TOKEN": "t0k"}) == {"Authorization": "Bearer t0k"}
+    open_server = McpServerSettings(name="o", transport="http", url="http://x/mcp")
+    assert http_headers(open_server, {}) == {}
+
+
+def test_nonexistent_command_raises_mcp_connect_error_without_hanging():
+    async def scenario():
+        with anyio.fail_after(15):
+            async with open_toolbox([stdio("ghost", command="definitely-not-a-command")], {}, 5):
+                pass
+
+    with pytest.raises(McpConnectError, match="ghost"):
+        anyio.run(scenario)
+
+
+def _pythonpath_env():
+    env = {k: os.environ[k] for k in ("PATH", "SYSTEMROOT") if k in os.environ}
+    env["PYTHONPATH"] = os.pathsep.join([str(ROOT), str(ROOT / "tests" / "unit")])
+    return env
+
+
+def test_stub_server_tools_are_merged_and_callable():
+    good = stdio("stub", command=sys.executable, args=(STUB,), forward_env=("PYTHONPATH",))
+
+    async def scenario():
+        with anyio.fail_after(30):
+            async with open_toolbox([good], _pythonpath_env(), 20) as box:
+                assert box.server_of("search_runbooks") == "stub"
+                outcome = await box.call("search_runbooks", {"query": "orders"})
+                assert not outcome.is_error and "chunk_id" in outcome.text
+
+    anyio.run(scenario)
+
+
+def test_one_failing_server_closes_the_ones_already_open():
+    good = stdio("stub", command=sys.executable, args=(STUB,), forward_env=("PYTHONPATH",))
+    bad = stdio("ghost", command="definitely-not-a-command")
+
+    async def scenario():
+        with anyio.fail_after(30):
+            async with open_toolbox([good, bad], _pythonpath_env(), 20):
+                pass
+
+    with pytest.raises(McpConnectError, match="ghost"):
+        anyio.run(scenario)
