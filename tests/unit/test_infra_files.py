@@ -75,3 +75,38 @@ def test_no_secret_looking_values() -> None:
         assert not real, (path, real)
         for marker in markers:
             assert marker not in text, (path, marker)
+
+
+def test_containerapp_uses_user_assigned_identity() -> None:
+    assert "UserAssigned" in _text("modules/containerapp.bicep")
+
+
+def test_containerapp_secrets_are_key_vault_references() -> None:
+    text = _text("modules/containerapp.bicep")
+    assert "keyVaultUrl" in text
+    assert "identity: identityId" in text
+    assert not re.search(r"secrets:.*\bvalue:", text, re.S)
+
+
+def test_containerapp_scale_defaults() -> None:
+    text = _text("modules/containerapp.bicep")
+    assert "param minReplicas int = 0" in text
+    assert "param maxReplicas int = 1" in text
+
+
+def test_containerapp_supports_additional_ports() -> None:
+    assert "additionalPortMappings" in _text("modules/containerapp.bicep")
+
+
+def test_containerapp_ip_restrictions_allow_only_listed_ranges() -> None:
+    text = _text("modules/containerapp.bicep")
+    assert "ipSecurityRestrictions" in text
+    assert "action: 'Allow'" in text
+
+
+def test_containerjob_is_manual_with_timeout() -> None:
+    text = _text("modules/containerjob.bicep")
+    assert "triggerType: 'Manual'" in text
+    assert "replicaTimeout" in text
+    assert "UserAssigned" in text
+    assert "keyVaultUrl" in text
