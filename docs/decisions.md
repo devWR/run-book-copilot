@@ -550,7 +550,7 @@ The rule in D32 still keeps 2000 hybrid. Counting the 2 borderline fails as corr
 - **Decision.** Milestone 3c is met when at least 3 of 5 faults pass. A fault passes when 2 of its 3 cases pass, and a case passes only if all of its 2 repeats pass (diagnosis judged correct and at least one valid telemetry citation). The runner switches each fault on once, settles it with the `verify.py` present rules, runs its cases and repeats, then clears it (the clear rules of `verify.py`), instead of switching per case.
 - **Alternatives.** Switch per case (30 settle and clear waits).
 - **Why.** Settling and clearing take minutes each. The rule is fixed before the first run so "3 of 5" cannot be argued afterwards.
-- **Status.** Decided. **Result: not run yet.** The runner and 15 cases exist and a smoke run of the agent on a healthy stack worked (6 calls, about 10.5k tokens, a correct "no 503 seen" answer), but no fault run was made because `FAULT_ADMIN_TOKEN` was not available in the session. The `expect_evidence` strings in `evals/agent_cases.jsonl` are guesses and must be checked against real tool output before the first run.
+- **Status.** Decided. **Result: 2 of 5 faults pass on the first full run, 0 of 5 after the fix round, so D50 is not met (see D56 and D57).** Earlier note, kept: the runner and 15 cases exist and a smoke run of the agent on a healthy stack worked (6 calls, about 10.5k tokens, a correct "no 503 seen" answer), but no fault run was made because `FAULT_ADMIN_TOKEN` was not available in the session. The `expect_evidence` strings in `evals/agent_cases.jsonl` are guesses and must be checked against real tool output before the first run.
 
 ## Milestone 5a: the eval gate
 
@@ -614,16 +614,16 @@ The rule in D32 still keeps 2000 hybrid. Counting the 2 borderline fails as corr
 
 ### D57. The fix round made the score worse, so the prompt change is reverted
 - **Decision.** One prompt-only fix round, then one full re-run with the same settings (record `evals/runs/agent-20261228T210724Z.json`, agent prompt `d5cc5015`, judge prompt `ccb8c2ed`). The result was worse, so the prompt change is reverted (agent prompt back to `4ea58a4a`) and there is no second round, as the 5b spec says.
-- **The change.** Three additions to `agent/prompts/agent.md`: judge the symptom by what the telemetry shows and not by the figures in the question; answer from a runbook rule that matches what was seen, even when one confirming query is empty; after two empty results for one kind of signal, stop looking for it.
+- **The change.** Prompt `d5cc5015` exists only in commit `a3fe1d2` (reverted by `dfd96a3`), so merge this PR with a merge commit, not a squash. Three additions to `agent/prompts/agent.md`: judge the symptom by what the telemetry shows and not by the figures in the question; answer from a runbook rule that matches what was seen, even when one confirming query is empty; after two empty results for one kind of signal, stop looking for it.
 - **Result.** 0 of 5 faults pass (was 2 of 5). 8 of 30 runs passed (was 14). Refusals 18 (was 16). Answerable 12 (was 14), of which 9 judged correct (was 14 of 14). `max_calls` stops 8 (was 7). 3 runs newly passed and 9 newly failed.
 - **Why it did not work.**
   - The refusals did not go down. The agent still refused as often as before, and slightly more.
   - Answers built on a runbook rule cited only runbook text. The D50 rule needs a valid telemetry citation, so a correct diagnosis (`slow_handler-2`, repeat 1) still failed.
   - The looser rules produced wrong answers: 3 of the 12 answered runs were judged incorrect (`payment_errors-1` twice, `slow_handler-1`).
   - The call-budget sentence did not reduce `max_calls` stops, and `fraud_cache_leak` went from 2 passes to 0.
-- **Not explained.** The same case often flips between its two repeats, so a 30-run score is noisy. The record cannot prove that the prompt caused every drop. The log also shows `find_traces` rejecting an agent-written TraceQL query; that is a tool-description problem and was not touched.
+- **Not explained.** The same case often flips between its two repeats, so a 30-run score is noisy. The record cannot prove that the prompt caused every drop. The run log showed `find_traces` rejecting an agent-written TraceQL query (the record keeps only an error flag, on `slow_query-3` repeat 1). That is a tool-description problem and was not touched.
 - **Alternatives.** A second round on tool descriptions, or on the case wording. Both are out of scope: one round only, and cases stay frozen after the first run.
-- **Status.** Decided. D50 stays unmet. The reportable score is 2 of 5 faults (first run). The pool for judge calibration is the answerable runs of both records (26 answers, 23 judged correct and 3 incorrect).
+- **Status.** Decided. D50 stays unmet. The reportable score is 2 of 5 faults (first run). The pool for judge calibration is the answerable runs of both records (26 answers, 23 judged correct and 3 incorrect). The two records use different agent prompts (`4ea58a4a`, `d5cc5015`) and all 3 incorrect verdicts come from the reverted one, so the error rate of the pool does not describe the shipped agent. Part 2 reports this and each answer's prompt version.
 
 ## Open items
 
