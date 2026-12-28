@@ -24,6 +24,14 @@ class RunGuard:
         self._seen: set[str] = set()
         self._repeats = 0
 
+    @property
+    def calls(self) -> int:
+        return self._calls
+
+    @property
+    def tokens(self) -> int:
+        return self._tokens
+
     def can_call_with_tools(self) -> bool:
         # The last call is kept for the final answer without tools.
         return self._calls < self._s.max_model_calls - 1
