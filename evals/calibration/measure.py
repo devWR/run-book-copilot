@@ -21,6 +21,10 @@ class IncompleteLabels(RuntimeError):
     pass
 
 
+class EmptySplit(RuntimeError):
+    pass
+
+
 class MeasurementAlreadyRun(RuntimeError):
     pass
 
@@ -60,6 +64,8 @@ def run_measure(
     results_dir: Path,
 ) -> MeasureResult:
     items = [i for i in sample.items if i.split == split]
+    if not items:
+        raise EmptySplit(f"the sample has no {split} answers (pool too small or one fault only)")
     missing = [i.id for i in items if i.id not in labels]
     if missing:
         raise IncompleteLabels(f"{len(missing)} of {len(items)} {split} answers are not labeled")
@@ -167,7 +173,7 @@ def main(argv: Sequence[str] | None = None) -> int:
             prompt_version(prompt),
             args.results_dir,
         )
-    except (IncompleteLabels, MeasurementAlreadyRun) as exc:
+    except (EmptySplit, IncompleteLabels, MeasurementAlreadyRun) as exc:
         print(str(exc), file=sys.stderr)
         return 2
     print(format_result(result))

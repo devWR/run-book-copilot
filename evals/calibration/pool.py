@@ -24,7 +24,8 @@ def load_pool(run_paths: Sequence[Path]) -> list[PoolItem]:
     pool = []
     for path in run_paths:
         for rec in json.loads(path.read_text(encoding="utf-8"))["records"]:
-            if rec.get("error") or rec.get("refusal_reason") is not None:
+            # Baseline runs have no telemetry, so they are a different population.
+            if rec.get("error") or rec.get("refusal_reason") is not None or rec.get("baseline"):
                 continue
             pool.append(
                 PoolItem(

@@ -102,3 +102,9 @@ def test_main_writes_sample_and_refuses_to_overwrite(tmp_path):
     assert load_sample(out).seed == 4
     # redrawing would change which answers the author has already labeled
     assert main(argv) == 2
+
+
+def test_pool_skips_baseline_records(tmp_path):
+    recs = [record("a", 1, 1), {**record("a", 2, 1), "baseline": True}]
+    pool = load_pool([write_run(tmp_path / "agent-1.json", recs)])
+    assert [p.case_id for p in pool] == ["a-1"]

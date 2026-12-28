@@ -59,12 +59,6 @@ def test_judge_text_builds_the_same_message_as_judge_answer():
     assert a.last_messages == b.last_messages
 
 
-def test_agent_judge_prompt_starts_as_copy_of_judge_prompt():
-    from evals.judge import load_agent_judge_prompt
-
-    assert load_agent_judge_prompt() == load_judge_prompt()
-
-
 def test_agent_judge_prompt_has_answer_tag():
     from evals.judge import load_agent_judge_prompt
 

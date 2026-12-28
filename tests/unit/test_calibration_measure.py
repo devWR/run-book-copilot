@@ -121,3 +121,11 @@ def test_single_class_labels_give_undefined_kappa(tmp_path):
         "tuning", SAMPLE, human, judge_says([True] * 6), CASES, "abc12345", tmp_path
     )
     assert result.kappa is None
+
+
+def test_empty_split_raises_a_clear_error(tmp_path):
+    from evals.calibration.measure import EmptySplit
+
+    only_measurement = Sample(seed=1, short=True, items=[item(3, "measurement")])
+    with pytest.raises(EmptySplit):
+        run_measure("tuning", only_measurement, {}, judge_says([]), CASES, "abc12345", tmp_path)
