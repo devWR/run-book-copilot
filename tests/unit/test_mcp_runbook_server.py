@@ -5,7 +5,12 @@ from mcp.client import Client
 from core.models import Chunk, IndexedChunk
 from fakes import FakeIndex, FakeLlm
 from mcp_servers.runbook_search.__main__ import main
-from mcp_servers.runbook_search.server import MAX_TOP_K, create_server
+from mcp_servers.runbook_search.server import (
+    MAX_QUERY_CHARS,
+    MAX_RESULT_CHARS,
+    MAX_TOP_K,
+    create_server,
+)
 
 
 def make_index(count: int) -> FakeIndex:
@@ -123,3 +128,33 @@ def test_missing_azure_variable_returns_2_with_name_on_stderr_and_empty_stdout(c
     captured = capsys.readouterr()
     assert "missing environment variable AZURE_OPENAI_" in captured.err
     assert captured.out == ""
+
+
+def test_query_over_the_length_cap_is_error_result_without_embedding():
+    factory = Factory()
+    result = call(make_index(2), factory, {"query": "a" * (MAX_QUERY_CHARS + 1)})
+    assert result.is_error
+    assert str(MAX_QUERY_CHARS) in text(result)
+    assert factory.made == []
+    assert not call(make_index(2), Factory(), {"query": "a" * MAX_QUERY_CHARS}).is_error
+
+
+def test_oversize_result_drops_whole_trailing_chunks_and_says_so():
+    index = FakeIndex()
+    for i in range(5):
+        chunk = Chunk(f"doc#{i}", "doc", i, f"H{i}", "y" * 3000, "")
+        index.upsert([IndexedChunk(chunk, [0.0, 0.0, 0.0])])
+    out = text(call(index, Factory(), {"query": "q", "top_k": 5}))
+    assert len(out) <= MAX_RESULT_CHARS
+    kept = out.count("chunk_id:")
+    assert 1 <= kept < 5
+    for i in range(kept):
+        assert out.count(f"chunk_id: doc#{i}") == 1
+        assert "y" * 3000 in out
+    assert f"{5 - kept} more chunks left out" in out
+
+
+def test_clamping_top_k_is_announced():
+    out = text(call(make_index(12), Factory(), {"query": "q", "top_k": 50}))
+    assert out.startswith("top_k clamped to 8\n")
+    assert "clamped" not in text(call(make_index(12), Factory(), {"query": "q", "top_k": 8}))

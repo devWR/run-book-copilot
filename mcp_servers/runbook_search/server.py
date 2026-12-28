@@ -11,6 +11,12 @@ from core.models import SearchHit, SearchMode
 
 # A prompt is not a limit: the cap on result size lives here.
 MAX_TOP_K = 8
+MAX_QUERY_CHARS = 1000
+# Matches the telemetry default. Kept a constant: runbook chunks are already bounded by top_k.
+MAX_RESULT_CHARS = 8000
+
+# Room for the clamp note and the left-out note, so the total stays under the cap.
+_NOTE_ROOM = 100
 
 _log = logging.getLogger(__name__)
 
@@ -25,6 +31,23 @@ def _format_hit(hit: SearchHit) -> str:
         lines.append(hit.context)
     lines += [f"score: {hit.score}", "content:", hit.content]
     return "\n".join(lines)
+
+
+def _fit(blocks: list[str]) -> str:
+    """Drop whole trailing chunks so every chunk id that is shown stays complete and citable."""
+    kept: list[str] = []
+    used = 0
+    for block in blocks:
+        cost = len(block) + (2 if kept else 0)
+        if used + cost > MAX_RESULT_CHARS - _NOTE_ROOM:
+            break
+        kept.append(block)
+        used += cost
+    if not kept:
+        kept = [blocks[0][: MAX_RESULT_CHARS - _NOTE_ROOM]]
+    text = "\n\n".join(kept)
+    left = len(blocks) - len(kept)
+    return text + f"\n\n[{left} more chunks left out]" if left else text
 
 
 def create_server(
@@ -59,11 +82,14 @@ def create_server(
         wanted = default_top_k if top_k is None else top_k
         if wanted < 1:
             raise ToolError("top_k must be at least 1")
+        if len(query) > MAX_QUERY_CHARS:
+            raise ToolError(f"query is {len(query)} characters, the maximum is {MAX_QUERY_CHARS}")
         k = min(wanted, MAX_TOP_K)
+        note = f"top_k clamped to {MAX_TOP_K}\n" if wanted > MAX_TOP_K else ""
         vector = llm_factory().embed([query])[0]
         hits = index.search(query, vector, k, mode)
         if not hits:
             return "no matching chunks found"
-        return "\n\n".join(_format_hit(h) for h in hits)
+        return note + _fit([_format_hit(h) for h in hits])
 
     return server
