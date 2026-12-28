@@ -108,7 +108,7 @@ def create_server(
         streams = (body.get("data") or {}).get("result") if isinstance(body, dict) else None
         if not isinstance(streams, list):
             raise BackendError("the backend returned an unexpected answer")
-        return with_note(summarise_logs(streams, limits, now_ns=int(clock() * 1e9)), clamped, count)
+        return with_note(summarise_logs(streams, limits, now_ns=int(end * 1e9)), clamped, count)
 
     @tool
     def find_traces(

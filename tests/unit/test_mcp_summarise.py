@@ -367,10 +367,14 @@ def test_each_group_shows_its_own_age():
         (now - 90 * 10**9, "gamma ok"),
     ]
     out = summarise_logs([_timed_stream(entries)], L, now_ns=now)
-    assert "1x alpha <n> | newest 2 s ago: alpha 1" in out
-    assert "2x beta <n> | newest 30 s ago: beta 7" in out
-    assert "1x gamma ok | newest 90 s ago: gamma ok" in out
-    assert out.endswith("newest lines:\nbeta 8")
+    assert out == (
+        "4 log lines in 3 groups\n"
+        "2x beta <n> | newest 30 s ago: beta 7\n"
+        "1x alpha <n> | newest 2 s ago: alpha 1\n"
+        "1x gamma ok | newest 90 s ago: gamma ok\n"
+        "newest lines:\n"
+        "beta 8"
+    )
 
 
 def test_newest_lines_block_lists_only_lines_not_already_shown():
@@ -384,20 +388,26 @@ def test_newest_lines_block_lists_only_lines_not_already_shown():
     assert "worda" not in block
 
 
-def test_newest_lines_skip_consecutive_duplicates_and_respect_cap():
+def test_newest_lines_block_is_capped_at_max_log_lines():
     now = 10**18
-    # 11 groups so the shown samples do not cover the tail; repeats stay adjacent.
-    names = [f"kind{chr(97 + i)} x" for i in range(11)]
-    entries = []
-    t = now
-    for name in names:
-        for _ in range(3):
-            entries.append((t, name))
-            t -= 1
+    # 16 distinct one-line groups: the first 10 are shown as groups, 6 are left over for the block.
+    entries = [(now - i, f"msg {chr(97 + i)}") for i in range(16)]
     out = summarise_logs([_timed_stream(entries)], Limits(max_log_lines=4), now_ns=now)
-    block = out.split("newest lines:")[1].strip().splitlines()
-    assert len(block) <= 4
-    assert len(block) == len(set(block))
+    assert out.endswith("6 more groups not shown\nnewest lines:\nmsg k\nmsg l\nmsg m\nmsg n")
+
+
+def test_newest_lines_skip_consecutive_duplicates():
+    now = 10**18
+    # "a 1" is the group sample; the two adjacent "a 2" lines collapse to one.
+    entries = [(now - i, line) for i, line in enumerate(["a 1", "a 2", "a 2", "a 3"])]
+    out = summarise_logs([_timed_stream(entries)], L, now_ns=now)
+    assert out.endswith("newest lines:\na 2\na 3")
+
+
+def test_future_log_timestamp_renders_zero_age():
+    now = 10**18
+    out = summarise_logs([_timed_stream([(now + 5 * 10**9, "from the future")])], L, now_ns=now)
+    assert out.endswith("newest 0 s ago: from the future")
 
 
 def test_largest_self_time_ranks_only_listed_spans():
