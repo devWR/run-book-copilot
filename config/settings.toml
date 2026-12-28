@@ -35,3 +35,34 @@ index_name = "runbooks-eval"   # separate from the live index so a grid run neve
 chunk_sizes = [300, 800, 2000]
 max_calls = 700
 judge_max_calls = 300
+agent_judge_max_calls = 100
+
+[agent]
+max_model_calls = 8          # 7 with tools, the last one is the final answer without tools
+token_budget = 40000         # first guess, retuned from live runs
+max_tool_result_chars = 6000 # below the server cap of 8000 on purpose
+connect_timeout_s = 20
+
+[[mcp_servers]]
+name = "runbook_search"
+transport = "stdio"
+command = "python"
+args = ["-m", "mcp_servers.runbook_search"]
+forward_env = [
+    "AZURE_OPENAI_ENDPOINT",
+    "AZURE_OPENAI_API_KEY",
+    "AZURE_SEARCH_ENDPOINT",
+    "AZURE_SEARCH_API_KEY",
+    "PYTHONPATH",
+]
+
+[[mcp_servers]]
+name = "telemetry"
+transport = "stdio"
+command = "python"
+args = ["-m", "mcp_servers.telemetry"]
+
+[mcp_servers.env]
+TELEMETRY_PROMETHEUS_URL = "http://127.0.0.1:9090"
+TELEMETRY_LOKI_URL = "http://127.0.0.1:3100"
+TELEMETRY_TEMPO_URL = "http://127.0.0.1:3200"

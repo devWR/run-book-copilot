@@ -37,6 +37,12 @@ def make_settings(eval_index="runbooks-eval", sizes=(300, 800, 2000), live="runb
             "limits": {"chat_max_calls": 3, "ingestion_max_calls": 60},
             "ingestion": {"corpus_dir": "corpus/docs", "embed_batch_size": 16},
             "answer": {"temperature": 0.0},
+            "agent": {
+                "max_model_calls": 8,
+                "token_budget": 40000,
+                "max_tool_result_chars": 6000,
+                "connect_timeout_s": 20,
+            },
             "eval": {
                 "judge_deployment": "judge-model",
                 "index_name": eval_index,
