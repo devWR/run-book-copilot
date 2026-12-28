@@ -37,7 +37,8 @@ def test_clamp_reports_clamping():
 def test_step_keeps_points_under_max(minutes):
     step = Limits().step_seconds(minutes)
     assert step >= 15
-    assert minutes * 60 / step <= 120
+    # query_range includes both endpoints, so a window of N seconds yields N // step + 1 points.
+    assert minutes * 60 // step + 1 <= 120
 
 
 def test_from_env_overrides_and_rejects_bad_values():

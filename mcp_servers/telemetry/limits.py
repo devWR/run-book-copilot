@@ -74,5 +74,6 @@ class Limits:
         return requested, False
 
     def step_seconds(self, lookback_minutes: int) -> int:
-        needed = math.ceil(lookback_minutes * 60 / self.max_points)
+        # query_range includes both endpoints, so N points need only N - 1 intervals.
+        needed = math.ceil(lookback_minutes * 60 / (self.max_points - 1))
         return max(self.min_step_s, needed)

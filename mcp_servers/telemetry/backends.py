@@ -43,7 +43,13 @@ class ReadOnlyClient:
     ) -> None:
         self._base_urls: dict[str, str] = dict(base_urls)
         self._timeout_s = timeout_s
-        self._client = httpx.Client(timeout=timeout_s, follow_redirects=False, transport=transport)
+        # trust_env=False so a proxy variable in the environment cannot reroute requests.
+        self._client = httpx.Client(
+            timeout=timeout_s, follow_redirects=False, transport=transport, trust_env=False
+        )
+
+    def close(self) -> None:
+        self._client.close()
 
     def send(
         self,
@@ -69,6 +75,8 @@ class ReadOnlyClient:
             return self._client.get(base.rstrip("/") + path, params=query)
         except httpx.TimeoutException:
             raise BackendError("the backend timed out") from None
+        except httpx.InvalidURL:
+            raise BackendError("the backend address is not configured correctly") from None
         except httpx.HTTPError:
             raise BackendError("the backend could not be reached") from None
 

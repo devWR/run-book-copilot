@@ -106,3 +106,22 @@ def test_400_keeps_backend_message():
     )
     with pytest.raises(BackendError, match="parse error: unexpected end of input"):
         client.get_json("prometheus", "/api/v1/query")
+
+
+def test_client_ignores_proxy_environment_variables():
+    client, _ = make_client(ok)
+    assert client._client.trust_env is False
+
+
+def test_malformed_base_url_is_a_backend_error_without_the_url():
+    client = ReadOnlyClient({"loki": "http://[broken"}, timeout_s=10)
+    with pytest.raises(BackendError) as info:
+        client.get_json("loki", "/loki/api/v1/query_range")
+    assert "broken" not in str(info.value)
+    client.close()
+
+
+def test_close_closes_the_http_client():
+    client, _ = make_client(ok)
+    client.close()
+    assert client._client.is_closed
