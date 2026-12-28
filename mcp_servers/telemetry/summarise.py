@@ -211,20 +211,92 @@ def _spans(trace: dict) -> list[tuple[str, dict]]:
     return out
 
 
+# Low-value keys that otherwise crowd the per-span attribute budget.
+_NOISE_SPAN_ATTRIBUTES = frozenset(
+    {
+        "url.scheme",
+        "network.protocol.version",
+        "network.protocol.name",
+        "user_agent.original",
+        "asgi.event.type",
+        "network.peer.address",
+        "network.peer.port",
+        "db.name",
+        "db.user",
+        "server.address",
+        "server.port",
+        "http.flavor",
+    }
+)
+_PRIORITY_SPAN_ATTRIBUTES = (
+    "http.response.status_code",
+    "http.status_code",
+    "url.full",
+    "http.route",
+    "db.statement",
+    "db.system",
+)
+_MAX_STATEMENT_CHARS = 120
+_INTERNAL_SPAN_SUFFIXES = (" http send", " http receive")
+
+
+def _attribute_rank(key: str) -> int:
+    if key == "error" or key.startswith("exception."):
+        return 0
+    if key in _PRIORITY_SPAN_ATTRIBUTES:
+        return 1 + _PRIORITY_SPAN_ATTRIBUTES.index(key)
+    return len(_PRIORITY_SPAN_ATTRIBUTES) + 1
+
+
+def _select_attributes(attributes: dict[str, str], max_chars: int) -> list[tuple[str, str]]:
+    kept = [(k, v) for k, v in attributes.items() if k not in _NOISE_SPAN_ATTRIBUTES]
+    kept.sort(key=lambda kv: _attribute_rank(kv[0]))  # stable: ties keep original order
+    out = []
+    for key, value in kept[:_MAX_SPAN_ATTRIBUTES]:
+        if key == "db.statement" and len(value) > _MAX_STATEMENT_CHARS:
+            value = value[:_MAX_STATEMENT_CHARS] + "..."
+        out.append((key, _cut_line(value, max_chars)))
+    return out
+
+
 def summarise_trace(trace: dict, limits: Limits) -> str:
     spans = _spans(trace)
     if not spans:
         return "no spans in this trace"
+    by_id = {s["spanId"]: (svc, s) for svc, s in spans if s.get("spanId")}
+    child_ms: dict[str, float] = {}
+    for _, span in spans:
+        parent_id = span.get("parentSpanId")
+        if parent_id in by_id:
+            child_ms[parent_id] = child_ms.get(parent_id, 0.0) + _duration_ms(span)
+
+    def self_ms(span: dict) -> float:
+        # Parallel children can sum past the parent, so clamp instead of going negative.
+        return max(0.0, _duration_ms(span) - child_ms.get(span.get("spanId"), 0.0))
+
     spans.sort(key=lambda s: _duration_ms(s[1]), reverse=True)
-    lines = [f"{len(spans)} spans, slowest first"]
-    for service, span in spans[: limits.max_spans]:
-        attrs = list(_attr_map(span.get("attributes")).items())[:_MAX_SPAN_ATTRIBUTES]
-        attr_text = " ".join(f"{k}={_cut_line(v, limits.max_log_line_chars)}" for k, v in attrs)
+    top_service, top = max(spans, key=lambda s: self_ms(s[1]))
+    lines = [
+        f"{len(spans)} spans, slowest first",
+        f"largest self time: {top_service} {top.get('name', '?')} {_fmt(self_ms(top))} ms",
+    ]
+    listed = [
+        (svc, s) for svc, s in spans if not str(s.get("name", "")).endswith(_INTERNAL_SPAN_SUFFIXES)
+    ]
+    omitted = len(spans) - len(listed)
+    if omitted:
+        lines.append(f"{omitted} send/receive spans omitted")
+    for service, span in listed[: limits.max_spans]:
+        parent = by_id.get(span.get("parentSpanId"))
+        parent_text = f" parent={parent[0]} {parent[1].get('name', '?')}" if parent else ""
+        attrs = _select_attributes(_attr_map(span.get("attributes")), limits.max_log_line_chars)
+        attr_text = " ".join(f"{k}={v}" for k, v in attrs)
         lines.append(
             f"span {service} {span.get('name', '?')} {_fmt(_duration_ms(span))} ms "
-            f"status={_status(span)}" + (f" {attr_text}" if attr_text else "")
+            f"self={_fmt(self_ms(span))} ms{parent_text} status={_status(span)}"
+            + (f" {attr_text}" if attr_text else "")
         )
-    hidden = len(spans) - limits.max_spans
+    hidden = len(listed) - limits.max_spans
     if hidden > 0:
         lines.append(f"{hidden} more spans not shown")
     return "\n".join(lines)

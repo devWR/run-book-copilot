@@ -1,3 +1,6 @@
+import json
+from pathlib import Path
+
 from mcp_servers.telemetry.limits import Limits
 from mcp_servers.telemetry.summarise import (
     normalise_message,
@@ -222,3 +225,109 @@ def test_log_group_shows_newest_raw_line():
     out = summarise_logs([_stream(lines)], L)
     group = next(ln for ln in out.splitlines() if ln.startswith("3x"))
     assert "newest: pool timeout after 30001 ms" in group
+
+
+_FIXTURE = Path(__file__).parent / "data" / "fault1_slow_trace.json"
+
+
+def _fixture_out():
+    return summarise_trace(json.loads(_FIXTURE.read_text()), L)
+
+
+def _span_lines(out):
+    return [ln for ln in out.splitlines() if ln.startswith("span ")]
+
+
+def test_fixture_header_names_the_handler_with_unexplained_time():
+    out = _fixture_out()
+    header = next(ln for ln in out.splitlines() if ln.startswith("largest self time:"))
+    assert header.startswith("largest self time: orders GET /orders ")
+    # 2970.455 total minus children 1457.060 + 4.105 + 0.020 + 0.010
+    assert "1509.26 ms" in header
+    assert out.splitlines()[0].endswith("slowest first")
+    assert out.splitlines()[1] == header
+
+
+def test_fixture_connect_has_small_self_time_and_its_parent():
+    line = next(ln for ln in _span_lines(_fixture_out()) if " connect " in ln)
+    assert "self=1457.06 ms" in line
+    assert "parent=orders GET /orders" in line
+    handler = next(ln for ln in _span_lines(_fixture_out()) if "orders GET /orders 2970" in ln)
+    assert "self=1509.26 ms" in handler
+    assert "parent=frontend GET" in handler
+
+
+def test_fixture_drops_noise_attributes_and_send_spans():
+    out = _fixture_out()
+    for noise in ("asgi.event.type", "user_agent.original", "url.scheme", "network.protocol"):
+        assert noise not in out
+    assert "http send" not in out
+    assert "4 send/receive spans omitted" in out
+    assert len(_span_lines(out)) == 5
+    assert "db.statement=SELECT" in out
+    assert len(out) < 1500
+
+
+def test_root_span_has_no_parent_field():
+    root = next(ln for ln in _span_lines(_fixture_out()) if ln.startswith("span frontend GET /api"))
+    assert "parent=" not in root
+
+
+def test_self_time_clamped_when_children_overlap_parent():
+    spans = [
+        _span(1, 10),
+        _span(2, 8, parentSpanId="s1"),
+        _span(3, 8, parentSpanId="s1"),
+    ]
+    out = summarise_trace(_trace(spans), L)
+    parent_line = next(ln for ln in _span_lines(out) if " op1 " in ln)
+    assert "self=0 ms" in parent_line
+    assert "largest self time: orders op2 8 ms" in out
+
+
+def test_orphan_parent_id_is_treated_as_root():
+    out = summarise_trace(_trace([_span(1, 5, parentSpanId="gone")]), L)
+    assert "parent=" not in out
+    assert "self=5 ms" in out
+
+
+def test_send_receive_spans_omitted_but_count_toward_parent_self_time():
+    spans = [
+        _span(1, 100),
+        {**_span(2, 30, parentSpanId="s1"), "name": "GET http send"},
+        {**_span(3, 20, parentSpanId="s1"), "name": "GET http receive"},
+    ]
+    out = summarise_trace(_trace(spans), L)
+    assert "2 send/receive spans omitted" in out
+    assert "http send" not in out and "http receive" not in out
+    assert "self=50 ms" in out
+
+
+def test_max_spans_cap_applies_to_listed_spans_only():
+    spans = [_span(i, i + 1) for i in range(5)]
+    spans += [{**_span(10 + i, 1), "name": "x http send"} for i in range(5)]
+    out = summarise_trace(_trace(spans), Limits(max_spans=3))
+    assert len(_span_lines(out)) == 3
+    assert "2 more spans not shown" in out
+    assert "5 send/receive spans omitted" in out
+
+
+def test_db_statement_cut_at_120_chars_and_ranked_before_db_system():
+    attrs = [
+        {"key": "db.system", "value": {"stringValue": "postgresql"}},
+        {"key": "db.statement", "value": {"stringValue": "SELECT " + "c" * 300}},
+    ]
+    out = summarise_trace(_trace([_span(1, 5, attributes=attrs)]), L)
+    statement = out.split("db.statement=")[1].split(" db.system")[0]
+    assert len(statement) <= 123
+    assert statement.endswith("...")
+    assert out.index("db.statement=") < out.index("db.system=")
+
+
+def test_attribute_priority_and_cap_of_four():
+    keys = ["zzz", "http.route", "url.full", "http.response.status_code", "error", "aaa"]
+    attrs = [{"key": k, "value": {"stringValue": "v"}} for k in keys]
+    out = summarise_trace(_trace([_span(1, 5, attributes=attrs)]), L)
+    line = _span_lines(out)[0]
+    order = sorted((k for k in keys if f"{k}=" in line), key=lambda k: line.index(f"{k}="))
+    assert order == ["error", "http.response.status_code", "url.full", "http.route"]
