@@ -1,0 +1,125 @@
+import pytest
+
+from demo_system.ground_truth import load_faults
+from demo_system.stack import set_load_profile
+from demo_system.verify import CLEARS, PRESENT, Rule, failures, measure, run_fault_check
+
+
+class FakeStack:
+    def __init__(self, values=None):
+        self.values = values or {}
+        self.calls = []
+        self.faults = []
+
+    def promql(self, query):
+        self.calls.append(("promql", query))
+        return self.values.get(query, 0.0)
+
+    def logql(self, query, window_seconds):
+        self.calls.append(("logql", query))
+        return int(self.values.get(query, 0))
+
+    def traceql(self, query, window_seconds):
+        self.calls.append(("traceql", query))
+        return int(self.values.get(query, 0))
+
+    def set_fault(self, service, name):
+        self.faults.append((service, name))
+
+
+def test_every_fault_has_rules_for_signals_it_actually_names():
+    for fault in load_faults():
+        names = {s.name for s in fault.proving_signals}
+        for rule in PRESENT[fault.id] + CLEARS[fault.id]:
+            assert rule.signal in names, (fault.id, rule.signal)
+
+
+def test_measure_uses_the_query_kind_of_each_signal():
+    fault = load_faults()[1]
+    stack = FakeStack()
+    measure(stack, fault, window_seconds=60)
+    assert {kind for kind, _ in stack.calls} == {"promql", "logql"}
+    assert len(stack.calls) == len(fault.proving_signals)
+
+
+def test_failures_lists_the_rules_that_do_not_hold():
+    rules = [Rule("a", "gt", 1.0), Rule("b", "lt", 5.0), Rule("c", "ge_signal", "d")]
+    values = {"a": 2.0, "b": 9.0, "c": 3.0, "d": 3.0}
+    assert failures(values, rules) == ["b: 9.0 is not < 5.0"]
+
+
+def test_ge_signal_compares_two_measured_values():
+    rule = [Rule("used", "ge_signal", "max")]
+    assert failures({"used": 10.0, "max": 10.0}, rule) == []
+    assert failures({"used": 9.0, "max": 10.0}, rule)
+
+
+def test_lt_signal_compares_two_measured_values():
+    rule = [Rule("used", "lt_signal", "max")]
+    assert failures({"used": 4.0, "max": 10.0}, rule) == []
+    assert failures({"used": 10.0, "max": 10.0}, rule)
+
+
+def test_a_healthy_stack_fails_every_present_rule():
+    for fault in load_faults():
+        stack = FakeStack()
+        result = run_fault_check(
+            stack, fault, present_timeout=0, clear_timeout=0, interval=0, sleep=lambda s: None
+        )
+        assert not result.present_ok, fault.id
+
+
+def test_a_faulty_stack_that_recovers_passes():
+    fault = load_faults()[2]
+    by_name = {s.name: s.query for s in fault.proving_signals}
+    state = {"on": True}
+
+    class Stack(FakeStack):
+        def _v(self, query):
+            for rule in (PRESENT if state["on"] else CLEARS)[fault.id]:
+                if by_name[rule.signal] == query:
+                    return rule.value + 1 if rule.op == "gt" else rule.value - 1
+            return 0.0
+
+        promql = lambda self, q: self._v(q)  # noqa: E731
+        logql = lambda self, q, window_seconds: self._v(q)  # noqa: E731
+        traceql = lambda self, q, window_seconds: self._v(q)  # noqa: E731
+
+        def set_fault(self, service, name):
+            state["on"] = name is not None
+            super().set_fault(service, name)
+
+    stack = Stack()
+    result = run_fault_check(
+        stack, fault, present_timeout=0, clear_timeout=0, interval=0, sleep=lambda s: None
+    )
+    assert result.present_ok and result.cleared_ok
+    assert stack.faults == [("orders", "slow_query"), ("orders", None)]
+
+
+def test_the_fault_is_cleared_even_when_the_signal_never_shows():
+    fault = load_faults()[0]
+    stack = FakeStack()
+    run_fault_check(
+        stack, fault, present_timeout=0, clear_timeout=0, interval=0, sleep=lambda s: None
+    )
+    assert stack.faults[-1] == ("orders", None)
+
+
+def test_set_load_profile_runs_compose_with_the_profile_in_the_environment():
+    seen = {}
+
+    def runner(command, env, check):
+        seen.update(command=command, env=env, check=check)
+
+    set_load_profile("peak", runner=runner, base_env={"PATH": "/bin"})
+    assert seen["env"]["LOADGEN_PROFILE"] == "peak"
+    assert seen["env"]["PATH"] == "/bin"
+    assert seen["command"][:2] == ["docker", "compose"]
+    assert seen["command"][-1] == "loadgen"
+    assert seen["check"] is True
+
+
+def test_set_load_profile_rejects_an_unknown_profile():
+    with pytest.raises(ValueError):
+        set_load_profile("huge", runner=lambda *a, **k: None, base_env={})
