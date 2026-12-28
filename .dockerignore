@@ -1,4 +1,5 @@
-# Shared by the demo and the two MCP server images: keep secrets and unrelated code out.
+# Shared by every image (az acr build has no verified per-Dockerfile ignore file): keep secrets and unrelated code out.
+# api, ingestion, rag and corpus are sent as context because their images copy them; each Dockerfile copies only what it needs.
 .env
 .env.*
 **/.env
@@ -6,13 +7,9 @@
 .git
 .venv
 .claude
-corpus
 docs
 evals
 tests
-rag
-api
-ingestion
 infra
 scripts
 **/__pycache__
