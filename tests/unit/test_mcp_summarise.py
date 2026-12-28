@@ -550,7 +550,13 @@ def test_group_range_skipped_when_one_distinct_value():
 
 def test_group_range_for_float_numbers():
     out = _numbered_group(["took 2.25 ms", "took 10.5 ms", "took 1.5 ms"], 10**18)
-    assert "3x took <n> ms | n=1.5..10.5 |" in out
+    assert out == (
+        "3 log lines in 1 groups\n"
+        "3x took <n> ms | n=1.5..10.5 | newest 0 s ago: took 2.25 ms\n"
+        "newest lines:\n"
+        "took 10.5 ms\n"
+        "took 1.5 ms"
+    )
 
 
 def test_group_range_uses_the_first_number_and_ignores_ids():
@@ -567,7 +573,9 @@ def test_group_range_ignores_hex_ids_as_the_first_number():
 
 def test_template_without_numbers_has_no_range():
     out = _numbered_group(["connection refused", "connection refused"], 10**18)
-    assert "|" in out and "n=" not in out
+    assert out == (
+        "2 log lines in 1 groups\n2x connection refused | newest 0 s ago: connection refused"
+    )
 
 
 def test_mixed_three_groups_exact_output():
@@ -614,8 +622,11 @@ def test_group_line_never_repeats_in_the_block():
 
 
 def test_error_span_that_is_its_own_parent_is_still_named():
-    spans = [_span(1, 5, parentSpanId="s1", **_ERR)]
-    assert _errors_line(summarise_trace(_trace(spans), L)) == "errors: orders op1 -> error (5 ms)"
+    # The independent root keeps the cycle fallback from naming op1 without the guard.
+    spans = [_span(1, 5, parentSpanId="s1", **_ERR), _span(2, 9, **_ERR)]
+    assert _errors_line(summarise_trace(_trace(spans), L)) == (
+        "errors: orders op2 -> error (9 ms); orders op1 -> error (5 ms)"
+    )
 
 
 def test_error_parent_cycle_still_names_the_spans_in_it():
