@@ -217,6 +217,31 @@ def write_record(
     return path
 
 
+def run_meta(
+    *,
+    chat_deployment: str,
+    judge_deployment: str,
+    prompt: str,
+    judge_prompt: str,
+    corpus_version: str,
+    agent_settings: Mapping[str, Any],
+    repeats: int,
+    baseline: bool,
+) -> dict[str, Any]:
+    from agent.loop import prompt_version
+
+    return {
+        "chat_deployment": chat_deployment,
+        "judge_deployment": judge_deployment,
+        "prompt_version": prompt_version(prompt),
+        "judge_prompt_version": prompt_version(judge_prompt),
+        "corpus_version": corpus_version,
+        "agent_settings": dict(agent_settings),
+        "repeats": repeats,
+        "baseline": baseline,
+    }
+
+
 def _select(
     cases: list[AgentCase], args: argparse.Namespace, faults: list[Fault]
 ) -> list[AgentCase]:
@@ -234,13 +259,13 @@ def _ids(raw: str) -> list[str]:
 
 def main(argv: Sequence[str] | None = None) -> int:
     from adapters.azure.llm_client import LlmClient, build_sdk_client
-    from agent.loop import load_agent_prompt, prompt_version
+    from agent.loop import load_agent_prompt
     from agent.run import run_question
     from core.settings import load_settings
     from demo_system.stack import StackClient, StackUrls, set_load_profile, wait_for
     from demo_system.verify import CLEARS, PRESENT, failures, measure
     from evals.agent_report import format_report
-    from evals.judge import judge_text, load_judge_prompt
+    from evals.judge import judge_text, load_agent_judge_prompt
 
     parser = argparse.ArgumentParser(prog="python -m evals.agent_eval")
     parser.add_argument("--faults", type=lambda r: [int(i) for i in _ids(r)])
@@ -275,7 +300,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         max_calls=settings.eval.agent_judge_max_calls,
         temperature=0.0,
     )
-    judge_prompt = load_judge_prompt()
+    judge_prompt = load_agent_judge_prompt()
     servers = ["runbook_search"] if args.baseline else None
 
     def settle(fault: Fault) -> bool:
@@ -332,15 +357,16 @@ def main(argv: Sequence[str] | None = None) -> int:
         stack.close()
         path = write_record(
             records,
-            {
-                "chat_deployment": oai.chat_deployment,
-                "judge_deployment": settings.eval.judge_deployment,
-                "prompt_version": prompt_version(prompt),
-                "corpus_version": corpus_version(settings.ingestion.corpus_dir),
-                "agent_settings": settings.agent.model_dump(),
-                "repeats": args.repeats,
-                "baseline": args.baseline,
-            },
+            run_meta(
+                chat_deployment=oai.chat_deployment,
+                judge_deployment=settings.eval.judge_deployment,
+                prompt=prompt,
+                judge_prompt=judge_prompt,
+                corpus_version=corpus_version(settings.ingestion.corpus_dir),
+                agent_settings=settings.agent.model_dump(),
+                repeats=args.repeats,
+                baseline=args.baseline,
+            ),
             args.baseline,
             RUNS_DIR,
         )

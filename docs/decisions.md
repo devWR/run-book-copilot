@@ -599,6 +599,19 @@ The rule in D32 still keeps 2000 hybrid. Counting the 2 borderline fails as corr
 - **Keep in mind.** The worse prompt scored 0.0 once and 0.333 once on refusals, both below the threshold, but the demo is not perfectly repeatable. Exit 2 was shown with a nonexistent chat deployment (all 15 cases returned 404).
 - **Status.** Decided.
 
+## Milestone 5b: the agent score and judge calibration
+
+### D56. First full agent run: 2 of 5 faults pass, D50 not met
+- **Decision.** The first full run (5 faults, 3 cases, 2 repeats, record `evals/runs/agent-20261228T194624Z.json`, `gpt-4.1-mini`, prompt `4ea58a4a`, judge prompt `ccb8c2ed`) passed `connection_hold` and `payment_errors`. `fraud_cache_leak`, `slow_handler` and `slow_query` failed. 14 of 30 runs passed. Stop reasons: answered 22, `max_calls` 7, `model_error` 1. The D50 rule and the cases stay as they are.
+- **Failures.** 16 runs failed: 15 refusals (`answerable=false`) and 1 `invalid_model_output` (`payment_errors-1`). The judge ran only on the 14 answerable runs and called all 14 correct.
+- **Causes, ranked by cases explained** (tagged from the records, then checked against the live stack with `demo_system.verify --only 1 --only 3`, which passed for both faults):
+  1. **Prompt too conservative (10).** The agent saw elevated orders latency (about 0.95 s) that matched the runbook rule, but compared it with the figures in the question ("above 2 seconds") and refused. `slow_handler` (6) and part of `slow_query` (4).
+  2. **Call budget spent on absent data (6, all stopped at `max_calls`).** `fraud_cache_leak` (4) and `slow_query` (2) searched repeatedly for restarts or logs that were not there.
+  3. **Case wording does not match the fault size (6, `slow_handler`).** The questions say 2 seconds or more; the fault adds about 1 s. Not fixed: changing cases after seeing results is ruled out. Reported as a known limit. It makes cause 1 look larger than a prompt change can repair.
+  4. **Invalid model output (1).**
+- **Why this matters for 5b part 2.** Only 14 answers reached the judge, all judged correct. The calibration pool from this run is 14 answers with no incorrect verdicts.
+- **Status.** Measured. The fix round (prompt only, aimed at cause 1, with a small nudge for cause 2) is next.
+
 ## Open items
 
 These were not decided. Decide them while you build.

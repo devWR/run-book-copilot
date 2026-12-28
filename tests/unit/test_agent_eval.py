@@ -318,3 +318,21 @@ def test_fault_is_re_armed_before_every_run():
     runs = [i for i, e in enumerate(env.log) if e[0] == "run"]
     for i in runs:
         assert env.log[i - 1] == ("fault", "payments", "fraud_cache_leak")
+
+
+def test_run_meta_records_judge_prompt_version():
+    from agent.loop import prompt_version
+    from evals.agent_eval import run_meta
+
+    meta = run_meta(
+        chat_deployment="c",
+        judge_deployment="j",
+        prompt="agent prompt",
+        judge_prompt="judge prompt",
+        corpus_version="v",
+        agent_settings={},
+        repeats=2,
+        baseline=False,
+    )
+    assert meta["judge_prompt_version"] == prompt_version("judge prompt")
+    assert meta["prompt_version"] == prompt_version("agent prompt")

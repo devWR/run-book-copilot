@@ -57,3 +57,9 @@ def test_judge_text_builds_the_same_message_as_judge_answer():
     judge_answer(CASE, "ANS", a, "PROMPT")
     judge_text(CASE.question, CASE.type, CASE.reference_answer, "ANS", b, "PROMPT")
     assert a.last_messages == b.last_messages
+
+
+def test_agent_judge_prompt_has_answer_tag():
+    from evals.judge import load_agent_judge_prompt
+
+    assert "<answer>" in load_agent_judge_prompt()
