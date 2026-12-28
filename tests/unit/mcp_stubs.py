@@ -1,3 +1,8 @@
+import http.server
+import json
+import socket
+import threading
+
 import httpx
 
 from mcp_servers.telemetry.backends import ReadOnlyClient
@@ -71,3 +76,56 @@ def tempo_trace(service: str = "orders", spans: list[tuple[str, int]] | None = N
             }
         ]
     }
+
+
+def free_port() -> int:
+    with socket.socket() as s:
+        s.bind(("127.0.0.1", 0))
+        return s.getsockname()[1]
+
+
+class _Handler(http.server.BaseHTTPRequestHandler):
+    def do_GET(self) -> None:  # noqa: N802
+        path = self.path.split("?")[0]
+        if path.startswith("/prom") and path.endswith("/label/service_name/values"):
+            body = prom_label_values(["orders", "payments"])
+        elif path.startswith("/prom"):
+            body = prom_matrix(({"service_name": "orders"}, [1.0, 2.0]))
+        elif path.startswith("/loki"):
+            body = loki_streams(({"service_name": "orders"}, [(1_000_000_000, "boom")]))
+        elif path.startswith("/tempo"):
+            body = tempo_search()
+        else:
+            self.send_error(404)
+            return
+        data = json.dumps(body).encode()
+        self.send_response(200)
+        self.send_header("Content-Type", "application/json")
+        self.send_header("Content-Length", str(len(data)))
+        self.end_headers()
+        self.wfile.write(data)
+
+    def log_message(self, format: str, *args: object) -> None:
+        pass
+
+
+class StubBackends:
+    """One loopback server for all three backends; the path prefix picks the backend."""
+
+    def __init__(self) -> None:
+        self._server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), _Handler)
+        self._thread = threading.Thread(target=self._server.serve_forever, daemon=True)
+        self._thread.start()
+        self.url = f"http://127.0.0.1:{self._server.server_port}"
+
+    def env(self) -> dict[str, str]:
+        return {
+            "TELEMETRY_PROMETHEUS_URL": f"{self.url}/prom",
+            "TELEMETRY_LOKI_URL": f"{self.url}/loki",
+            "TELEMETRY_TEMPO_URL": f"{self.url}/tempo",
+        }
+
+    def stop(self) -> None:
+        self._server.shutdown()
+        self._server.server_close()
+        self._thread.join(timeout=5)

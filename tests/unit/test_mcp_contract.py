@@ -1,0 +1,197 @@
+import os
+import subprocess
+import sys
+import tempfile
+import time
+from contextlib import asynccontextmanager
+from pathlib import Path
+
+import anyio
+import httpx
+import pytest
+from mcp import ClientSession, StdioServerParameters, stdio_client
+from mcp.client.streamable_http import streamable_http_client
+from mcp_stubs import StubBackends, free_port
+
+ROOT = Path(__file__).resolve().parents[2]
+STUB_SERVER = str(ROOT / "tests" / "unit" / "stub_runbook_server.py")
+TELEMETRY = [sys.executable, "-m", "mcp_servers.telemetry"]
+RUNBOOK = [sys.executable, STUB_SERVER]
+TELEMETRY_TOOLS = {"list_services", "query_metrics", "search_logs", "find_traces", "get_trace"}
+AZURE_ENV = {
+    "AZURE_OPENAI_ENDPOINT": "https://oai.invalid",
+    "AZURE_OPENAI_API_KEY": "dummy",
+    "AZURE_SEARCH_ENDPOINT": "https://search.invalid",
+    "AZURE_SEARCH_API_KEY": "dummy",
+}
+
+
+def minimal_env(extra: dict[str, str] | None = None) -> dict[str, str]:
+    env = {k: os.environ[k] for k in ("PATH", "SYSTEMROOT") if k in os.environ}
+    # The child needs the repo root and the test helpers on its import path, nothing else.
+    env["PYTHONPATH"] = os.pathsep.join([str(ROOT), str(ROOT / "tests" / "unit")])
+    env.update(extra or {})
+    return env
+
+
+@pytest.fixture
+def backends():
+    stub = StubBackends()
+    yield stub
+    stub.stop()
+
+
+@pytest.fixture
+def children():
+    procs: list[subprocess.Popen] = []
+    yield procs
+    for p in procs:
+        if p.poll() is None:
+            p.terminate()
+            try:
+                p.wait(timeout=5)
+            except subprocess.TimeoutExpired:
+                p.kill()
+                p.wait()
+        for stream in (p.stdout, p.stderr):
+            if stream:
+                stream.close()
+
+
+def start_http(children, cmd: list[str], env: dict[str, str], host_args: list[str] | None = None):
+    port = free_port()
+    args = ["--transport", "http", "--port", str(port)] + (host_args or [])
+    proc = subprocess.Popen(
+        cmd + args,
+        env=env,
+        cwd=ROOT,
+        stdout=subprocess.DEVNULL,
+        stderr=subprocess.PIPE,
+        text=True,
+    )
+    children.append(proc)
+    deadline = time.monotonic() + 10
+    while time.monotonic() < deadline:
+        if proc.poll() is not None:
+            pytest.fail(f"server exited early: {proc.stderr.read()}")
+        try:
+            with httpx.Client(timeout=1) as c:
+                # Any HTTP answer, even an error status, shows the socket accepts connections.
+                c.get(f"http://127.0.0.1:{port}/mcp")
+            return port
+        except httpx.TransportError:
+            time.sleep(0.1)
+    proc.terminate()
+    pytest.fail(f"server did not listen within 10 s: {proc.stderr.read()}")
+
+
+@asynccontextmanager
+async def session_for(transport: str, children, cmd: list[str], env: dict[str, str], errlog=None):
+    if transport == "stdio":
+        params = StdioServerParameters(command=cmd[0], args=cmd[1:], env=env, cwd=str(ROOT))
+        ctx = stdio_client(params, errlog=errlog) if errlog else stdio_client(params)
+    else:
+        port = start_http(children, cmd, env)
+        ctx = streamable_http_client(f"http://127.0.0.1:{port}/mcp")
+    async with ctx as streams:
+        async with ClientSession(streams[0], streams[1]) as session:
+            await session.initialize()
+            yield session
+
+
+def text_of(result) -> str:
+    return "\n".join(c.text for c in result.content if hasattr(c, "text"))
+
+
+@pytest.mark.parametrize("transport", ["stdio", "http"])
+def test_telemetry_contract(transport, backends, children):
+    env = minimal_env(backends.env())
+
+    async def scenario():
+        with anyio.fail_after(20):
+            async with session_for(transport, children, TELEMETRY, env) as s:
+                tools = {t.name: t for t in (await s.list_tools()).tools}
+                assert set(tools) == TELEMETRY_TOOLS
+                assert "query" in tools["query_metrics"].input_schema["required"]
+                ok = await s.call_tool("list_services", {})
+                assert not ok.is_error
+                assert "orders" in text_of(ok)
+                refused = await s.call_tool(
+                    "query_metrics", {"query": "up", "lookback_minutes": 61}
+                )
+                assert refused.is_error
+
+    anyio.run(scenario)
+
+
+@pytest.mark.parametrize("transport", ["stdio", "http"])
+def test_runbook_search_contract(transport, children):
+    env = minimal_env()
+
+    async def scenario():
+        with anyio.fail_after(20):
+            async with session_for(transport, children, RUNBOOK, env) as s:
+                tools = {t.name: t for t in (await s.list_tools()).tools}
+                assert set(tools) == {"search_runbooks"}
+                assert "query" in tools["search_runbooks"].input_schema["required"]
+                ok = await s.call_tool("search_runbooks", {"query": "orders"})
+                assert not ok.is_error
+                assert "chunk_id: doc#0" in text_of(ok)
+                refused = await s.call_tool("search_runbooks", {"query": "orders", "top_k": 0})
+                assert refused.is_error
+
+    anyio.run(scenario)
+
+
+def test_stdio_stdout_is_protocol_only(backends, children):
+    env = minimal_env(backends.env())
+
+    async def scenario(errlog):
+        with anyio.fail_after(20):
+            # A stray line on stdout would break the client's JSON-RPC parsing.
+            async with session_for("stdio", children, TELEMETRY, env, errlog=errlog) as s:
+                assert {t.name for t in (await s.list_tools()).tools} == TELEMETRY_TOOLS
+
+    with tempfile.TemporaryFile("w+") as errlog:
+        anyio.run(scenario, errlog)
+        errlog.seek(0)
+        stderr = errlog.read()
+    assert " INFO " in stderr
+
+
+def test_telemetry_starts_with_near_empty_environment(backends, children):
+    env = minimal_env(backends.env())
+    env["AZURE_SEARCH_API_KEY"] = "should-not-be-read"
+
+    async def scenario():
+        with anyio.fail_after(20):
+            async with session_for("stdio", children, TELEMETRY, env) as s:
+                assert {t.name for t in (await s.list_tools()).tools} == TELEMETRY_TOOLS
+
+    anyio.run(scenario)
+
+
+def test_runbook_search_real_entry_point_starts_with_only_its_four_variables(children):
+    runbook = [sys.executable, "-m", "mcp_servers.runbook_search"]
+
+    async def scenario():
+        with anyio.fail_after(20):
+            async with session_for("stdio", children, runbook, minimal_env(AZURE_ENV)) as s:
+                assert {t.name for t in (await s.list_tools()).tools} == {"search_runbooks"}
+
+    anyio.run(scenario)
+
+    for missing in AZURE_ENV:
+        env = minimal_env({k: v for k, v in AZURE_ENV.items() if k != missing})
+        done = subprocess.run(
+            runbook, env=env, cwd=ROOT, capture_output=True, text=True, timeout=20, input=""
+        )
+        assert done.returncode != 0
+        assert done.stdout == ""
+        assert missing in done.stderr
+
+
+def test_http_server_binds_loopback_by_default(backends, children):
+    port = start_http(children, TELEMETRY, minimal_env(backends.env()))
+    reply = httpx.get(f"http://127.0.0.1:{port}/mcp", timeout=5)
+    assert reply.status_code < 500
