@@ -83,6 +83,14 @@ class FakeLlm:
             raise result
         return result
 
+    def chat_text(self, messages, temperature=None):
+        self._count()
+        self.last_messages = messages
+        result = self.chat.pop(0)
+        if isinstance(result, Exception):
+            raise result
+        return result
+
     def chat_with_tools(self, messages, tools, response_model):
         self._count()
         self.tool_calls_seen.append((list(messages), tools))
