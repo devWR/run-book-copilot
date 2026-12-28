@@ -32,7 +32,7 @@ Run each check and show a short table of found and missing tools.
 | Azure CLI | `az --version` | Azure resources, Bicep and sign-in |
 | Claude Code | `claude --version` | working on the project |
 
-Docker is not needed yet. It is for the demo system in a later milestone. Mention it only if the developer asks.
+Docker is needed only for the demo system (`demo_system/`). Check `docker info`. If the daemon is not running, tell the developer to start Docker Desktop. The copilot itself, the unit tests and the retrieval eval do not need Docker. The developer creates `FAULT_ADMIN_TOKEN` in their own terminal (`export FAULT_ADMIN_TOKEN="$(openssl rand -hex 16)"`); never ask them to paste it, and never print it.
 
 For a missing tool, give the install command for the developer's operating system and ask before running it.
 
