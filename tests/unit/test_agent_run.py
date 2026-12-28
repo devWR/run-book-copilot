@@ -1,0 +1,111 @@
+from contextlib import asynccontextmanager
+from pathlib import Path
+
+import anyio
+import pytest
+
+import agent.__main__ as cli
+import agent.run as run_mod
+from agent.mcp_client import McpConnectError
+from agent.models import AgentResult, Step
+from agent.run import format_steps, run_question
+from agent.tools import ToolOutcome
+from core.settings import load_settings
+from fakes import FakeLlm, answer_reply
+from rag.citations import refusal
+from rag.models import ModelAnswer
+
+TOML = Path("config/settings.toml")
+
+
+@pytest.fixture
+def settings(full_env):
+    return load_settings(TOML, full_env)
+
+
+class Box:
+    specs: list = []
+
+    def server_of(self, tool):
+        return None
+
+    async def call(self, name, arguments):
+        return ToolOutcome("", False)
+
+
+def refusing_llm():
+    return FakeLlm(8, [answer_reply(ModelAnswer(answerable=False, answer="x", citations=[]))])
+
+
+def test_blank_question_is_rejected(settings):
+    for blank in ("", "   "):
+        with pytest.raises(ValueError, match="question"):
+            anyio.run(lambda blank=blank: run_question(blank, settings, llm=refusing_llm()))
+
+
+def test_unknown_server_name_lists_the_known_ones(settings):
+    with pytest.raises(ValueError, match="runbook_search.*telemetry|telemetry.*runbook_search"):
+        anyio.run(lambda: run_question("q", settings, servers=["nope"], llm=refusing_llm()))
+
+
+def test_servers_filter_keeps_only_named_servers(settings, monkeypatch):
+    seen = []
+
+    @asynccontextmanager
+    async def fake_open(servers, env, timeout):
+        seen.append([s.name for s in servers])
+        yield Box()
+
+    monkeypatch.setattr(run_mod, "open_toolbox", fake_open)
+    anyio.run(lambda: run_question("q", settings, servers=["runbook_search"], llm=refusing_llm()))
+    anyio.run(lambda: run_question("q", settings, llm=refusing_llm()))
+    assert seen == [["runbook_search"], ["runbook_search", "telemetry"]]
+
+
+def test_format_steps_shows_tool_hash_and_size():
+    steps = [
+        Step(1, "query_metrics", "telemetry", "ab12cd34", 321, False, False, "query_metrics#1"),
+        Step(0, "query_metrics", "telemetry", "ab12cd34", 40, False, True, None),
+        Step(2, "search_logs", "telemetry", "ff00ff00", 12, True, False, None),
+    ]
+    text = format_steps(
+        AgentResult(answer=refusal("no_documents"), stop_reason="answered", steps=steps)
+    )
+    lines = text.splitlines()
+    assert "query_metrics" in lines[0] and "ab12cd34" in lines[0] and "321" in lines[0]
+    assert "SKIPPED" in lines[1] and "ERR" in lines[2]
+
+
+def test_cli_blank_question_exits_2(capsys):
+    assert cli.main(["   "], env={}) == 2
+
+
+def test_cli_connect_error_exits_1_and_names_the_server(monkeypatch, capsys, full_env):
+    async def boom(*a, **k):
+        raise McpConnectError("could not connect to MCP server telemetry: FileNotFoundError")
+
+    monkeypatch.setattr(cli, "run_question", boom)
+    assert cli.main(["orders returns 503"], env=full_env) == 1
+    assert "telemetry" in capsys.readouterr().err
+
+
+def test_cli_unknown_server_exits_2(capsys, full_env):
+    assert cli.main(["q", "--servers", "nope"], env=full_env) == 2
+    assert "nope" in capsys.readouterr().err
+
+
+def test_cli_prints_steps_answer_and_stop_reason(monkeypatch, capsys, full_env):
+    result = AgentResult(
+        answer=refusal("no_valid_citation"),
+        stop_reason="max_calls",
+        model_calls=8,
+        total_tokens=900,
+    )
+
+    async def fake(*a, **k):
+        return result
+
+    monkeypatch.setattr(cli, "run_question", fake)
+    assert cli.main(["q"], env=full_env) == 0
+    out = capsys.readouterr().out
+    assert "max_calls" in out and "900" in out and "no valid citation" in out
