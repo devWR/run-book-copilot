@@ -1,0 +1,546 @@
+import asyncio
+import json
+import logging
+import re
+import socket
+import subprocess
+import threading
+import time
+from collections.abc import Iterator
+from http.server import BaseHTTPRequestHandler, HTTPServer
+from pathlib import Path
+
+import pytest
+from opentelemetry import baggage, trace
+from opentelemetry.context import Context
+from opentelemetry.proto.collector.trace.v1.trace_service_pb2 import ExportTraceServiceRequest
+from opentelemetry.sdk.trace.export.in_memory_span_exporter import InMemorySpanExporter
+from opentelemetry.trace import StatusCode
+
+from core import tracing
+from core.tracing import (
+    add_run_tokens,
+    configure_tracing,
+    current_trace_id,
+    estimate_tokens,
+    flush_tracing,
+    messages_json,
+    question_span,
+    set_output,
+    span,
+    tracing_enabled,
+)
+
+ENDPOINT = "OTEL_EXPORTER_OTLP_TRACES_ENDPOINT"
+HEADERS = "OTEL_EXPORTER_OTLP_TRACES_HEADERS"
+SECRET = "sk-lf-very-secret"
+CLOSED_PORT = {ENDPOINT: "http://127.0.0.1:9/v1/traces", "SERVICE_VERSION": "v1"}
+
+
+def finished(exporter: InMemorySpanExporter) -> dict:
+    return {s.name: s for s in exporter.get_finished_spans()}
+
+
+def exporter_threads() -> list[str]:
+    return [t.name for t in threading.enumerate() if t.name.startswith("OtelBatch")]
+
+
+class Collector:
+    def __init__(self) -> None:
+        self.requests: list[tuple[str, dict[str, str], ExportTraceServiceRequest]] = []
+        collector = self
+
+        class Handler(BaseHTTPRequestHandler):
+            def do_POST(self) -> None:
+                body = self.rfile.read(int(self.headers["Content-Length"]))
+                message = ExportTraceServiceRequest.FromString(body)
+                headers = {k.lower(): v for k, v in self.headers.items()}
+                collector.requests.append((self.path, headers, message))
+                self.send_response(200)
+                self.end_headers()
+
+            def log_message(self, *args: object) -> None:
+                pass
+
+        self.server = HTTPServer(("127.0.0.1", 0), Handler)
+        self.url = f"http://127.0.0.1:{self.server.server_port}/v1/traces"
+
+
+@pytest.fixture
+def collector(monkeypatch: pytest.MonkeyPatch) -> Iterator[Collector]:
+    monkeypatch.setenv("NO_PROXY", "127.0.0.1")
+    collector = Collector()
+    # The default poll interval would make every shutdown wait half a second.
+    thread = threading.Thread(target=collector.server.serve_forever, args=(0.01,), daemon=True)
+    thread.start()
+    yield collector
+    collector.server.shutdown()
+    collector.server.server_close()
+    thread.join()
+
+
+# Turning tracing on
+
+
+def test_no_endpoint_leaves_tracing_off(fresh_tracing: None) -> None:
+    before = exporter_threads()
+
+    assert configure_tracing("svc", {}) is False
+
+    assert tracing_enabled() is False
+    assert exporter_threads() == before
+    with question_span("q", "agent", "why?") as root, span("child", "tool") as child:
+        set_output(root, "answer")
+        add_run_tokens({"system": 1})
+        assert not root.is_recording()
+        assert not child.is_recording()
+        assert current_trace_id() is None
+        assert not baggage.get_all()
+    assert flush_tracing(0.1) is True
+
+
+def test_endpoint_turns_tracing_on_with_one_exporter_thread(fresh_tracing: None) -> None:
+    before = len(exporter_threads())
+    assert configure_tracing("svc", CLOSED_PORT) is True
+    assert tracing_enabled() is True
+    assert len(exporter_threads()) == before + 1
+
+
+def test_second_configure_call_keeps_the_first_setup(spans: InMemorySpanExporter) -> None:
+    before = exporter_threads()
+    assert configure_tracing("other", CLOSED_PORT) is True
+    assert exporter_threads() == before
+    with span("s", "span"):
+        pass
+    assert finished(spans)["s"].resource.attributes["service.name"] == "test-service"
+
+
+@pytest.mark.parametrize(
+    "value",
+    [
+        SECRET,
+        f"Authorization {SECRET}",
+        f"=Bearer {SECRET}",
+        f"x-ok=1,{SECRET}",
+        f"bad name={SECRET}",
+        f"Authorization=Bearer {SECRET}%0A",
+        f"Authorization=Bearer {SECRET}%C5%82",
+    ],
+)
+def test_malformed_headers_turn_tracing_off_without_showing_the_value(
+    fresh_tracing: None,
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+    value: str,
+) -> None:
+    monkeypatch.setenv(HEADERS, value)
+    assert configure_tracing("svc", {**CLOSED_PORT, HEADERS: value}) is False
+    assert tracing_enabled() is False
+    assert HEADERS in caplog.text
+    assert SECRET not in caplog.text
+
+
+@pytest.mark.parametrize("authorization", ["Bearer%20key", "Bearer key"])
+def test_header_value_may_be_percent_encoded(
+    fresh_tracing: None, collector: Collector, authorization: str
+) -> None:
+    headers = f"Authorization={authorization}, langfuse-project-id=p1,x-pad=YQ=="
+    env = {ENDPOINT: collector.url, HEADERS: headers, "SERVICE_VERSION": "v1"}
+    assert configure_tracing("svc", env) is True
+    with span("s", "span"):
+        pass
+    assert flush_tracing(5) is True
+
+    [(path, sent, _)] = collector.requests
+    assert path == "/v1/traces"
+    assert sent["authorization"] == "Bearer key"
+    assert sent["langfuse-project-id"] == "p1"
+    assert sent["x-pad"] == "YQ=="
+
+
+def test_header_that_only_opentelemetry_rejects_is_not_logged(
+    fresh_tracing: None, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    # The exporter also reads the variable itself, and logs entries with a semicolon in full.
+    value = f"Authorization=Bearer {SECRET};x"
+    monkeypatch.setenv(HEADERS, value)
+    assert configure_tracing("svc", {**CLOSED_PORT, HEADERS: value}) is True
+    assert SECRET not in caplog.text
+    logging.getLogger("opentelemetry.util.re").warning("still works")
+    assert "still works" in caplog.text
+
+
+@pytest.mark.parametrize("value", ["Prod!", "Prod", "a" * 41, "dev\n"])
+def test_invalid_environment_turns_tracing_off(
+    fresh_tracing: None, caplog: pytest.LogCaptureFixture, value: str
+) -> None:
+    assert configure_tracing("svc", {**CLOSED_PORT, "DEPLOYMENT_ENVIRONMENT": value}) is False
+    assert "DEPLOYMENT_ENVIRONMENT" in caplog.text
+    assert value not in caplog.text
+
+
+@pytest.mark.parametrize(
+    "value", ["cloud.example.com/v1/traces", "ftp://host/x", "http://", "http://["]
+)
+def test_invalid_endpoint_turns_tracing_off(
+    fresh_tracing: None, caplog: pytest.LogCaptureFixture, value: str
+) -> None:
+    assert configure_tracing("svc", {ENDPOINT: value}) is False
+    assert ENDPOINT in caplog.text
+    assert value not in caplog.text
+
+
+def test_invalid_sdk_setting_does_not_stop_the_app(
+    fresh_tracing: None, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    monkeypatch.setenv("OTEL_SPAN_ATTRIBUTE_COUNT_LIMIT", "wrong-value")
+    assert configure_tracing("svc", CLOSED_PORT) is False
+    assert tracing_enabled() is False
+    assert "ValueError" in caplog.text
+    assert "wrong-value" not in caplog.text
+
+
+# Version
+
+
+def fake_git(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, script: str) -> None:
+    git = tmp_path / "git"
+    git.write_text(f"#!/bin/sh\n{script}\n")
+    git.chmod(0o755)
+    monkeypatch.setenv("PATH", f"{tmp_path}:/usr/bin:/bin")
+
+
+def exported_version(exporter: InMemorySpanExporter, env: dict[str, str]) -> object:
+    assert configure_tracing("svc", env, exporter=exporter)
+    with span("s", "span"):
+        pass
+    exported = finished(exporter)["s"]
+    assert (
+        exported.resource.attributes["service.version"] == exported.attributes["langfuse.version"]
+    )
+    return exported.attributes["langfuse.version"]
+
+
+def test_version_comes_from_the_environment_first(fresh_tracing: None) -> None:
+    assert exported_version(InMemorySpanExporter(), {"SERVICE_VERSION": "1.2.3"}) == "1.2.3"
+
+
+def test_version_defaults_to_the_git_commit(
+    fresh_tracing: None, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.chdir(tmp_path)
+    commit = subprocess.run(
+        ["git", "-C", str(Path(tracing.__file__).parent), "rev-parse", "--short", "HEAD"],
+        capture_output=True,
+        text=True,
+        check=True,
+    ).stdout.strip()
+    version = exported_version(InMemorySpanExporter(), {})
+    assert re.fullmatch(rf"{commit}(-dirty)?", str(version))
+
+
+def test_version_marks_uncommitted_changes(tmp_path: Path) -> None:
+    def git(*args: str) -> None:
+        identity = ["-c", "user.name=t", "-c", "user.email=t@example.com"]
+        no_signing = ["-c", "commit.gpgsign=false", "-c", "core.hooksPath=/dev/null"]
+        subprocess.run(
+            ["git", "-C", str(tmp_path), *identity, *no_signing, *args],
+            check=True,
+            capture_output=True,
+        )
+
+    git("init")
+    (tmp_path / "f").write_text("1")
+    git("add", "f")
+    git("commit", "-m", "x")
+    git("-c", "tag.gpgsign=false", "tag", "-a", "v9", "-m", "x")
+    clean = tracing._git_version(tmp_path)
+    (tmp_path / "f").write_text("2")
+
+    assert re.fullmatch("[0-9a-f]{7,}", clean)
+    assert tracing._git_version(tmp_path) == f"{clean}-dirty"
+
+
+def test_version_is_unknown_without_git(
+    fresh_tracing: None, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("PATH", str(tmp_path))
+    assert exported_version(InMemorySpanExporter(), {}) == "unknown"
+
+
+def test_version_is_unknown_when_git_fails(
+    fresh_tracing: None, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    fake_git(tmp_path, monkeypatch, "exit 128")
+    assert exported_version(InMemorySpanExporter(), {}) == "unknown"
+
+
+def test_slow_git_does_not_hang_startup(
+    fresh_tracing: None, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    fake_git(tmp_path, monkeypatch, "exec sleep 5")
+    monkeypatch.setattr(tracing, "_GIT_TIMEOUT_S", 0.1)
+    start = time.monotonic()
+    assert exported_version(InMemorySpanExporter(), {}) == "unknown"
+    assert time.monotonic() - start < 2
+
+
+# Attributes
+
+
+def test_every_span_has_session_version_and_environment(spans: InMemorySpanExporter) -> None:
+    with question_span("root", "agent", "why?"), span("child", "tool"):
+        with trace.get_tracer("mcp-python-sdk").start_as_current_span("plain"):
+            pass
+
+    exported = finished(spans)
+    assert exported.keys() == {"root", "child", "plain"}
+    session = exported["root"].attributes["session.id"]
+    assert session
+    for s in exported.values():
+        assert s.attributes["session.id"] == session
+        assert s.attributes["langfuse.version"] == "test-version"
+        assert s.attributes["deployment.environment.name"] == "test"
+        assert s.context.trace_id == exported["root"].context.trace_id
+    assert exported["root"].attributes["langfuse.observation.type"] == "agent"
+    assert exported["child"].attributes["langfuse.observation.type"] == "tool"
+
+
+def test_session_is_copied_from_a_parent_that_got_it_from_baggage(
+    spans: InMemorySpanExporter,
+) -> None:
+    # The mcp package starts its server span this way: the baggage never becomes current.
+    incoming = baggage.set_baggage("session.id", "s-1", Context())
+    with trace.get_tracer("mcp-python-sdk").start_as_current_span("server", context=incoming):
+        assert baggage.get_baggage("session.id") is None
+        with span("child", "retriever"), span("grandchild", "embedding"):
+            pass
+
+    assert {s.attributes["session.id"] for s in spans.get_finished_spans()} == {"s-1"}
+    assert len(spans.get_finished_spans()) == 3
+
+
+def test_spans_of_the_mcp_package_are_captured(spans: InMemorySpanExporter) -> None:
+    from mcp.shared._otel import send_span
+
+    with question_span("root", "agent", "why?"):
+        with send_span("tools/call", {"name": "t"}) as sent:
+            assert "session.id=" in sent.trace_context()["baggage"]
+    assert "MCP send tools/call t" in finished(spans)
+
+
+def test_span_keeps_the_given_attributes(spans: InMemorySpanExporter) -> None:
+    with span("s", "tool", {"gen_ai.tool.name": "query_logs"}) as s:
+        s.set_attribute("copilot.size", 3)
+    attributes = finished(spans)["s"].attributes
+    assert attributes["gen_ai.tool.name"] == "query_logs"
+    assert attributes["copilot.size"] == 3
+
+
+def test_question_span_is_a_new_root_with_its_own_session(spans: InMemorySpanExporter) -> None:
+    with question_span("outer", "agent", "a"), question_span("inner", "agent", "b"):
+        pass
+    outer, inner = finished(spans)["outer"], finished(spans)["inner"]
+    assert inner.parent is None
+    assert inner.context.trace_id != outer.context.trace_id
+    assert inner.attributes["session.id"] != outer.attributes["session.id"]
+
+
+def test_root_has_question_and_answer_as_messages(spans: InMemorySpanExporter) -> None:
+    with question_span("root", "chain", "why?") as root:
+        set_output(root, "because")
+    attributes = finished(spans)["root"].attributes
+    assert json.loads(attributes["gen_ai.input.messages"]) == [
+        {"role": "user", "parts": [{"type": "text", "content": "why?"}]}
+    ]
+    assert json.loads(attributes["gen_ai.output.messages"]) == [
+        {"role": "assistant", "parts": [{"type": "text", "content": "because"}]}
+    ]
+
+
+def test_current_trace_id(spans: InMemorySpanExporter) -> None:
+    assert current_trace_id() is None
+    with question_span("root", "agent", "why?"):
+        trace_id = current_trace_id()
+    assert trace_id == f"{finished(spans)['root'].context.trace_id:032x}"
+
+
+# Errors
+
+
+@pytest.mark.parametrize("error", [ValueError, KeyboardInterrupt, asyncio.CancelledError])
+def test_exception_records_only_its_type(
+    spans: InMemorySpanExporter, error: type[BaseException]
+) -> None:
+    with pytest.raises(error, match=SECRET):
+        with question_span("root", "agent", "why?"), span("child", "tool"):
+            add_run_tokens({"system": 2})
+            raise error(SECRET)
+
+    exported = finished(spans)
+    assert exported.keys() == {"root", "child"}
+    for s in exported.values():
+        assert s.status.status_code is StatusCode.ERROR
+        assert s.attributes["error.type"] == error.__name__
+        assert not s.events
+        assert SECRET not in s.to_json()
+    assert exported["root"].attributes["copilot.prompt_tokens_est.system"] == 2
+
+
+# Servers
+
+
+def test_without_roots_only_spans_with_a_sampled_parent_are_recorded(fresh_tracing: None) -> None:
+    exporter = InMemorySpanExporter()
+    env = {"SERVICE_VERSION": "v1"}
+    assert configure_tracing("server", env, trace_roots=False, exporter=exporter)
+
+    def call(flags: int) -> None:
+        parent = trace.SpanContext(1, 2, is_remote=True, trace_flags=trace.TraceFlags(flags))
+        context = trace.set_span_in_context(trace.NonRecordingSpan(parent), Context())
+        tracer = trace.get_tracer("mcp-python-sdk")
+        with tracer.start_as_current_span("server", context=context), span("child", "tool"):
+            pass
+
+    with span("stray", "tool"):
+        pass
+    call(flags=0)
+    assert exporter.get_finished_spans() == ()
+
+    call(flags=1)
+    assert finished(exporter).keys() == {"server", "child"}
+
+
+# Token estimate
+
+
+def test_estimate_splits_tokens_by_characters() -> None:
+    assert estimate_tokens({"system": 100, "runbook": 300}, 40) == {"system": 10, "runbook": 30}
+
+
+@pytest.mark.parametrize("tokens", [0, 1, 2, 100, 12345])
+def test_estimate_adds_up_to_the_input(tokens: int) -> None:
+    estimate = estimate_tokens({"a": 1, "b": 1, "c": 1, "d": 0, "e": 97}, tokens)
+    assert sum(estimate.values()) == tokens
+    assert estimate["d"] == 0
+
+
+@pytest.mark.parametrize("chars", [{}, {"a": 0, "b": 0}])
+def test_estimate_without_characters_is_zero(chars: dict[str, int]) -> None:
+    assert estimate_tokens(chars, 40) == dict.fromkeys(chars, 0)
+
+
+def test_concurrent_questions_keep_separate_totals(spans: InMemorySpanExporter) -> None:
+    async def ask(name: str, tokens: int, barrier: asyncio.Barrier) -> None:
+        with question_span(name, "agent", "why?"):
+            for _ in range(2):
+                await barrier.wait()
+                # Work in a child task still belongs to the question that started it.
+                await asyncio.create_task(asyncio.to_thread(add_run_tokens, {"system": tokens}))
+            add_run_tokens({name: 1})
+
+    async def main() -> None:
+        barrier = asyncio.Barrier(2)
+        await asyncio.gather(ask("a", 1, barrier), ask("b", 10, barrier))
+
+    asyncio.run(main())
+
+    def totals(name: str) -> dict[str, object]:
+        prefix = "copilot.prompt_tokens_est."
+        attributes = finished(spans)[name].attributes
+        return {k.removeprefix(prefix): v for k, v in attributes.items() if k.startswith(prefix)}
+
+    assert totals("a") == {"system": 2, "a": 1}
+    assert totals("b") == {"system": 20, "b": 1}
+
+
+def test_tokens_outside_a_question_are_ignored(spans: InMemorySpanExporter) -> None:
+    add_run_tokens({"system": 5})
+    with question_span("root", "agent", "why?"):
+        pass
+    add_run_tokens({"system": 5})
+    assert "copilot.prompt_tokens_est.system" not in finished(spans)["root"].attributes
+
+
+# Messages
+
+
+def test_messages_follow_the_genai_format() -> None:
+    call = {
+        "id": "c1",
+        "type": "function",
+        "function": {"name": "query_logs", "arguments": '{"service": "orders"}'},
+    }
+    messages = [
+        {"role": "system", "content": "be brief"},
+        {"role": "user", "content": [{"type": "text", "text": "zażółć"}]},
+        {"role": "assistant", "content": None, "tool_calls": [call]},
+        {"role": "assistant", "content": "looking", "tool_calls": [call]},
+        {"role": "tool", "tool_call_id": "c1", "content": "3 lines"},
+    ]
+    call_part = {
+        "type": "tool_call",
+        "id": "c1",
+        "name": "query_logs",
+        "arguments": '{"service": "orders"}',
+    }
+    text = messages_json(messages)
+    assert json.loads(text) == [
+        {"role": "system", "parts": [{"type": "text", "content": "be brief"}]},
+        {"role": "user", "parts": [{"type": "text", "content": "zażółć"}]},
+        {"role": "assistant", "parts": [call_part]},
+        {"role": "assistant", "parts": [{"type": "text", "content": "looking"}, call_part]},
+        {
+            "role": "tool",
+            "parts": [{"type": "tool_call_response", "id": "c1", "response": "3 lines"}],
+        },
+    ]
+    assert "zażółć" in text
+
+
+# Export
+
+
+def test_text_with_a_lone_surrogate_exports(
+    fresh_tracing: None, collector: Collector, caplog: pytest.LogCaptureFixture
+) -> None:
+    bad = "a\ud800b"
+    assert configure_tracing("svc", {ENDPOINT: collector.url, "SERVICE_VERSION": "v1"})
+    with question_span("root", "agent", bad) as root:
+        set_output(root, bad)
+        with span(f"tool {bad}", "tool", {"text": bad, "list": [bad, "ok"]}) as s:
+            s.set_attribute("later", bad)
+            s.add_event("event", {"text": bad})
+            s.set_status(StatusCode.ERROR, bad)
+    assert flush_tracing(5) is True
+
+    [(_, _, message)] = collector.requests
+    [tool, sent_root] = message.resource_spans[0].scope_spans[0].spans
+    attributes = {a.key: a.value for a in tool.attributes}
+    assert tool.name == "tool a?b"
+    assert attributes["text"].string_value == "a?b"
+    assert [v.string_value for v in attributes["list"].array_value.values] == ["a?b", "ok"]
+    assert attributes["later"].string_value == "a?b"
+    assert tool.events[0].attributes[0].value.string_value == "a?b"
+    assert tool.status.message == "a?b"
+    root_attributes = {a.key: a.value.string_value for a in sent_root.attributes}
+    assert "a?b" in root_attributes["gen_ai.input.messages"]
+    assert "a?b" in root_attributes["gen_ai.output.messages"]
+    assert not caplog.records
+
+
+def test_flush_gives_up_on_a_server_that_never_replies(
+    fresh_tracing: None, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("NO_PROXY", "127.0.0.1")
+    # Lets the exporter thread stop soon after the test.
+    monkeypatch.setenv("OTEL_EXPORTER_OTLP_TRACES_TIMEOUT", "1")
+    # Connections wait in the backlog, because nothing accepts them.
+    with socket.create_server(("127.0.0.1", 0)) as server:
+        url = f"http://127.0.0.1:{server.getsockname()[1]}/v1/traces"
+        assert configure_tracing("svc", {ENDPOINT: url, "SERVICE_VERSION": "v1"})
+        with span("s", "span"):
+            pass
+        start = time.monotonic()
+        assert flush_tracing(0.5) is False
+        assert time.monotonic() - start < 1

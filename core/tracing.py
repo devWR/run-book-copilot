@@ -1,0 +1,369 @@
+"""OpenTelemetry traces for the app and the MCP servers. Off unless an endpoint is configured.
+
+Imports nothing else from the project, because the telemetry server image copies only this file.
+"""
+
+import json
+import logging
+import re
+import subprocess
+import threading
+import uuid
+from collections.abc import Iterator, Mapping, Sequence
+from contextlib import contextmanager
+from contextvars import ContextVar
+from pathlib import Path
+from typing import Any, Literal
+from urllib.parse import unquote, urlsplit
+
+from opentelemetry import baggage, context, trace
+from opentelemetry.context import Context
+from opentelemetry.exporter.otlp.proto.http.trace_exporter import OTLPSpanExporter
+from opentelemetry.sdk.resources import Resource
+from opentelemetry.sdk.trace import Event, ReadableSpan, SpanProcessor, TracerProvider
+from opentelemetry.sdk.trace.export import (
+    BatchSpanProcessor,
+    SimpleSpanProcessor,
+    SpanExporter,
+    SpanExportResult,
+)
+from opentelemetry.sdk.trace.sampling import ALWAYS_OFF, ALWAYS_ON, ParentBased
+from opentelemetry.trace import Span, Status, StatusCode
+
+ObservationType = Literal[
+    "span", "generation", "embedding", "agent", "chain", "tool", "retriever", "guardrail"
+]
+
+_ENDPOINT = "OTEL_EXPORTER_OTLP_TRACES_ENDPOINT"
+_HEADERS = "OTEL_EXPORTER_OTLP_TRACES_HEADERS"
+_ENVIRONMENT = "DEPLOYMENT_ENVIRONMENT"
+_VERSION = "SERVICE_VERSION"
+
+_SESSION_ID = "session.id"
+_OBSERVATION_TYPE = "langfuse.observation.type"
+_INPUT_MESSAGES = "gen_ai.input.messages"
+_OUTPUT_MESSAGES = "gen_ai.output.messages"
+_TOKENS_PREFIX = "copilot.prompt_tokens_est."
+
+_BATCH_DELAY_MS = 1000
+_GIT_TIMEOUT_S = 1.0
+
+_log = logging.getLogger(__name__)
+_provider: TracerProvider | None = None
+_run_tokens: ContextVar[dict[str, int] | None] = ContextVar("run_tokens", default=None)
+
+
+class _ConfigError(Exception):
+    """Its text is logged, so it names the variable and never contains the value."""
+
+
+def configure_tracing(
+    service_name: str,
+    env: Mapping[str, str],
+    *,
+    trace_roots: bool = True,
+    exporter: SpanExporter | None = None,
+) -> bool:
+    """Turn tracing on for this process and return whether it is on.
+
+    A bad configuration is logged and leaves tracing off. If tracing is already on, nothing changes.
+    With `trace_roots=False`, only spans below a sampled parent are recorded.
+    An `exporter` replaces the configured endpoint and gets each span as soon as it ends.
+    """
+    global _provider
+    if _provider is not None:
+        return True
+    if exporter is None and not env.get(_ENDPOINT):
+        return False
+    try:
+        provider = _build_provider(service_name, env, trace_roots, exporter)
+    except _ConfigError as exc:
+        _log.warning("tracing is off: %s", exc)
+        return False
+    except Exception as exc:
+        _log.warning("tracing is off: setup failed with %s", type(exc).__name__)
+        return False
+    # The mcp package gets its tracer from the global provider.
+    trace.set_tracer_provider(provider)
+    _provider = provider
+    return True
+
+
+def tracing_enabled() -> bool:
+    return _provider is not None
+
+
+@contextmanager
+def span(
+    name: str, kind: ObservationType, attributes: Mapping[str, Any] | None = None
+) -> Iterator[Span]:
+    """A span below the current one. An exception is recorded by type only, and raised again."""
+    if _provider is None:
+        yield trace.INVALID_SPAN
+        return
+    # The SDK's own error handling would record the exception message.
+    with _provider.get_tracer(__name__).start_as_current_span(
+        name,
+        attributes={**(attributes or {}), _OBSERVATION_TYPE: kind},
+        record_exception=False,
+        set_status_on_exception=False,
+    ) as current:
+        try:
+            yield current
+        except BaseException as exc:
+            error_type = type(exc).__name__
+            current.set_attribute("error.type", error_type)
+            current.set_status(StatusCode.ERROR, error_type)
+            raise
+
+
+@contextmanager
+def question_span(name: str, kind: ObservationType, question: str) -> Iterator[Span]:
+    """The root span of one question, with a new session id and its own token totals."""
+    if _provider is None:
+        yield trace.INVALID_SPAN
+        return
+    totals: dict[str, int] = {}
+    totals_token = _run_tokens.set(totals)
+    # An empty context makes a new trace. Baggage carries the session id to the MCP servers.
+    context_token = context.attach(baggage.set_baggage(_SESSION_ID, uuid.uuid4().hex, Context()))
+    try:
+        messages = messages_json([{"role": "user", "content": question}])
+        with span(name, kind, {_INPUT_MESSAGES: messages}) as root:
+            try:
+                yield root
+            finally:
+                root.set_attributes({_TOKENS_PREFIX + k: v for k, v in totals.items()})
+    finally:
+        context.detach(context_token)
+        _run_tokens.reset(totals_token)
+
+
+def set_output(span: Span, text: str) -> None:
+    span.set_attribute(_OUTPUT_MESSAGES, messages_json([{"role": "assistant", "content": text}]))
+
+
+def current_trace_id() -> str | None:
+    span_context = trace.get_current_span().get_span_context()
+    return trace.format_trace_id(span_context.trace_id) if span_context.is_valid else None
+
+
+def messages_json(messages: list[dict[str, Any]]) -> str:
+    """OpenAI chat messages in the OpenTelemetry GenAI message format."""
+    converted = [{"role": m.get("role"), "parts": _message_parts(m)} for m in messages]
+    return json.dumps(converted, ensure_ascii=False)
+
+
+def _message_parts(message: Mapping[str, Any]) -> list[dict[str, Any]]:
+    content = message.get("content")
+    if message.get("role") == "tool":
+        tool_call_id = message.get("tool_call_id")
+        return [{"type": "tool_call_response", "id": tool_call_id, "response": content}]
+    if isinstance(content, str):
+        content = [{"type": "text", "text": content}]
+    parts = [
+        {"type": "text", "content": part["text"]} if part.get("type") == "text" else part
+        for part in content or []
+    ]
+    for call in message.get("tool_calls") or []:
+        function = call.get("function") or {}
+        # The arguments stay the model's own text, because they may not be valid JSON.
+        parts.append(
+            {
+                "type": "tool_call",
+                "id": call.get("id"),
+                "name": function.get("name"),
+                "arguments": function.get("arguments"),
+            }
+        )
+    return parts
+
+
+def estimate_tokens(chars: Mapping[str, int], input_tokens: int) -> dict[str, int]:
+    """Split the reported input tokens by each category's share of the characters."""
+    total = sum(chars.values())
+    if total == 0:
+        return dict.fromkeys(chars, 0)
+    estimate = {k: n * input_tokens // total for k, n in chars.items()}
+    # Tokens lost by rounding down go to the largest remainders, so the parts add up to the input.
+    missing = input_tokens - sum(estimate.values())
+    by_remainder = sorted(chars, key=lambda k: chars[k] * input_tokens % total, reverse=True)
+    for k in by_remainder[:missing]:
+        estimate[k] += 1
+    return estimate
+
+
+def add_run_tokens(estimate: Mapping[str, int]) -> None:
+    """Add to the totals of the current question. Does nothing outside a question."""
+    totals = _run_tokens.get()
+    if totals is None:
+        return
+    for category, tokens in estimate.items():
+        totals[category] = totals.get(category, 0) + tokens
+
+
+def flush_tracing(timeout_s: float) -> bool:
+    """Send the finished spans. Returns False if that takes longer than the timeout.
+
+    True does not mean the backend accepted them: a refused batch is only logged.
+    """
+    if _provider is None:
+        return True
+    # The SDK's force_flush ignores its timeout. A daemon thread cannot keep the process alive.
+    thread = threading.Thread(target=_provider.force_flush, name="tracing-flush", daemon=True)
+    thread.start()
+    thread.join(timeout_s)
+    return not thread.is_alive()
+
+
+def _build_provider(
+    service_name: str, env: Mapping[str, str], trace_roots: bool, exporter: SpanExporter | None
+) -> TracerProvider:
+    environment = env.get(_ENVIRONMENT) or "dev"
+    if not re.fullmatch(r"[a-z0-9_-]{1,40}", environment):
+        raise _ConfigError(
+            f"{_ENVIRONMENT} needs 1 to 40 lowercase letters, digits, hyphens or underscores"
+        )
+    if exporter is None:
+        _check_endpoint(env[_ENDPOINT])
+        headers = _parse_headers(env.get(_HEADERS, ""))
+    version = env.get(_VERSION) or _git_version(Path(__file__).parent)
+    provider = TracerProvider(
+        sampler=ParentBased(ALWAYS_ON if trace_roots else ALWAYS_OFF),
+        resource=Resource.create(
+            {
+                "service.name": service_name,
+                "service.version": version,
+                "deployment.environment.name": environment,
+            }
+        ),
+        # The SDK's exit handler can wait 30 seconds. Entry points call flush_tracing instead.
+        shutdown_on_exit=False,
+    )
+    provider.add_span_processor(_CommonAttributes(version, environment))
+    if exporter is None:
+        otlp = _CleanTextExporter(_otlp_exporter(env[_ENDPOINT], headers))
+        provider.add_span_processor(BatchSpanProcessor(otlp, schedule_delay_millis=_BATCH_DELAY_MS))
+    else:
+        provider.add_span_processor(SimpleSpanProcessor(_CleanTextExporter(exporter)))
+    return provider
+
+
+def _check_endpoint(endpoint: str) -> None:
+    try:
+        url = urlsplit(endpoint)
+        valid = url.scheme in ("http", "https") and bool(url.hostname)
+    except ValueError:
+        valid = False
+    if not valid:
+        raise _ConfigError(f"{_ENDPOINT} is not an http or https URL")
+
+
+def _parse_headers(text: str) -> dict[str, str]:
+    headers = {}
+    for entry in filter(None, (e.strip() for e in text.split(","))):
+        name, _, value = entry.partition("=")
+        name, value = name.strip(), unquote(value.strip())
+        # The HTTP client puts a value it rejects into its error message, so check it here.
+        if not re.fullmatch(r"[A-Za-z0-9!#$%&'*+.^_`|~-]+", name) or not re.fullmatch(
+            r"[\x21-\x7e]([\x20-\x7e]*[\x21-\x7e])?", value
+        ):
+            raise _ConfigError(f"{_HEADERS} is not a list of name=value pairs")
+        headers[name] = value
+    return headers
+
+
+def _otlp_exporter(endpoint: str, headers: dict[str, str]) -> OTLPSpanExporter:
+    # Even with explicit headers, the exporter parses the variable and logs bad entries in full.
+    parser_log = logging.getLogger("opentelemetry.util.re")
+    was_disabled = parser_log.disabled
+    parser_log.disabled = True
+    try:
+        return OTLPSpanExporter(endpoint=endpoint, headers=headers)
+    finally:
+        parser_log.disabled = was_disabled
+
+
+def _git_version(directory: Path) -> str:
+    try:
+        result = subprocess.run(
+            # Without tags, `describe` gives the short commit.
+            ["git", "describe", "--always", "--dirty", "--exclude=*"],
+            cwd=directory,
+            # A stdio MCP server reads its requests from stdin, so git must not share it.
+            stdin=subprocess.DEVNULL,
+            capture_output=True,
+            text=True,
+            timeout=_GIT_TIMEOUT_S,
+            check=True,
+        )
+    except (OSError, subprocess.SubprocessError):
+        return "unknown"
+    return result.stdout.strip() or "unknown"
+
+
+class _CommonAttributes(SpanProcessor):
+    """Langfuse filters on spans, so each span carries the session, version and environment."""
+
+    def __init__(self, version: str, environment: str) -> None:
+        self._attributes = {
+            "langfuse.version": version,
+            "deployment.environment.name": environment,
+        }
+
+    def on_start(self, span: Span, parent_context: Context | None = None) -> None:
+        span.set_attributes(self._attributes)
+        session_id = baggage.get_baggage(_SESSION_ID, parent_context)
+        if session_id is None:
+            # The mcp package makes its server span current, but not the baggage it received.
+            parent = trace.get_current_span(parent_context)
+            if isinstance(parent, ReadableSpan):
+                session_id = parent.attributes.get(_SESSION_ID)
+        if session_id is not None:
+            span.set_attribute(_SESSION_ID, str(session_id))
+
+
+class _CleanTextExporter(SpanExporter):
+    """Replaces lone surrogates, which a model can produce and protobuf cannot encode.
+
+    One of them in a span name would lose the whole batch.
+    """
+
+    def __init__(self, exporter: SpanExporter) -> None:
+        self._exporter = exporter
+
+    def export(self, spans: Sequence[ReadableSpan]) -> SpanExportResult:
+        return self._exporter.export([_clean_span(s) for s in spans])
+
+    def shutdown(self) -> None:
+        self._exporter.shutdown()
+
+    def force_flush(self, timeout_millis: int = 30000) -> bool:
+        return self._exporter.force_flush(timeout_millis)
+
+
+def _clean_span(span: ReadableSpan) -> ReadableSpan:
+    return ReadableSpan(
+        name=_clean(span.name),
+        context=span.context,
+        parent=span.parent,
+        resource=span.resource,
+        attributes=_clean(span.attributes),
+        events=[Event(e.name, _clean(e.attributes), e.timestamp) for e in span.events],
+        links=span.links,
+        kind=span.kind,
+        status=Status(span.status.status_code, _clean(span.status.description)),
+        start_time=span.start_time,
+        end_time=span.end_time,
+        instrumentation_scope=span.instrumentation_scope,
+    )
+
+
+def _clean(value: Any) -> Any:
+    if isinstance(value, str):
+        return value.encode("utf-8", "replace").decode("utf-8")
+    if isinstance(value, Mapping):
+        return {_clean(k): _clean(v) for k, v in value.items()}
+    if isinstance(value, Sequence) and not isinstance(value, bytes):
+        return [_clean(v) for v in value]
+    return value
