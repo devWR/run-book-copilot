@@ -107,7 +107,7 @@ def _cut_line(line: str, max_chars: int) -> str:
     return f"{line[:max_chars]}...[cut {len(line) - max_chars} chars]"
 
 
-def summarise_logs(streams: list[dict], limits: Limits) -> str:
+def summarise_logs(streams: list[dict], limits: Limits, now_ns: int | None = None) -> str:
     entries: list[tuple[int, str]] = []
     for stream in streams:
         if not isinstance(stream, dict):
@@ -122,23 +122,40 @@ def summarise_logs(streams: list[dict], limits: Limits) -> str:
     entries.sort(key=lambda e: e[0], reverse=True)
 
     groups: Counter[str] = Counter()
-    newest: dict[str, str] = {}
-    for _, line in entries:
+    newest: dict[str, tuple[int, str]] = {}
+    for ts, line in entries:
         key = normalise_message(line)
         groups[key] += 1
         # Entries are newest first, so the first hit is the newest; the template alone loses values.
-        newest.setdefault(key, line)
+        newest.setdefault(key, (ts, line))
     out = [f"{len(entries)} log lines in {len(groups)} groups"]
     ranked = groups.most_common()
+    shown_samples: set[str] = set()
     for message, count in ranked[:_MAX_LOG_GROUPS]:
-        sample = _cut_line(newest[message], limits.max_log_line_chars)
-        out.append(f"{count}x {_cut_line(message, limits.max_log_line_chars)} | newest: {sample}")
+        ts, raw = newest[message]
+        shown_samples.add(raw)
+        sample = _cut_line(raw, limits.max_log_line_chars)
+        # Without the age a model cannot tell a live problem from an old one.
+        age = "" if now_ns is None else f" {max(0, round((now_ns - ts) / 1e9))} s ago"
+        out.append(
+            f"{count}x {_cut_line(message, limits.max_log_line_chars)} | newest{age}: {sample}"
+        )
     if len(ranked) > _MAX_LOG_GROUPS:
         out.append(f"{len(ranked) - _MAX_LOG_GROUPS} more groups not shown")
 
-    out.append("newest lines:")
-    for _, line in entries[: limits.max_log_lines]:
-        out.append(_cut_line(line, limits.max_log_line_chars))
+    # Repeating a group's own sample or an adjacent duplicate only spends the result budget.
+    distinct: list[str] = []
+    previous = None
+    for _, line in entries:
+        if len(distinct) >= limits.max_log_lines:
+            break
+        if line == previous or line in shown_samples:
+            continue
+        previous = line
+        distinct.append(_cut_line(line, limits.max_log_line_chars))
+    if distinct:
+        out.append("newest lines:")
+        out.extend(distinct)
     return "\n".join(out)
 
 
@@ -268,20 +285,21 @@ def summarise_trace(trace: dict, limits: Limits) -> str:
     for _, span in spans:
         parent_id = span.get("parentSpanId")
         if parent_id in by_id:
-            child_ms[parent_id] = child_ms.get(parent_id, 0.0) + _duration_ms(span)
+            child_ms[parent_id] = child_ms.get(parent_id, 0.0) + max(0.0, _duration_ms(span))
 
     def self_ms(span: dict) -> float:
         # Parallel children can sum past the parent, so clamp instead of going negative.
         return max(0.0, _duration_ms(span) - child_ms.get(span.get("spanId"), 0.0))
 
     spans.sort(key=lambda s: _duration_ms(s[1]), reverse=True)
-    top_service, top = max(spans, key=lambda s: self_ms(s[1]))
+    listed = [
+        (svc, s) for svc, s in spans if not str(s.get("name", "")).endswith(_INTERNAL_SPAN_SUFFIXES)
+    ]
+    # The header must point at a span the reader can find in the list below.
+    top_service, top = max(listed or spans, key=lambda s: self_ms(s[1]))
     lines = [
         f"{len(spans)} spans, slowest first",
         f"largest self time: {top_service} {top.get('name', '?')} {_fmt(self_ms(top))} ms",
-    ]
-    listed = [
-        (svc, s) for svc, s in spans if not str(s.get("name", "")).endswith(_INTERNAL_SPAN_SUFFIXES)
     ]
     omitted = len(spans) - len(listed)
     if omitted:

@@ -331,3 +331,89 @@ def test_attribute_priority_and_cap_of_four():
     line = _span_lines(out)[0]
     order = sorted((k for k in keys if f"{k}=" in line), key=lambda k: line.index(f"{k}="))
     assert order == ["error", "http.response.status_code", "url.full", "http.route"]
+
+
+def _timed_stream(entries):
+    return {
+        "stream": {"service_name": "orders"},
+        "values": [[str(ts), line] for ts, line in entries],
+    }
+
+
+def test_identical_lines_render_as_one_short_group_with_age():
+    now = 10**18 + 10**9 * 100
+    entries = [(now - 3 * 10**9 - i, "waiting for a database connection") for i in range(50)]
+    out = summarise_logs([_timed_stream(entries)], L, now_ns=now)
+    assert out == (
+        "50 log lines in 1 groups\n"
+        "50x waiting for a database connection | newest 3 s ago: "
+        "waiting for a database connection"
+    )
+    assert len(out) < 250
+
+
+def test_group_age_omitted_without_now():
+    out = summarise_logs([_stream(["boom 1"])], L)
+    assert "s ago" not in out
+    assert "newest: boom 1" in out
+
+
+def test_each_group_shows_its_own_age():
+    now = 10**18
+    entries = [
+        (now - 2 * 10**9, "alpha 1"),
+        (now - 30 * 10**9, "beta 7"),
+        (now - 40 * 10**9, "beta 8"),
+        (now - 90 * 10**9, "gamma ok"),
+    ]
+    out = summarise_logs([_timed_stream(entries)], L, now_ns=now)
+    assert "1x alpha <n> | newest 2 s ago: alpha 1" in out
+    assert "2x beta <n> | newest 30 s ago: beta 7" in out
+    assert "1x gamma ok | newest 90 s ago: gamma ok" in out
+    assert out.endswith("newest lines:\nbeta 8")
+
+
+def test_newest_lines_block_lists_only_lines_not_already_shown():
+    now = 10**18
+    lines = [f"word{chr(97 + n)}" for n in range(12)]
+    entries = [(now - i, line) for i, line in enumerate(lines)]
+    out = summarise_logs([_timed_stream(entries)], L, now_ns=now)
+    block = out.split("newest lines:")[1].strip().splitlines()
+    assert len(block) == len(set(block))
+    assert len(block) == 2
+    assert "worda" not in block
+
+
+def test_newest_lines_skip_consecutive_duplicates_and_respect_cap():
+    now = 10**18
+    # 11 groups so the shown samples do not cover the tail; repeats stay adjacent.
+    names = [f"kind{chr(97 + i)} x" for i in range(11)]
+    entries = []
+    t = now
+    for name in names:
+        for _ in range(3):
+            entries.append((t, name))
+            t -= 1
+    out = summarise_logs([_timed_stream(entries)], Limits(max_log_lines=4), now_ns=now)
+    block = out.split("newest lines:")[1].strip().splitlines()
+    assert len(block) <= 4
+    assert len(block) == len(set(block))
+
+
+def test_largest_self_time_ranks_only_listed_spans():
+    spans = [
+        _span(1, 100),
+        {**_span(2, 90, parentSpanId="s1"), "name": "GET http send"},
+        _span(3, 10, parentSpanId="s1"),
+    ]
+    out = summarise_trace(_trace(spans), L)
+    assert "largest self time: orders op1 0 ms" not in out
+    assert "http send" not in out
+    assert "largest self time: orders op3 10 ms" in out
+
+
+def test_negative_child_duration_does_not_inflate_parent_self_time():
+    spans = [_span(1, 10), {**_span(2, 5, parentSpanId="s1"), "endTimeUnixNano": "1"}]
+    out = summarise_trace(_trace(spans), L)
+    parent_line = next(ln for ln in _span_lines(out) if " op1 " in ln)
+    assert "self=10 ms" in parent_line

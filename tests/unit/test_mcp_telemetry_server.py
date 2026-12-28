@@ -235,3 +235,11 @@ def test_loki_stream_without_values_is_tolerated_not_fatal():
         make_client(lambda r: httpx.Response(200, json=body)), "search_logs", {"query": "{}"}
     )
     assert not result.is_error
+
+
+def test_search_logs_reports_age_from_the_server_clock():
+    ts = int((NOW - 7) * 1e9)
+    lines = [(ts, "waiting for a database connection")]
+    client = make_client(lambda r: httpx.Response(200, json=loki_streams(({"a": "b"}, lines))))
+    out = text(call(client, "search_logs", {"query": '{a="b"}'}))
+    assert "newest 7 s ago" in out
