@@ -73,8 +73,8 @@ def test_telemetry_main_missing_url_returns_2_and_names_variable(capsys):
 
 
 def test_telemetry_main_bad_limit_returns_2_without_value(capsys):
-    assert main([], {**ENV, "TELEMETRY_MAX_POINTS": "abc"}) == 2
+    assert main([], {**ENV, "TELEMETRY_MAX_POINTS": "s3cret-value-123"}) == 2
     captured = capsys.readouterr()
     assert "TELEMETRY_MAX_POINTS" in captured.err
-    assert "http://" not in captured.err
+    assert "s3cret-value-123" not in captured.err
     assert captured.out == ""

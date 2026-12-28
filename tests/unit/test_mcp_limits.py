@@ -46,3 +46,14 @@ def test_from_env_overrides_and_rejects_bad_values():
     for bad in ("abc", "0"):
         with pytest.raises(LimitError, match="TELEMETRY_MAX_LOOKBACK_MINUTES"):
             Limits.from_env({"TELEMETRY_MAX_LOOKBACK_MINUTES": bad})
+
+
+def test_from_env_errors_name_the_variable_but_not_its_value():
+    for bad in ("s3cret-value-123", "-s3cret-value-123"):
+        with pytest.raises(LimitError) as exc:
+            Limits.from_env({"TELEMETRY_MAX_POINTS": bad})
+        assert "TELEMETRY_MAX_POINTS" in str(exc.value)
+        assert "s3cret-value-123" not in str(exc.value)
+    with pytest.raises(LimitError) as exc:
+        Limits.from_env({"TELEMETRY_MAX_POINTS": "0"})
+    assert "TELEMETRY_MAX_POINTS" in str(exc.value)

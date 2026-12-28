@@ -39,9 +39,9 @@ class Limits:
             try:
                 value = parse(raw)
             except ValueError:
-                raise LimitError(f"{name} must be a number, got {raw!r}") from None
+                raise LimitError(f"{name} must be a number") from None
             if not math.isfinite(value) or value <= 0:
-                raise LimitError(f"{name} must be greater than 0, got {raw!r}")
+                raise LimitError(f"{name} must be greater than 0")
             overrides[field.name] = value
         return replace(cls(), **overrides)
 
