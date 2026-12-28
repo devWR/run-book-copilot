@@ -12,7 +12,7 @@ The template adopts them: deploying it with the same names changes nothing unles
 Not covered:
 - The resource group. Its tags hold organisation metadata that must not be in a public repository.
 - Resources the app does not use.
-- Container Apps, Key Vault and managed identity. They come in milestone 5.
+- The Container Apps files (`foundation.bicep`, `apps.bicep`). See "Container Apps runbook" below.
 
 ## Parameters
 
@@ -45,3 +45,93 @@ The first deployment, on 2026-12-27, took 5 seconds and touched 6 resources. Its
 
 - `deployments/*: Delete properties.currentCapacity` is a read-only value that the service reports. Nothing changes.
 - Two properties carry `#disable-next-line BCP037`. The live resources report them, but the Bicep type definitions do not know them yet. Leaving them out shows up as a delete in what-if.
+
+## Container Apps runbook
+
+Milestone 5c wrote the files below. **Nothing was deployed and no what-if was run.** They are checked only with `az bicep build` and Bicep lint, so treat them as unproven (see "Unverified").
+
+- `foundation.bicep` and `modules/`: log workspace, container registry, Key Vault, one managed identity, the Container Apps environment, and the role assignments (pull images, read secrets).
+- `apps.bicep`: eight apps (`lgtm`, `postgres`, `payments`, `orders`, `frontend`, `api`, `mcp-runbook-search`, `mcp-telemetry`) and three manual jobs (`ingestion`, `loadgen`, `fault`), through `modules/containerapp.bicep` and `modules/containerjob.bicep`.
+- `scripts/build_images.sh` wraps `az acr build` for the five images.
+
+Run these in order. An app cannot start before its image and secrets exist, which is why there are two entry files.
+
+1. `main.bicep` (OpenAI, Search, budget) is already live.
+2. Deploy the foundation:
+   ```bash
+   cp infra/foundation.example.bicepparam infra/foundation.local.bicepparam   # fill in
+   az deployment group what-if -g <rg> --template-file infra/foundation.bicep --parameters infra/foundation.local.bicepparam
+   az deployment group create -g <rg> --template-file infra/foundation.bicep --parameters infra/foundation.local.bicepparam
+   ```
+   Your own account needs the `Key Vault Secrets Officer` role on the vault to set secrets.
+3. Set the five secrets and build the images:
+   ```bash
+   for s in openai-api-key search-api-key fault-admin-token postgres-password orders-database-url; do
+     az keyvault secret set --vault-name <vault> --name "$s" --value "<value>"
+   done
+   scripts/build_images.sh <registry-name> <image-tag>
+   ```
+   `orders-database-url` is the whole URL, for example `postgresql+psycopg://postgres:<postgres-password>@postgres:5432/orders`, because Container Apps cannot build a value out of a secret. Use `--file`/stdin or a prompt so values stay out of shell history.
+4. Deploy the apps:
+   ```bash
+   cp infra/apps.example.bicepparam infra/apps.local.bicepparam   # fill in, allowedIpRanges is required
+   az deployment group what-if -g <rg> --template-file infra/apps.bicep --parameters infra/apps.local.bicepparam
+   az deployment group create -g <rg> --template-file infra/apps.bicep --parameters infra/apps.local.bicepparam
+   ```
+
+Then run the ingestion job once: `az containerapp job start --name ingestion -g <rg>`.
+
+### What you can reach
+
+Only `api` has external ingress, and only from `allowedIpRanges`, because `/chat` has no authentication. Grafana (it has no login), the demo shop, the faults and both MCP servers are internal to the environment. Showing traces and dashboards happens on the local Compose stack. The agent eval also stays local.
+
+`api` answers from retrieval only. It does not call the MCP servers, so the two MCP apps run but nothing calls them until the agent is added to the API. The HTTP transport has no authentication yet (D40), which is why they stay internal.
+
+### Faults and load
+
+```bash
+az containerapp job start -g <rg> --name loadgen --env-vars LOADGEN_PROFILE=peak
+az containerapp job start -g <rg> --name fault --args orders slow_query     # service, then switch
+az containerapp job start -g <rg> --name fault --args orders none           # clear a fault
+```
+
+Switch names are in `demo_system/faults.json`. The `fault` job posts to the internal `/admin/fault` route with the token from Key Vault. It does not use `run_fault`, which restarts the load generator through `docker compose`. The load generator stops itself after 15 minutes.
+
+### Cost
+
+Defaults are `minReplicas 0` and `maxReplicas 1`. Set `demoMinReplicas = 1` for a test session, then put it back to 0 and redeploy. Data in Postgres and LGTM is lost on a cold start (D9). Generate load for about 10 minutes before asking the agent.
+
+## Bicep primer
+
+For a first read of these files.
+
+- `param`: an input. A param with no default is required (`allowedIpRanges`). `@minLength(1)` rejects an empty list.
+- `resource`: one Azure object. The string after the name is its type and API version. `existing` means "look this up, do not create it": `apps.bicep` does this for everything `foundation.bicep` made.
+- `module`: another file used like a function. Its `params` go in, its `output` values come out. A module that uses another module's output waits for it, so you rarely write `dependsOn`.
+- `output`: a value handed to the caller. Never output a secret.
+- Loops: `[for x in list: { ... }]` makes one item per element. They are not allowed inside a ternary, so the modules put them in a `var` first.
+- `@secure()`: hides a param's value from logs. These files use no secret params at all. Secrets live in Key Vault and the apps read them through the managed identity.
+- `.bicepparam` files give params their values. Real ones end in `.local.bicepparam` and are git-ignored.
+
+## The what-if rule
+
+Run `what-if` before every `create` and read every line. `foundation.bicep` and `apps.bicep` create new resources, so the preview should show only creates. A modify or delete on anything else means stop.
+
+## Unverified
+
+Nothing here was deployed, so all of it is unproven. The risky parts:
+
+- OTLP through Container Apps ingress to `lgtm` with scale to zero (open since D9).
+- `lgtm` as one `targetPort` plus `additionalPortMappings`, and other apps reaching `http://<fqdn>:4318`, `:9090`, `:3100` and `:3200`.
+- Key Vault secret references on the first deployment, and the identity getting its roles before the apps start.
+- `az acr build` with the shared `.dockerignore` (a per-Dockerfile ignore file was not relied on).
+- TCP ingress for Postgres, and whether `postgres:16` and `grafana/otel-lgtm` pull from Docker Hub without rate limits.
+- The inline `fault` job command, current prices, and the CPU and memory sizes.
+- One shared managed identity: a compromised app could read every vault secret. Per-app identities are the production choice.
+
+## Stop spending
+
+1. Set `demoMinReplicas = 0` and redeploy `apps.bicep`.
+2. Delete the apps and jobs: `az containerapp delete` and `az containerapp job delete`, or delete the environment, which removes everything inside it.
+3. The registry (Basic) and the log workspace cost a little while idle. Delete them if you are finished.
+4. A budget only alerts. Check the cost view yourself.

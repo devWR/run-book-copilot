@@ -144,6 +144,12 @@ Draft: A cold start wipes the telemetry, so the agent sees no history. Scale to 
 **28. How do you trigger the faults?**
 Draft: Each service has an admin endpoint protected by a secret. A helper script starts the load job, sets the fault and prints the question. Environment variables would need a redeploy per fault. Fill in: `verify.py` switches each fault on, waits for the proving signals in Prometheus, Loki and Tempo, clears it, and waits for them to go. The first run caught a histogram with millisecond buckets that made every query p95 read 4.75 s, so the "slow query" check had passed for the wrong reason. Moral: a check that passes on a healthy system proves nothing, so look at the baseline too.
 
+**38. You wrote the whole deployment as code. What did you not verify?**
+Draft: I did not deploy or run a what-if, so the Bicep only compiles and lints. The unverified list is in `infra/README.md`: OTLP through ingress with scale to zero, several ports on one internal app, Key Vault references on first deploy, and prices. I wrote it down so a reader sees the risk and does not assume it works. The two new images were built and run locally.
+
+**39. How is the cloud demo kept from spending money or exposing faults?**
+Draft: Only the API is external, and only from an IP allowlist that is a required parameter, because `/chat` has no authentication. Faults, Grafana and the MCP servers are internal, and the fault job runs inside the environment with the token from Key Vault. Scale is 0 to 1 replicas, jobs time out, and the budget alerts. The trade-off: one shared identity can read every secret, and per-app identities are what I would do in production.
+
 **29. Why did you replace the crash-loop fault?**
 Draft: A crashed service sends no telemetry over OTLP, because push has no built-in "is it alive" signal. The agent would see only silence. I replaced it with connection pool exhaustion, which leaves clear evidence in metrics and logs.
 

@@ -198,3 +198,45 @@ def test_build_script_fails_fast_and_checks_arguments() -> None:
     text = (ROOT / "scripts/build_images.sh").read_text()
     assert "set -euo pipefail" in text
     assert "usage:" in text.lower()
+
+
+def test_infra_readme_has_required_sections() -> None:
+    text = _text("README.md")
+    for needle in [
+        "Container Apps runbook",
+        "Bicep primer",
+        "what-if",
+        "Unverified",
+        "Stop spending",
+        "@secure()",
+        "existing",
+        "module",
+        "output",
+        "param",
+    ]:
+        assert needle in text, needle
+
+
+def test_infra_readme_states_nothing_was_deployed() -> None:
+    assert "nothing was deployed" in _text("README.md").lower()
+
+
+def test_infra_readme_lists_job_commands() -> None:
+    text = _text("README.md")
+    assert "az containerapp job start" in text
+    assert "--name fault" in text
+    assert "--name loadgen" in text
+    for secret in [
+        "openai-api-key",
+        "search-api-key",
+        "fault-admin-token",
+        "postgres-password",
+        "orders-database-url",
+    ]:
+        assert secret in text, secret
+
+
+def test_top_level_readme_says_nothing_was_deployed() -> None:
+    text = (ROOT / "README.md").read_text().lower()
+    assert "nothing was deployed" in text
+    assert "infra/foundation.bicep" in text

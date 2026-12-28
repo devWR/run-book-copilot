@@ -5,7 +5,7 @@ An on-call assistant for a platform team.
 An engineer asks "why is service X returning 503s?" and gets an answer that cites runbooks and service docs.
 An agent (milestone 3c) also checks live metrics, logs and traces. It passes 2 of 5 demo faults, short of the 3 of 5 target.
 
-> **Status:** milestones 1 and 2 are done, milestone 3 is in progress, and the eval gate of milestone 5 (5a) is built and measured. Judge calibration (5b) is done: the agent diagnosis judge agreed with the author on 89% of 18 held-out answers, but only 1 of 26 labels was "incorrect", so this does not show that the judge catches wrong answers (`docs/judge-calibration.md`). The deployment files (5c) are not done. You can ask questions through `POST /chat` and get cited answers from the documents.
+> **Status:** milestones 1 and 2 are done, milestone 3 is in progress, and the eval gate of milestone 5 (5a) is built and measured. Judge calibration (5b) is done: the agent diagnosis judge agreed with the author on 89% of 18 held-out answers, but only 1 of 26 labels was "incorrect", so this does not show that the judge catches wrong answers (`docs/judge-calibration.md`). The deployment files (5c) are written but not deployed. You can ask questions through `POST /chat` and get cited answers from the documents.
 > The demo system with its five faults exists (milestone 3a), and so do the two MCP servers (3b). The agent (3c) calls both servers from a hand-written loop (`python -m agent`). Its fault eval (`python -m evals.agent_eval`) passed 2 of 5 faults (14 of 30 runs) on the first full run, below the 3 of 5 target. One prompt fix made it worse (0 of 5) and was reverted. See D56 and D57 in `docs/decisions.md`.
 
 ## What works today
@@ -207,7 +207,7 @@ tests/hooks/         tests for the Claude Code hook
 .claude/             Claude Code settings, a hook that blocks reading secret files, project skills
 ```
 
-`agent/` holds the loop (`loop.py`), the four limits (`limits.py`), citation evidence (`evidence.py`), the MCP client (`mcp_client.py`, `tools.py`) and the system prompt. `evals/agent_*` hold the agent eval. *Planned* for later milestones: Container Apps in `infra/`.
+`agent/` holds the loop (`loop.py`), the four limits (`limits.py`), citation evidence (`evidence.py`), the MCP client (`mcp_client.py`, `tools.py`) and the system prompt. `evals/agent_*` hold the agent eval. The Container Apps files in `infra/` are written but not deployed (milestone 5c).
 
 The demo system lives in `demo_system/`: `common/` (OpenTelemetry setup, fault switch), `frontend/`, `orders/`, `payments/`, `loadgen/`, `faults.json` with its loader `ground_truth.py`, `run_fault.py` and `verify.py`.
 
@@ -384,6 +384,10 @@ az deployment group create -g <resource-group> -n runbook-copilot \
 ```
 
 To check that the deployment worked, run the what-if again. It should show no real changes. `currentCapacity` on the model deployments always shows up as a delete. It is a read-only value Azure reports, and nothing changes. `infra/README.md` lists this and the other known noise.
+
+### Container Apps (written, not deployed)
+
+`infra/foundation.bicep` and `infra/apps.bicep` describe the Container Apps environment, the managed identity, Key Vault, and the apps and jobs from D9. Two new images (`api/Dockerfile`, `ingestion/Dockerfile`) and `scripts/build_images.sh` go with them. Nothing was deployed and no what-if was run: the files compile and lint, and that is all that was checked. `infra/README.md` has the ordered runbook, a Bicep primer, the unverified list and how to stop spending.
 
 ## Secrets
 
