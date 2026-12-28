@@ -78,6 +78,18 @@ def test_query_duration_is_a_histogram_in_seconds_with_both_labels():
     }
 
 
+def test_query_duration_buckets_resolve_the_runbook_thresholds():
+    # The SDK default buckets (0, 5, 10, ...) are meant for milliseconds, so every query under
+    # 5 s fell in one bucket and p95 always read 4.75.
+    metrics, reader = make(clock=Clock())
+    with metrics.timed_query("select", "orders"):
+        pass
+    (point,) = collect(reader)["db.client.operation.duration"].data.data_points
+    bounds = point.explicit_bounds
+    assert 0.02 in bounds and 0.2 in bounds and 0.5 in bounds
+    assert max(bounds) >= 5 and min(bounds) <= 0.005
+
+
 def test_a_failing_query_is_still_timed():
     clock = Clock()
     metrics, reader = make(clock=clock)
