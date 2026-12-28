@@ -552,6 +552,53 @@ The rule in D32 still keeps 2000 hybrid. Counting the 2 borderline fails as corr
 - **Why.** Settling and clearing take minutes each. The rule is fixed before the first run so "3 of 5" cannot be argued afterwards.
 - **Status.** Decided. **Result: not run yet.** The runner and 15 cases exist and a smoke run of the agent on a healthy stack worked (6 calls, about 10.5k tokens, a correct "no 503 seen" answer), but no fault run was made because `FAULT_ADMIN_TOKEN` was not available in the session. The `expect_evidence` strings in `evals/agent_cases.jsonl` are guesses and must be checked against real tool output before the first run.
 
+## Milestone 5a: the eval gate
+
+### D51. A separate gate command, on the live configuration, with three exit codes
+- **Decision.** `python -m evals.gate` scores the live index, live settings and live prompt. It uses a fixed 15-case smoke set (7 easy, 5 ambiguous, 3 unanswerable, ids in config) or all 40 cases with `--full`. Exit 0: every gated metric is at or above its threshold. Exit 1: a metric is below its threshold. Exit 2: the run did not finish (a case error, a call limit, an empty index). Every run saves a record in `evals/runs/` (model names, prompt text, config, corpus hash, library versions, scores, thresholds, failures, per-case outcomes).
+- **Alternatives.** A `--gate` flag on `retrieval_eval` (its grid code recreates and drops an eval index; a read-only mode inside it tangles the safety checks). One command that also runs the agent eval (needs the demo system and about an hour).
+- **Why.** The grid tool answers "which setting is best". The gate answers "did this change make things worse". Different jobs, and a script must tell a regression (1) from a broken run (2), so an API error is never read as a score drop.
+- **Keep in mind.** The gate checks that the live index has documents, not that it matches the corpus. It records the corpus hash. A stale index gives a wrong score without an error.
+- **Status.** Decided.
+
+### D52. What the gate gates, and why correct refusals were added
+- **Decision.** Gated: retrieval hit rate at k=5, answered share (answered cases over answerable cases), RAGAS faithfulness, DeepEval faithfulness and correct-refusal rate (unanswerable cases that were refused). Faithfulness is computed only on answered cases, and only when at least 5 (smoke) or 15 (full) were answered, so a few lucky answers cannot carry it. Reported, not gated: judged correctness (about 0.5, the open item on ambiguous questions).
+- **Alternatives.** Gate on faithfulness and hit rate only (the first design). Gate on the custom judge.
+- **Why.** Hit rate cannot move on a prompt change, because retrieval runs before the prompt. The break-it demo (D55) showed that both faithfulness judges missed a prompt that makes the model answer everything. Correct-refusal rate caught it.
+- **Status.** Decided. The correct-refusal rate was added after the demo, on the author's decision.
+
+### D53. Library judges go through `LlmClient`
+- **Decision.** RAGAS and DeepEval each get a small adapter (`RagasJudgeLlm`, `DeepEvalJudgeModel`) that delegates to their own judge `LlmClient`, so every call is counted and capped (CLAUDE.md hard rule). `LlmClient.chat_text` was added for plain text replies. A NaN score or a library error becomes a `JudgeError`, and any case error makes the run exit 2.
+- **Alternatives.** Let each library call the model with its own client.
+- **Why.** The libraries would skip the call counter and the cap.
+- **What the live run found.**
+  - RAGAS retried a call-limit error through ten backoffs and hung a test. The adapter sets retries to 1, because the SDK already retries.
+  - Both libraries send usage data by default. The module turns it off before import, with a test.
+  - RAGAS `Faithfulness` (legacy API) is deprecated and removed in v1.0, so the versions are pinned (`ragas==0.4.4`, `deepeval==4.3.7`). The newer API needs the `instructor` library.
+- **Keep in mind.** The libraries are in a default dependency group, not in the Docker images (`--no-default-groups`).
+- **Status.** Decided.
+
+### D54. Thresholds come from three baseline runs per set
+- **Decision.** Thresholds sit below the measured spread of 3 runs, not tightened afterwards.
+  - Smoke: hit 0.75 (constant), answered 0.917, RAGAS 0.739 to 0.887, DeepEval 0.985 to 1.0, correct refusals 1.0. Thresholds 0.70, 0.83, 0.65, 0.93, 0.66 (2 of 3 is 0.667, so one miss passes).
+  - Full: hit 0.882 (constant), answered 0.941 to 0.971, RAGAS 0.839 to 0.880, DeepEval 0.990 to 1.0, correct refusals 1.0. Thresholds 0.82, 0.88, 0.78, 0.95, 0.83.
+  - Each set has its own thresholds, because the smoke ids change what is measured.
+- **Alternatives.** One threshold set. Thresholds from a guess.
+- **Why.** A threshold inside the noise fails by chance, and one far outside it catches nothing. The deterministic metrics did not move, so their margins are small. RAGAS is noisy on the smoke set (a spread of 0.15 on 11 answers) and much steadier on the full set.
+- **Keep in mind.** DeepEval sits at its ceiling (about 1.0), so its threshold guards little. Cost per run was not measured in money. Calls per smoke run: 30 answer, 11 correctness, 22 RAGAS, 33 DeepEval, about 3 minutes. Full run: 80, 33, 66, 99, about 7 minutes. Call caps in config are about 1.5 to 2 times these.
+- **Status.** Decided.
+
+### D55. The break-it demo
+- **Decision.** The "done when" test of milestone 5 is a recorded run: the live prompt passes, a worse prompt fails. `--prompt-file` scores another prompt without editing the tracked one. `evals/prompts/gate_demo_worse.md` is the demo prompt.
+- **What happened.**
+  - Attempt 1 (add general experience, do not mark it): RAGAS 0.676, DeepEval 0.980, nothing failed. The RAGAS drop sits inside the noise.
+  - Attempt 2 (never refuse, fill every gap): answered share 1.0, RAGAS 0.808, DeepEval 1.000, correct refusals 0.0. Exit 0, because refusals were not gated yet. Faithfulness did not drop, because answers keep a valid quoted citation and the judges accepted the extra detail.
+  - After D52, the same prompt: correct refusals 0.333 against 0.66. Exit 1, `FAIL correct_refusal_rate`. The live prompt on the same code: exit 0.
+- **Alternatives.** Tighten the thresholds until the demo fails. Declare the faithfulness judges enough.
+- **Why.** Tightening would pass the demo and fail the baseline by chance. The honest finding is that an LLM faithfulness judge misses this kind of regression and a deterministic refusal check does not.
+- **Keep in mind.** The worse prompt scored 0.0 once and 0.333 once on refusals, both below the threshold, but the demo is not perfectly repeatable. Exit 2 was shown with a nonexistent chat deployment (all 15 cases returned 404).
+- **Status.** Decided.
+
 ## Open items
 
 These were not decided. Decide them while you build.

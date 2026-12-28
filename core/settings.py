@@ -100,6 +100,32 @@ class EvalSettings(_Strict):
         return v
 
 
+class GateThresholdSettings(_Strict):
+    hit_rate: float = Field(ge=0, le=1)
+    answered_share: float = Field(ge=0, le=1)
+    ragas_faithfulness: float = Field(ge=0, le=1)
+    deepeval_faithfulness: float = Field(ge=0, le=1)
+    correct_refusal_rate: float = Field(ge=0, le=1)
+    min_answered: int = Field(gt=0)
+
+
+class GateSettings(_Strict):
+    smoke_case_ids: tuple[str, ...]
+    answer_max_calls: int = Field(gt=0)
+    correctness_judge_max_calls: int = Field(gt=0)
+    ragas_judge_max_calls: int = Field(gt=0)
+    deepeval_judge_max_calls: int = Field(gt=0)
+    smoke: GateThresholdSettings
+    full: GateThresholdSettings
+
+    @field_validator("smoke_case_ids")
+    @classmethod
+    def _ids_unique(cls, v: tuple[str, ...]) -> tuple[str, ...]:
+        if not v or len(set(v)) != len(v):
+            raise ValueError("smoke_case_ids must be a non-empty list of unique ids")
+        return v
+
+
 class AgentSettings(_Strict):
     max_model_calls: int = Field(ge=2)  # one call is kept for the final answer without tools
     token_budget: int = Field(gt=0)
@@ -138,6 +164,7 @@ class Settings(_Strict):
     ingestion: IngestionSettings
     answer: AnswerSettings
     eval: EvalSettings
+    gate: GateSettings
     agent: AgentSettings
     mcp_servers: tuple[McpServerSettings, ...] = ()
 

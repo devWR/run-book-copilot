@@ -34,10 +34,14 @@ dev = [
     "pytest>=9.2.0",
     "ruff>=0.17.8",
 ]
+eval = [
+    "deepeval==4.3.7",
+    "ragas==0.4.4",
+]
 
-# The demo group is a default group so the demo-system unit tests run under a plain `uv run pytest`.
+# The demo and eval groups are default groups so the demo-system unit tests run under a plain `uv run pytest`.
 [tool.uv]
-default-groups = ["dev", "demo"]
+default-groups = ["dev", "demo", "eval"]
 
 [build-system]
 requires = ["hatchling"]

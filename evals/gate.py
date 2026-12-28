@@ -1,0 +1,357 @@
+"""Eval gate: score the live configuration and exit non-zero when it regresses.
+
+uv run --env-file .env python -m evals.gate [--full] [--prompt-file PATH]
+"""
+
+import argparse
+import importlib.metadata
+import json
+import sys
+from collections.abc import Callable, Sequence
+from dataclasses import asdict, dataclass
+from datetime import UTC, datetime
+from pathlib import Path
+from typing import Any
+
+import openai
+from azure.core.exceptions import AzureError
+
+from adapters.azure.llm_client import CallLimitExceeded, LlmClient, ModelOutputError
+from core.index import VectorIndex
+from core.models import SearchHit, SearchMode
+from core.settings import GateThresholdSettings, Settings, load_settings
+from evals.cases import EvalCase, load_cases
+from evals.corpus import corpus_version
+from evals.gate_judges import JudgeError
+from evals.gate_scoring import (
+    EXIT_INCOMPLETE,
+    CaseOutcome,
+    GateScores,
+    GateThresholds,
+    evaluate,
+    summarize,
+)
+from evals.judge import Verdict
+from evals.scoring import document_hit, is_correct_refusal
+from rag.answering import answer_question, chunk_text
+from rag.models import CheckedAnswer
+
+RUNS_DIR = Path(__file__).parent / "runs"
+
+# CallLimitExceeded is deliberately absent: it must stop the run, not fail one case.
+_CASE_ERRORS = (openai.APIError, AzureError, ModelOutputError, JudgeError)
+
+
+@dataclass(frozen=True)
+class Answered:
+    checked: CheckedAnswer
+    chunk_ids: list[str]
+    # The text the model was shown, so faithfulness is judged against what it could use.
+    contexts: list[str]
+
+
+class RunStopped(Exception):
+    """A call limit ended the run. Carries what was scored before it, so the record keeps it."""
+
+    def __init__(self, message: str, outcomes: list[CaseOutcome], errors: list["CaseError"]):
+        super().__init__(message)
+        self.outcomes = outcomes
+        self.errors = errors
+
+
+@dataclass(frozen=True)
+class CaseError:
+    case_id: str
+    message: str
+
+
+AnswerFn = Callable[[EvalCase], Answered]
+CorrectnessFn = Callable[[EvalCase, str], Verdict]
+FaithfulnessFn = Callable[[str, str, list[str]], float]
+
+
+def _score(
+    case: EvalCase,
+    answered: Answered,
+    correctness: CorrectnessFn,
+    ragas: FaithfulnessFn,
+    deepeval: FaithfulnessFn,
+) -> CaseOutcome:
+    checked = answered.checked
+    if checked.refusal_reason == "invalid_model_output":
+        raise ModelOutputError("invalid_model_output")
+    hit = case.answerable and document_hit(case, answered.chunk_ids)
+    if not case.answerable:
+        return CaseOutcome(
+            case.id, False, checked.answerable, False, None, None, None, is_correct_refusal(checked)
+        )
+    if not checked.answerable:
+        return CaseOutcome(case.id, True, False, hit, None, None, False, None)
+    verdict = correctness(case, checked.answer)
+    return CaseOutcome(
+        case.id,
+        True,
+        True,
+        hit,
+        ragas(case.question, checked.answer, answered.contexts),
+        deepeval(case.question, checked.answer, answered.contexts),
+        verdict.correct,
+        None,
+    )
+
+
+def run_cases(
+    cases: Sequence[EvalCase],
+    answer: AnswerFn,
+    correctness: CorrectnessFn,
+    ragas: FaithfulnessFn,
+    deepeval: FaithfulnessFn,
+) -> tuple[list[CaseOutcome], list[CaseError]]:
+    outcomes: list[CaseOutcome] = []
+    errors: list[CaseError] = []
+    for case in cases:
+        try:
+            outcomes.append(_score(case, answer(case), correctness, ragas, deepeval))
+        except _CASE_ERRORS as e:
+            errors.append(CaseError(case.id, f"{type(e).__name__}: {e}"))
+        except CallLimitExceeded as e:
+            raise RunStopped(str(e), outcomes, errors) from e
+    return outcomes, errors
+
+
+class _RecordingIndex:
+    """Wraps the live index to read the chunks the model was shown. Only search is passed on."""
+
+    def __init__(self, index: VectorIndex) -> None:
+        self._index = index
+        self.hits: list[SearchHit] = []
+
+    def search(self, text: str, vector: list[float], k: int, mode: SearchMode) -> list[SearchHit]:
+        self.hits = self._index.search(text, vector, k, mode)
+        return self.hits
+
+
+def _select(settings: Settings, full: bool) -> list[EvalCase]:
+    cases = load_cases()
+    if full:
+        return cases
+    by_id = {c.id: c for c in cases}
+    missing = [i for i in settings.gate.smoke_case_ids if i not in by_id]
+    if missing:
+        raise ValueError(f"gate.smoke_case_ids names unknown cases: {', '.join(missing)}")
+    return [by_id[i] for i in settings.gate.smoke_case_ids]
+
+
+def _thresholds(raw: GateThresholdSettings) -> GateThresholds:
+    return GateThresholds(**raw.model_dump())
+
+
+def _answer_fn(settings: Settings, llm: LlmClient, index: VectorIndex, prompt: str) -> AnswerFn:
+    def answer(case: EvalCase) -> Answered:
+        recording = _RecordingIndex(index)
+        result = answer_question(case.question, llm, recording, settings.search, prompt)
+        return Answered(
+            result.answer, result.retrieved_chunk_ids, [chunk_text(h) for h in recording.hits]
+        )
+
+    return answer
+
+
+def _version(package: str) -> str:
+    return importlib.metadata.version(package)
+
+
+def _fmt(value: float | None) -> str:
+    return "n/a" if value is None else f"{value:.3f}"
+
+
+def print_table(scores: GateScores, thresholds: GateThresholds) -> None:
+    rows = [
+        ("retrieval hit rate", scores.hit_rate, thresholds.hit_rate),
+        ("answered share", scores.answered_share, thresholds.answered_share),
+        ("ragas faithfulness", scores.ragas_faithfulness, thresholds.ragas_faithfulness),
+        ("deepeval faithfulness", scores.deepeval_faithfulness, thresholds.deepeval_faithfulness),
+        ("correct refusal rate", scores.correct_refusal_rate, thresholds.correct_refusal_rate),
+        ("correctness (not gated)", scores.correctness, None),
+    ]
+    for name, value, threshold in rows:
+        gate = "" if threshold is None else f"   threshold {threshold:.3f}"
+        print(f"{name:<30}{_fmt(value):>7}{gate}")
+    print(f"answered cases: {scores.answered_count}")
+
+
+def _write_record(out_dir: Path, now: datetime, record: dict[str, Any]) -> Path:
+    out_dir.mkdir(parents=True, exist_ok=True)
+    stamp = now.astimezone(UTC).strftime("%Y%m%dT%H%M%SZ")
+    path = out_dir / f"gate-{stamp}{'-full' if record['set'] == 'full' else ''}.json"
+    path.write_text(json.dumps(record, indent=2) + "\n", encoding="utf-8")
+    return path
+
+
+def execute(
+    settings: Settings,
+    *,
+    full: bool,
+    prompt_text: str,
+    prompt_source: str,
+    index: VectorIndex,
+    answer_llm: LlmClient,
+    correctness: CorrectnessFn,
+    ragas: FaithfulnessFn,
+    deepeval: FaithfulnessFn,
+    out_dir: Path,
+    now: datetime,
+) -> int:
+    set_name = "full" if full else "smoke"
+    try:
+        cases = _select(settings, full)
+    except ValueError as e:
+        print(f"gate not run: {e}")
+        return EXIT_INCOMPLETE
+    # Count only: the gate never changes an index, and it does not compare the index with the
+    # corpus hash, so a stale index is the caller's to notice.
+    if index.stats().document_count == 0:
+        print("gate not run: the live index is empty; run the ingestion first")
+        return EXIT_INCOMPLETE
+
+    stop: str | None = None
+    outcomes: list[CaseOutcome] = []
+    errors: list[CaseError] = []
+    try:
+        outcomes, errors = run_cases(
+            cases,
+            _answer_fn(settings, answer_llm, index, prompt_text),
+            correctness,
+            ragas,
+            deepeval,
+        )
+    except RunStopped as e:
+        stop, outcomes, errors = str(e), e.outcomes, e.errors
+
+    thresholds = _thresholds(settings.gate.full if full else settings.gate.smoke)
+    scores = summarize(outcomes)
+    verdict = evaluate(scores, thresholds)
+    incomplete = stop is not None or bool(errors)
+    exit_code = EXIT_INCOMPLETE if incomplete else verdict.exit_code
+
+    print_table(scores, thresholds)
+    for error in errors:
+        print(f"error in {error.case_id}: {error.message}")
+    if stop:
+        print(f"run stopped: {stop}")
+    if incomplete:
+        print("incomplete run: no score is trusted, re-run")
+    if not incomplete:
+        for failure in verdict.failures:
+            print(f"FAIL {failure}")
+
+    record = {
+        "set": set_name,
+        "chat_deployment": settings.azure_openai.chat_deployment,
+        "judge_deployment": settings.eval.judge_deployment,
+        "prompt_source": prompt_source,
+        "prompt_text": prompt_text,
+        "corpus_version": corpus_version(settings.ingestion.corpus_dir),
+        "libraries": {"ragas": _version("ragas"), "deepeval": _version("deepeval")},
+        "config": {
+            "search_index": settings.search.index_name,
+            "search_mode": settings.search.mode,
+            "top_k": settings.search.top_k,
+            "chunk_max_chars": settings.chunking.max_chars,
+            "case_ids": [c.id for c in cases],
+        },
+        "scores": asdict(scores),
+        "thresholds": asdict(thresholds),
+        "failures": list(verdict.failures),
+        "stopped": stop,
+        "errors": [asdict(e) for e in errors],
+        "outcomes": [asdict(o) for o in outcomes],
+        "exit_code": exit_code,
+    }
+    print(f"record written to {_write_record(out_dir, now, record)}")
+    return exit_code
+
+
+def _read_prompt(path: Path | None) -> tuple[str, str] | None:
+    from rag.answering import load_prompt
+
+    if path is None:
+        return load_prompt(), "rag/prompts/answer.md"
+    try:
+        text = path.read_text(encoding="utf-8")
+    except OSError as e:
+        print(f"gate not run: cannot read the prompt file: {type(e).__name__}")
+        return None
+    if not text.strip():
+        print("gate not run: the prompt file is empty")
+        return None
+    return text, path.name
+
+
+def _client(sdk: Any, settings: Settings, deployment: str, max_calls: int) -> LlmClient:
+    oai = settings.azure_openai
+    return LlmClient(
+        sdk,
+        deployment,
+        oai.embedding_deployment,
+        oai.embedding_dimensions,
+        max_calls=max_calls,
+        temperature=0.0,
+    )
+
+
+def main(argv: Sequence[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--full", action="store_true", help="all 40 cases instead of the smoke set")
+    parser.add_argument(
+        "--prompt-file", type=Path, help="answer prompt to score instead of the live one"
+    )
+    args = parser.parse_args(argv)
+
+    prompt = _read_prompt(args.prompt_file)
+    if prompt is None:
+        return EXIT_INCOMPLETE
+    prompt_text, prompt_source = prompt
+
+    from adapters.azure.llm_client import build_sdk_client
+    from adapters.azure.vector_index import AzureVectorIndex
+    from evals.gate_judges import deepeval_faithfulness, ragas_faithfulness
+    from evals.judge import judge_answer, load_judge_prompt
+
+    settings = load_settings()
+    sdk = build_sdk_client(settings.azure_openai)
+    gate = settings.gate
+    judge = settings.eval.judge_deployment
+    answer_llm = _client(
+        sdk, settings, settings.azure_openai.chat_deployment, gate.answer_max_calls
+    )
+    correctness_llm = _client(sdk, settings, judge, gate.correctness_judge_max_calls)
+    ragas_llm = _client(sdk, settings, judge, gate.ragas_judge_max_calls)
+    deepeval_llm = _client(sdk, settings, judge, gate.deepeval_judge_max_calls)
+    judge_prompt = load_judge_prompt()
+
+    code = EXIT_INCOMPLETE
+    try:
+        code = execute(
+            settings,
+            full=args.full,
+            prompt_text=prompt_text,
+            prompt_source=prompt_source,
+            index=AzureVectorIndex(settings.search, settings.azure_openai.embedding_dimensions),
+            answer_llm=answer_llm,
+            correctness=lambda case, text: judge_answer(case, text, correctness_llm, judge_prompt),
+            ragas=lambda q, a, ctx: ragas_faithfulness(ragas_llm, q, a, ctx),
+            deepeval=lambda q, a, ctx: deepeval_faithfulness(deepeval_llm, q, a, ctx),
+            out_dir=RUNS_DIR,
+            now=datetime.now(UTC),
+        )
+    finally:
+        print(
+            f"llm calls: answers {answer_llm.calls}, correctness {correctness_llm.calls}, "
+            f"ragas {ragas_llm.calls}, deepeval {deepeval_llm.calls}"
+        )
+    return code
+
+
+if __name__ == "__main__":
+    sys.exit(main())

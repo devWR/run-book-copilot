@@ -96,6 +96,18 @@ Draft: The judge can favour its own style, drift when the model version changes,
 **19. How do you compare two prompt versions?**
 Draft: Each eval run saves a record with model names, prompt text, config, scores and failed cases. The run name is the service version plus a timestamp. I compare two records. I treat small differences as noise unless repeated runs agree.
 
+**34. How do you stop a prompt change from making answers worse?**
+I have a gate command. It scores the live setup on a 15-case smoke set, or all 40 cases, and exits 1 when a metric drops below its threshold. Exit 2 means the run itself broke, so an API error is never read as a regression. Every run saves a record with the prompt text, models and scores. To prove it works, I scored a deliberately worse prompt and it failed, while the live prompt passed.
+
+**35. Your LLM faithfulness judges missed the bad prompt. What did you do?**
+My first gate used hit rate and two faithfulness scores (RAGAS and DeepEval). A prompt that said "never refuse, fill the gaps" left both faithfulness scores unchanged (RAGAS 0.81, DeepEval 1.00), because the answers still carried a valid quoted citation. What changed was the correct-refusal rate: 1.0 to 0.0. I added it to the gate. I did not tighten the thresholds to force a fail. The lesson is that an LLM judge measures one thing, and a cheap deterministic check on behaviour can see what it cannot. Hit rate cannot move on a prompt change at all, because retrieval runs before the prompt.
+
+**36. How did you set the thresholds?**
+I ran each set 3 times on the live setup and put each threshold below the measured spread. Hit rate did not move (0.75 on smoke, 0.882 on full), so its margin is small. RAGAS moved 0.15 on 11 smoke answers and 0.04 on 33 full answers, so the smoke threshold is loose (0.65) and the full one tighter (0.78). Each set has its own thresholds, because the smoke ids change what is measured.
+
+**37. How do you keep the libraries from running up cost or bypassing your limits?**
+Every model call goes through my own `LlmClient`, which counts calls and stops at a cap. RAGAS and DeepEval accept a custom model object, so I wrote a small adapter for each that delegates to a client with its own cap. Library retries are off, usage telemetry is off, and a NaN score is treated as an error, not as a score.
+
 ---
 
 ## Observability and cost
@@ -158,6 +170,7 @@ Fill in after you build. Reread `decisions.md` and pick one honestly.
 Collect these during the project. Use them in your answers.
 
 - Hit rate at 5 for each chunk size and for hybrid versus vector-only search. Done in milestone 2: question 4, and the full table in `decisions.md` (D31).
+- Gate baselines (milestone 5a): in `decisions.md` D54, and the break-it numbers in D55.
 - Judge agreement rate on the 20 measurement answers.
 - Agent diagnosis score for each of the five faults, over 2 repeats. Not measured yet: the eval runner exists (milestone 3c) but no fault run was made.
 - Tokens and cost per answer, and the share from tool results.

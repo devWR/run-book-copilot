@@ -14,6 +14,16 @@ from evals.scoring import CaseResult, SettingKey, SettingResult
 CURRENT = SettingKey(2000, "hybrid")
 
 
+_GATE_THRESHOLDS = {
+    "hit_rate": 0.0,
+    "answered_share": 0.0,
+    "ragas_faithfulness": 0.0,
+    "deepeval_faithfulness": 0.0,
+    "correct_refusal_rate": 0.0,
+    "min_answered": 1,
+}
+
+
 def make_settings(eval_index="runbooks-eval", sizes=(300, 800, 2000), live="runbooks", overlap=200):
     return Settings.model_validate(
         {
@@ -42,6 +52,15 @@ def make_settings(eval_index="runbooks-eval", sizes=(300, 800, 2000), live="runb
                 "token_budget": 40000,
                 "max_tool_result_chars": 6000,
                 "connect_timeout_s": 20,
+            },
+            "gate": {
+                "smoke_case_ids": ["q01"],
+                "answer_max_calls": 10,
+                "correctness_judge_max_calls": 10,
+                "ragas_judge_max_calls": 10,
+                "deepeval_judge_max_calls": 10,
+                "smoke": _GATE_THRESHOLDS,
+                "full": _GATE_THRESHOLDS,
             },
             "eval": {
                 "judge_deployment": "judge-model",

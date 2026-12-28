@@ -4,7 +4,6 @@ uv run --env-file .env python -m evals.agent_eval [--faults 1,3] [--cases id,id]
 """
 
 import argparse
-import hashlib
 import json
 import os
 import sys
@@ -22,6 +21,7 @@ from agent.models import AgentResult
 from demo_system.ground_truth import Fault, load_faults
 from evals.agent_cases import AgentCase, load_agent_cases
 from evals.agent_scoring import case_passes, evidence_found, tool_choice
+from evals.corpus import corpus_version
 from evals.judge import Verdict
 
 RUNS_DIR = Path(__file__).parent / "runs"
@@ -57,14 +57,6 @@ class RunRecord:
     judge_reason: str
     passed: bool
     error: str | None
-
-
-def corpus_version(corpus_dir: Path) -> str:
-    digest = hashlib.sha256()
-    for path in sorted(corpus_dir.rglob("*.md")):
-        digest.update(path.relative_to(corpus_dir).as_posix().encode())
-        digest.update(path.read_bytes())
-    return digest.hexdigest()[:12]
 
 
 def _failed(case: AgentCase, repeat: int, baseline: bool, error: str) -> RunRecord:

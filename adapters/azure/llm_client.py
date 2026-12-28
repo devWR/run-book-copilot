@@ -89,6 +89,19 @@ class LlmClient:
             raise ModelOutputError("model returned no parsed output")
         return parsed
 
+    def chat_text(self, messages: list[dict[str, str]], temperature: float | None = None) -> str:
+        """Plain text reply, for callers that cannot use a schema (the eval libraries' judges)."""
+        self._count()
+        completion = self._sdk.chat.completions.create(
+            messages=messages,
+            model=self._chat_deployment,
+            temperature=self._temperature if temperature is None else temperature,
+        )
+        choice = completion.choices[0]
+        if choice.finish_reason in ("length", "content_filter") or not choice.message.content:
+            raise ModelOutputError(f"model returned no usable text: {choice.finish_reason}")
+        return choice.message.content
+
     def chat_with_tools(
         self,
         messages: list[dict[str, Any]],
