@@ -5,6 +5,8 @@ import sys
 from collections.abc import Sequence
 from typing import Any, Protocol
 
+_log = logging.getLogger(__name__)
+
 
 class Runnable(Protocol):
     def run(self, transport: Any, **kwargs: Any) -> None: ...
@@ -29,6 +31,7 @@ def configure_logging() -> None:
 
 
 def run(server: Runnable, args: argparse.Namespace) -> None:
+    _log.info("starting MCP server on %s transport", args.transport)
     if args.transport == "stdio":
         server.run(transport="stdio")
         return
