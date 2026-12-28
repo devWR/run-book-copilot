@@ -45,3 +45,10 @@ def test_threshold_above_one_is_rejected(tmp_path, full_env):
     path.write_text(text)
     with pytest.raises(SettingsError, match="hit_rate"):
         load_settings(path, full_env)
+
+
+def test_refusal_thresholds_allow_exactly_one_miss(full_env):
+    g = load_settings(TOML, full_env).gate
+    # smoke has 3 unanswerable cases and full has 6: one wrong answer must not fail the gate.
+    assert g.smoke.correct_refusal_rate <= 2 / 3
+    assert g.full.correct_refusal_rate <= 5 / 6

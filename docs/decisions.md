@@ -580,7 +580,7 @@ The rule in D32 still keeps 2000 hybrid. Counting the 2 borderline fails as corr
 
 ### D54. Thresholds come from three baseline runs per set
 - **Decision.** Thresholds sit below the measured spread of 3 runs, not tightened afterwards.
-  - Smoke: hit 0.75 (constant), answered 0.917, RAGAS 0.739 to 0.887, DeepEval 0.985 to 1.0, correct refusals 1.0. Thresholds 0.70, 0.83, 0.65, 0.93, 0.67.
+  - Smoke: hit 0.75 (constant), answered 0.917, RAGAS 0.739 to 0.887, DeepEval 0.985 to 1.0, correct refusals 1.0. Thresholds 0.70, 0.83, 0.65, 0.93, 0.66 (2 of 3 is 0.667, so one miss passes).
   - Full: hit 0.882 (constant), answered 0.941 to 0.971, RAGAS 0.839 to 0.880, DeepEval 0.990 to 1.0, correct refusals 1.0. Thresholds 0.82, 0.88, 0.78, 0.95, 0.83.
   - Each set has its own thresholds, because the smoke ids change what is measured.
 - **Alternatives.** One threshold set. Thresholds from a guess.
@@ -593,7 +593,7 @@ The rule in D32 still keeps 2000 hybrid. Counting the 2 borderline fails as corr
 - **What happened.**
   - Attempt 1 (add general experience, do not mark it): RAGAS 0.676, DeepEval 0.980, nothing failed. The RAGAS drop sits inside the noise.
   - Attempt 2 (never refuse, fill every gap): answered share 1.0, RAGAS 0.808, DeepEval 1.000, correct refusals 0.0. Exit 0, because refusals were not gated yet. Faithfulness did not drop, because answers keep a valid quoted citation and the judges accepted the extra detail.
-  - After D52, the same prompt: correct refusals 0.333 against 0.67. Exit 1, `FAIL correct_refusal_rate`. The live prompt on the same code: exit 0.
+  - After D52, the same prompt: correct refusals 0.333 against 0.66. Exit 1, `FAIL correct_refusal_rate`. The live prompt on the same code: exit 0.
 - **Alternatives.** Tighten the thresholds until the demo fails. Declare the faithfulness judges enough.
 - **Why.** Tightening would pass the demo and fail the baseline by chance. The honest finding is that an LLM faithfulness judge misses this kind of regression and a deterministic refusal check does not.
 - **Keep in mind.** The worse prompt scored 0.0 once and 0.333 once on refusals, both below the threshold, but the demo is not perfectly repeatable. Exit 2 was shown with a nonexistent chat deployment (all 15 cases returned 404).

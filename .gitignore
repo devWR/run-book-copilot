@@ -54,3 +54,7 @@ evals/output/
 
 # Local design specs and plans, never committed
 docs/superpowers/
+
+# Local state of the eval libraries
+.deepeval/
+.deepeval_telemetry.txt

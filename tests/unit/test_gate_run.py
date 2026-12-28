@@ -2,7 +2,7 @@ import pytest
 
 from adapters.azure.llm_client import CallLimitExceeded, ModelOutputError
 from evals.cases import EvalCase
-from evals.gate import Answered, run_cases
+from evals.gate import Answered, RunStopped, run_cases
 from evals.gate_judges import JudgeError
 from evals.judge import Verdict
 from rag.models import CheckedAnswer, Citation
@@ -119,12 +119,16 @@ def test_invalid_model_output_is_an_error_not_a_refusal():
     assert errors and "invalid_model_output" in errors[0].message
 
 
-def test_the_call_limit_stops_the_run():
-    def limit(c):
-        raise CallLimitExceeded("call limit of 1 reached")
+def test_the_call_limit_stops_the_run_and_keeps_what_was_scored():
+    def second_case_hits_the_limit(c):
+        if c.id == "b":
+            raise CallLimitExceeded("call limit of 1 reached")
+        return answered()
 
-    with pytest.raises(CallLimitExceeded):
-        Calls().run([case()], limit)
+    with pytest.raises(RunStopped) as stopped:
+        Calls().run([case("a"), case("b"), case("c")], second_case_hits_the_limit)
+    assert [o.case_id for o in stopped.value.outcomes] == ["a"]
+    assert "call limit" in str(stopped.value)
 
 
 # --- execute: wiring, exit codes and the run record ---------------------------------------
@@ -155,11 +159,10 @@ class _Index(FakeIndex):
         return IndexStats(self.count, 0, 0)
 
 
-def _settings(full_env, tmp_path):
+def _settings(full_env, tmp_path, ids=("q01", "q09")):
     from pathlib import Path
 
     s = load_settings(Path("config/settings.toml"), full_env)
-    ids = ("q01", "q09")  # one easy, one unanswerable
     gate = s.gate.model_copy(update={"smoke_case_ids": ids})
     smoke = gate.smoke.model_copy(
         update={
@@ -174,12 +177,16 @@ def _settings(full_env, tmp_path):
     return s.model_copy(update={"gate": gate.model_copy(update={"smoke": smoke})})
 
 
-def _llm_that_answers():
-    good = ModelAnswer(
+def _good():
+    return ModelAnswer(
         answerable=True,
         answer="Payments failed.",
         citations=[{"chunk_id": "runbooks/a.md#0", "quote": "chunk body"}],  # type: ignore[list-item]
     )
+
+
+def _llm_that_answers():
+    good = _good()
     refusal = ModelAnswer(answerable=False, answer="", citations=[])
     return FakeLlm(50, chat=[good, refusal])
 
@@ -248,8 +255,37 @@ def test_a_case_error_exits_2_and_prints_no_fail_lines(full_env, tmp_path, capsy
     assert record["exit_code"] == 2 and record["errors"]
 
 
-def test_the_call_limit_exits_2(full_env, tmp_path):
+def test_the_call_limit_exits_2_and_the_record_says_where_it_stopped(full_env, tmp_path):
     assert _run(full_env, tmp_path, llm=FakeLlm(1)) == 2
+    record = json.loads(next(tmp_path.glob("gate-*.json")).read_text())
+    assert "call limit" in record["stopped"]
+
+
+def test_a_judge_call_limit_stops_the_run_with_the_earlier_cases_kept(full_env, tmp_path):
+    calls = iter([0.9])
+
+    def ragas(q, a, ctx):
+        try:
+            return next(calls)
+        except StopIteration:
+            raise CallLimitExceeded("call limit of 1 reached") from None
+
+    code = execute(
+        _settings(full_env, tmp_path, ids=("q01", "q03")),
+        full=False,
+        prompt_text="P",
+        prompt_source="x",
+        index=_Index(),
+        answer_llm=FakeLlm(50, chat=[_good(), _good()]),
+        correctness=lambda c, t: Verdict(reason="r", correct=True),
+        ragas=ragas,
+        deepeval=lambda q, a, ctx: 0.9,
+        out_dir=tmp_path,
+        now=NOW,
+    )
+    record = json.loads(next(tmp_path.glob("gate-*.json")).read_text())
+    assert code == 2 and "call limit" in record["stopped"]
+    assert [o["case_id"] for o in record["outcomes"]] == ["q01"]
 
 
 def test_an_empty_live_index_exits_2_before_any_model_call(full_env, tmp_path):

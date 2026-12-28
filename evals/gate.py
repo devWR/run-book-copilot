@@ -50,6 +50,15 @@ class Answered:
     contexts: list[str]
 
 
+class RunStopped(Exception):
+    """A call limit ended the run. Carries what was scored before it, so the record keeps it."""
+
+    def __init__(self, message: str, outcomes: list[CaseOutcome], errors: list["CaseError"]):
+        super().__init__(message)
+        self.outcomes = outcomes
+        self.errors = errors
+
+
 @dataclass(frozen=True)
 class CaseError:
     case_id: str
@@ -105,6 +114,8 @@ def run_cases(
             outcomes.append(_score(case, answer(case), correctness, ragas, deepeval))
         except _CASE_ERRORS as e:
             errors.append(CaseError(case.id, f"{type(e).__name__}: {e}"))
+        except CallLimitExceeded as e:
+            raise RunStopped(str(e), outcomes, errors) from e
     return outcomes, errors
 
 
@@ -214,8 +225,8 @@ def execute(
             ragas,
             deepeval,
         )
-    except CallLimitExceeded as e:
-        stop = str(e)
+    except RunStopped as e:
+        stop, outcomes, errors = str(e), e.outcomes, e.errors
 
     thresholds = _thresholds(settings.gate.full if full else settings.gate.smoke)
     scores = summarize(outcomes)

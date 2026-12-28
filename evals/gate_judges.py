@@ -71,9 +71,10 @@ class DeepEvalJudgeModel(DeepEvalBaseLLM):
         return self._name
 
 
-def _fail(library: str, error: Exception) -> JudgeError:
+def _fail(library: str, error: Exception) -> Exception:
     if isinstance(error, CallLimitExceeded) or isinstance(error.__cause__, CallLimitExceeded):
-        return JudgeError(f"{library} judge hit its call limit")
+        # Not a case error: the cap must stop the whole run, as the answer client's cap does.
+        return CallLimitExceeded(f"{library} judge hit its call limit")
     return JudgeError(f"{library} scoring failed: {type(error).__name__}")
 
 

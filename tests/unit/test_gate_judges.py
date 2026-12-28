@@ -75,8 +75,8 @@ def test_ragas_faithfulness_fails_loudly_when_the_judge_replies_garbage():
         ragas_faithfulness(llm, "why 503?", "Because payments failed.", CONTEXTS)
 
 
-def test_ragas_faithfulness_reports_a_call_limit_as_a_judge_error():
-    with pytest.raises(JudgeError, match="call limit"):
+def test_ragas_faithfulness_lets_a_call_limit_through_so_the_run_stops():
+    with pytest.raises(CallLimitExceeded):
         ragas_faithfulness(FakeLlm(0), "why 503?", "Because payments failed.", CONTEXTS)
 
 
@@ -86,6 +86,6 @@ def test_deepeval_faithfulness_fails_loudly_when_the_judge_replies_garbage():
         deepeval_faithfulness(llm, "why 503?", "Because payments failed.", CONTEXTS)
 
 
-def test_deepeval_faithfulness_reports_a_call_limit_as_a_judge_error():
-    with pytest.raises(JudgeError, match="call limit"):
+def test_deepeval_faithfulness_lets_a_call_limit_through_so_the_run_stops():
+    with pytest.raises(CallLimitExceeded):
         deepeval_faithfulness(FakeLlm(0), "why 503?", "Because payments failed.", CONTEXTS)

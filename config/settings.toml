@@ -58,7 +58,7 @@ hit_rate = 0.70
 answered_share = 0.83
 ragas_faithfulness = 0.65
 deepeval_faithfulness = 0.93
-correct_refusal_rate = 0.67        # 2 of the 3 unanswerable cases; baseline 1.0, worse prompt 0.0
+correct_refusal_rate = 0.66        # 2 of the 3 unanswerable cases (0.667); baseline 1.0, worse prompt 0.0 to 0.33
 min_answered = 5
 
 [gate.full]
