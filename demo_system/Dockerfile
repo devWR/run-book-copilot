@@ -10,5 +10,7 @@ RUN uv sync --frozen --no-install-project --no-default-groups --group demo
 
 COPY demo_system ./demo_system
 ENV PATH="/app/.venv/bin:$PATH"
+RUN useradd --system --no-create-home app
+USER app
 EXPOSE 8000
 CMD ["uvicorn", "demo_system.orders.main:app", "--host", "0.0.0.0", "--port", "8000"]

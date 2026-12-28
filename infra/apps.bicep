@@ -24,7 +24,7 @@ param openAiEndpoint string
 @description('Azure AI Search endpoint (a URL, not a key).')
 param searchEndpoint string
 
-@description('1 keeps the demo apps warm for a test session. Set it back to 0 afterwards.')
+@description('Use 1 for a demo: lgtm and postgres take non-http traffic and may not wake from 0. Set it back to 0 afterwards.')
 @minValue(0)
 @maxValue(1)
 param demoMinReplicas int = 0
@@ -76,7 +76,7 @@ var demoEnv = [
   { name: 'SERVICE_VERSION', value: imageTag }
   { name: 'FAULT_ADMIN_TOKEN', secretRef: 'fault-admin-token' }
   // Unverified: OTLP through Container Apps ingress with scale to zero (D9).
-  { name: 'OTEL_EXPORTER_OTLP_ENDPOINT', value: 'http://${lgtm.outputs.fqdn}:4318' }
+  { name: 'OTEL_EXPORTER_OTLP_ENDPOINT', value: 'http://${lgtm.outputs.name}:4318' }
 ]
 
 func demoCommand(service string) array => [
@@ -121,6 +121,17 @@ module postgres 'modules/containerapp.bicep' = {
     targetPort: 5432
     ingress: 'internal'
     transport: 'tcp'
+    // The default scale rule counts http requests, which never reach a tcp-only app.
+    scaleRules: [
+      {
+        name: 'tcp-connections'
+        tcp: {
+          metadata: {
+            concurrentConnections: '10'
+          }
+        }
+      }
+    ]
     cpu: '0.5'
     memory: '1Gi'
     minReplicas: demoMinReplicas
@@ -172,7 +183,7 @@ module orders 'modules/containerapp.bicep' = {
     env: concat(demoEnv, [
       { name: 'SERVICE_NAME', value: 'orders' }
       { name: 'ORDERS_DATABASE_URL', secretRef: 'orders-database-url' }
-      { name: 'ORDERS_PAYMENTS_URL', value: 'http://${payments.outputs.fqdn}' }
+      { name: 'ORDERS_PAYMENTS_URL', value: 'http://${payments.outputs.name}' }
     ])
   }
 }
@@ -193,7 +204,7 @@ module frontend 'modules/containerapp.bicep' = {
     secrets: [faultToken]
     env: concat(demoEnv, [
       { name: 'SERVICE_NAME', value: 'frontend' }
-      { name: 'FRONTEND_ORDERS_URL', value: 'http://${orders.outputs.fqdn}' }
+      { name: 'FRONTEND_ORDERS_URL', value: 'http://${orders.outputs.name}' }
     ])
   }
 }
@@ -247,9 +258,9 @@ module mcpTelemetry 'modules/containerapp.bicep' = {
     image: '${registryServer}/mcp-telemetry:${imageTag}'
     targetPort: 8000
     env: [
-      { name: 'TELEMETRY_PROMETHEUS_URL', value: 'http://${lgtm.outputs.fqdn}:9090' }
-      { name: 'TELEMETRY_LOKI_URL', value: 'http://${lgtm.outputs.fqdn}:3100' }
-      { name: 'TELEMETRY_TEMPO_URL', value: 'http://${lgtm.outputs.fqdn}:3200' }
+      { name: 'TELEMETRY_PROMETHEUS_URL', value: 'http://${lgtm.outputs.name}:9090' }
+      { name: 'TELEMETRY_LOKI_URL', value: 'http://${lgtm.outputs.name}:3100' }
+      { name: 'TELEMETRY_TEMPO_URL', value: 'http://${lgtm.outputs.name}:3200' }
     ]
   }
 }
@@ -283,7 +294,7 @@ module loadgenJob 'modules/containerjob.bicep' = {
     image: '${registryServer}/demo:${imageTag}'
     command: ['python', '-m', 'demo_system.loadgen']
     env: [
-      { name: 'LOADGEN_TARGET', value: 'http://${frontend.outputs.fqdn}' }
+      { name: 'LOADGEN_TARGET', value: 'http://${frontend.outputs.name}' }
       { name: 'LOADGEN_PROFILE', value: loadgenProfile }
     ]
     replicaTimeout: 900
@@ -311,9 +322,9 @@ module faultJob 'modules/containerjob.bicep' = {
     secrets: [faultToken]
     env: [
       { name: 'FAULT_ADMIN_TOKEN', secretRef: 'fault-admin-token' }
-      { name: 'DEMO_FRONTEND_URL', value: 'http://${frontend.outputs.fqdn}' }
-      { name: 'DEMO_ORDERS_URL', value: 'http://${orders.outputs.fqdn}' }
-      { name: 'DEMO_PAYMENTS_URL', value: 'http://${payments.outputs.fqdn}' }
+      { name: 'DEMO_FRONTEND_URL', value: 'http://${frontend.outputs.name}' }
+      { name: 'DEMO_ORDERS_URL', value: 'http://${orders.outputs.name}' }
+      { name: 'DEMO_PAYMENTS_URL', value: 'http://${payments.outputs.name}' }
     ]
     replicaTimeout: 120
   }

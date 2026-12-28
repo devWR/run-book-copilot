@@ -240,3 +240,54 @@ def test_top_level_readme_says_nothing_was_deployed() -> None:
     text = (ROOT / "README.md").read_text().lower()
     assert "nothing was deployed" in text
     assert "infra/foundation.bicep" in text
+
+
+def test_readme_does_not_use_job_start_args_that_the_cli_ignores() -> None:
+    text = _text("README.md")
+    # The CLI ignores job start --args and --env-vars without --image; --image drops the template.
+    assert not re.search(r"job start[^\n]*--(args|env-vars)", text)
+    assert "--yaml" in text
+
+
+def test_internal_apps_allow_http_but_external_does_not() -> None:
+    assert "allowInsecure: ingress == 'internal'" in _text("modules/containerapp.bicep")
+
+
+def test_apps_call_each_other_by_app_name() -> None:
+    text = _text("apps.bicep")
+    assert ".outputs.fqdn}" not in text.replace("api.outputs.fqdn", "")
+    assert "http://${lgtm.outputs.name}:4318" in text
+    assert "http://${payments.outputs.name}'" in text
+
+
+def test_postgres_has_a_tcp_scale_rule() -> None:
+    block = _module_block(_text("apps.bicep"), "postgres")
+    assert "tcp:" in block
+
+
+def test_external_ingress_without_ranges_denies_everything() -> None:
+    assert "action: 'Deny'" in _text("modules/containerapp.bicep")
+
+
+def test_api_receives_the_ip_allowlist() -> None:
+    assert "allowedIpRanges: allowedIpRanges" in _module_block(_text("apps.bicep"), "api")
+
+
+def test_readme_secret_loop_prompts_instead_of_repeating_a_placeholder() -> None:
+    text = _text("README.md")
+    assert '--value "<value>"' not in text
+    assert "read -rs" in text
+
+
+def test_every_dockerfile_runs_as_non_root() -> None:
+    dockerfiles = [
+        "api/Dockerfile",
+        "ingestion/Dockerfile",
+        "demo_system/Dockerfile",
+        "mcp_servers/runbook_search/Dockerfile",
+        "mcp_servers/telemetry/Dockerfile",
+    ]
+    for path in dockerfiles:
+        text = (ROOT / path).read_text()
+        assert "useradd" in text and "USER app" in text, path
+        assert text.index("useradd") < text.index("USER app"), path

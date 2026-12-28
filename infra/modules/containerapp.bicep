@@ -32,6 +32,9 @@ param memory string = '0.5Gi'
 param minReplicas int = 0
 param maxReplicas int = 1
 
+@description('Extra scale rules, for example a tcp rule: the default rule only counts http requests.')
+param scaleRules array = []
+
 var portMappings = [
   for p in additionalPorts: {
     external: false
@@ -40,13 +43,23 @@ var portMappings = [
 ]
 
 // Only external ingress is filtered; internal traffic is already limited to the environment.
-var ipRestrictions = [
-  for (range, i) in (ingress == 'external' ? allowedIpRanges : []): {
+var allowRules = [
+  for (range, i) in allowedIpRanges: {
     name: 'allow-${i}'
     ipAddressRange: range
     action: 'Allow'
   }
 ]
+
+// No rules means every address is allowed, so an empty list on an external app must close it instead.
+var denyAll = [
+  {
+    name: 'deny-all'
+    ipAddressRange: '0.0.0.0/0'
+    action: 'Deny'
+  }
+]
+var ipRestrictions = ingress != 'external' ? [] : (empty(allowedIpRanges) ? denyAll : allowRules)
 
 // AWS: an ECS Fargate service or App Runner, with the task role replaced by a managed identity.
 resource app 'Microsoft.App/containerApps@2024-03-01' = {
@@ -82,7 +95,8 @@ resource app 'Microsoft.App/containerApps@2024-03-01' = {
             external: ingress == 'external'
             targetPort: targetPort
             transport: transport
-            allowInsecure: false
+            // Internal apps call each other over plain http, and an http redirect would break clients that do not follow it.
+            allowInsecure: ingress == 'internal'
             additionalPortMappings: portMappings
             ipSecurityRestrictions: ipRestrictions
           }
@@ -104,11 +118,12 @@ resource app 'Microsoft.App/containerApps@2024-03-01' = {
       scale: {
         minReplicas: minReplicas
         maxReplicas: maxReplicas
+        rules: empty(scaleRules) ? null : scaleRules
       }
     }
   }
 }
 
 output name string = app.name
-@description('Internal DNS name inside the environment; other apps use http://<fqdn>.')
+@description('Internal DNS name; callers inside the environment use the app name instead.')
 output fqdn string = ingress == 'none' ? '' : app.properties.configuration.ingress.fqdn

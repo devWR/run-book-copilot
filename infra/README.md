@@ -67,11 +67,12 @@ Run these in order. An app cannot start before its image and secrets exist, whic
 3. Set the five secrets and build the images:
    ```bash
    for s in openai-api-key search-api-key fault-admin-token postgres-password orders-database-url; do
-     az keyvault secret set --vault-name <vault> --name "$s" --value "<value>"
+     read -rs -p "$s: " v; echo
+     az keyvault secret set --vault-name <vault> --name "$s" --value "$v" > /dev/null
    done
    scripts/build_images.sh <registry-name> <image-tag>
    ```
-   `orders-database-url` is the whole URL, for example `postgresql+psycopg://postgres:<postgres-password>@postgres:5432/orders`, because Container Apps cannot build a value out of a secret. Use `--file`/stdin or a prompt so values stay out of shell history.
+   `orders-database-url` is the whole URL, for example `postgresql+psycopg://postgres:<postgres-password>@postgres:5432/orders`, because Container Apps cannot build a value out of a secret. The prompt keeps values out of shell history. Percent-encode special characters in the password inside the URL.
 4. Deploy the apps:
    ```bash
    cp infra/apps.example.bicepparam infra/apps.local.bicepparam   # fill in, allowedIpRanges is required
@@ -83,17 +84,23 @@ Then run the ingestion job once: `az containerapp job start --name ingestion -g 
 
 ### What you can reach
 
-Only `api` has external ingress, and only from `allowedIpRanges`, because `/chat` has no authentication. Grafana (it has no login), the demo shop, the faults and both MCP servers are internal to the environment. Showing traces and dashboards happens on the local Compose stack. The agent eval also stays local.
+Only `api` has external ingress, and only from `allowedIpRanges` (an empty list closes it; `0.0.0.0/0` would open it, so never use that), because `/chat` has no authentication. Grafana (it has no login), the demo shop, the faults and both MCP servers are internal to the environment. Showing traces and dashboards happens on the local Compose stack. The agent eval also stays local.
 
 `api` answers from retrieval only. It does not call the MCP servers, so the two MCP apps run but nothing calls them until the agent is added to the API. The HTTP transport has no authentication yet (D40), which is why they stay internal.
 
 ### Faults and load
 
 ```bash
-az containerapp job start -g <rg> --name loadgen --env-vars LOADGEN_PROFILE=peak
-az containerapp job start -g <rg> --name fault --args orders slow_query     # service, then switch
-az containerapp job start -g <rg> --name fault --args orders none           # clear a fault
+# Load profile: a Bicep param, so redeploy apps.bicep with loadgenProfile = 'peak' (fault 5 needs it), then
+az containerapp job start -g <rg> --name loadgen
+
+# Fault: edit the args in the job's own template and start from that file.
+az containerapp job show -g <rg> --name fault --query properties.template -o yaml > fault.yaml
+#   set the container args to: [orders, slow_query]     (service, then switch; "none" clears)
+az containerapp job start -g <rg> --name fault --yaml fault.yaml
 ```
+
+The `--args` and `--env-vars` options of the job start command are ignored without `--image`, and `--image` replaces the whole template (command and secret references included), so they are not used here. The `--yaml` start is unverified.
 
 Switch names are in `demo_system/faults.json`. The `fault` job posts to the internal `/admin/fault` route with the token from Key Vault. It does not use `run_fault`, which restarts the load generator through `docker compose`. The load generator stops itself after 15 minutes.
 
@@ -121,6 +128,9 @@ Run `what-if` before every `create` and read every line. `foundation.bicep` and 
 
 Nothing here was deployed, so all of it is unproven. The risky parts:
 
+- Plain http between apps (internal ingress sets `allowInsecure`), and calling an app by its name on its extra ports.
+- Waking `lgtm` and `postgres` from zero replicas: Postgres has a tcp scale rule, `lgtm` has none for OTLP. Use `demoMinReplicas = 1` for a demo.
+- `job start --yaml` for the `fault` job.
 - OTLP through Container Apps ingress to `lgtm` with scale to zero (open since D9).
 - `lgtm` as one `targetPort` plus `additionalPortMappings`, and other apps reaching `http://<fqdn>:4318`, `:9090`, `:3100` and `:3200`.
 - Key Vault secret references on the first deployment, and the identity getting its roles before the apps start.

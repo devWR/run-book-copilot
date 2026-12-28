@@ -13,3 +13,7 @@ tests
 infra
 scripts
 **/__pycache__
+corpus/external
+*.pem
+*.key
+**/.DS_Store
