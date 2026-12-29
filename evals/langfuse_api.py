@@ -1,9 +1,10 @@
-"""A small Langfuse REST client for experiments and scores.
+"""A small Langfuse REST client for experiments, scores, spans and metrics.
 
 Errors carry only an HTTP status or an exception type name: the text of a connection error holds
 the URL, and the headers hold the key.
 """
 
+import json as jsonlib
 import math
 import time
 from collections import deque
@@ -20,6 +21,8 @@ from core.tracing import TracingConfigError, otlp_target
 _HEADERS_VARIABLE = "OTEL_EXPORTER_OTLP_TRACES_HEADERS"
 _KEPT_HEADERS = ("authorization", "langfuse-project-id")
 _REQUEST_TIMEOUT_S = 10.0
+# A page of 1000 spans holds the text of their inputs and outputs, so it can be large.
+_SPANS_TIMEOUT = httpx.Timeout(_REQUEST_TIMEOUT_S, read=60.0)
 _MAX_TRIES = 3
 _DEFAULT_WAIT_S = 1.0
 _MAX_WAIT_S = 10.0
@@ -123,7 +126,13 @@ class LangfuseApi:
         while True:
             self._throttle()
             body = _json(
-                self._send("GET", "/api/public/v2/observations", params=params, retry=True)
+                self._send(
+                    "GET",
+                    "/api/public/v2/observations",
+                    params=params,
+                    timeout=_SPANS_TIMEOUT,
+                    retry=True,
+                )
             )
             data = body.get("data") if isinstance(body, dict) else None
             if not isinstance(data, list):
@@ -138,6 +147,14 @@ class LangfuseApi:
                 raise _unexpected()
             seen.add(cursor)
             params = {**params, "cursor": cursor}
+
+    def query_metrics(self, query: Mapping[str, Any]) -> list[dict[str, Any]]:
+        params = {"query": jsonlib.dumps(query)}
+        body = _json(self._send("GET", "/api/public/v2/metrics", params=params, retry=True))
+        rows = body.get("data") if isinstance(body, dict) else None
+        if not isinstance(rows, list) or not all(isinstance(row, dict) for row in rows):
+            raise _unexpected()
+        return rows
 
     def _throttle(self) -> None:
         now = _clock()
@@ -160,7 +177,7 @@ class LangfuseApi:
         *,
         json: Any = None,
         params: Mapping[str, Any] | None = None,
-        timeout: float = _REQUEST_TIMEOUT_S,
+        timeout: float | httpx.Timeout = _REQUEST_TIMEOUT_S,
         retry: bool = False,
     ) -> httpx.Response:
         tries = _MAX_TRIES if retry else 1

@@ -334,3 +334,41 @@ def test_name_is_left_out_when_not_given(fake_time):
     client, server = api(page("a"))
     client.list_spans(start=START, end=END)
     assert "name" not in server.requests[0].url.params
+
+
+def test_a_connection_error_while_listing_spans_is_named_by_type_only(fake_time):
+    client, _ = api(httpx.ConnectError("failed to reach https://cloud.example.com " + KEY))
+    with pytest.raises(LangfuseError) as caught:
+        client.list_spans(start=START, end=END)
+    assert str(caught.value) == "ConnectError"
+    assert caught.value.__cause__ is None
+    assert caught.value.__context__ is None
+
+
+def test_only_listing_spans_has_a_long_read_timeout(fake_time):
+    empty = httpx.Response(200, json={"data": []})
+    client, server = api(page("a"), httpx.Response(200, json={}), empty)
+    client.list_spans(start=START, end=END)
+    client.check_access()
+    client.query_metrics({})
+    listing, access, metrics = (r.extensions["timeout"] for r in server.requests)
+    assert (listing["read"], listing["connect"]) == (60.0, 10.0)
+    assert access["read"] == metrics["read"] == 10.0
+
+
+def test_a_metrics_query_is_sent_as_json_and_returns_the_rows(monkeypatch):
+    monkeypatch.setattr(langfuse_api.time, "sleep", lambda s: None)
+    rows = [{"traceName": "chat_request", "sum_totalCost": 0.5}]
+    client, server = api(httpx.Response(429), httpx.Response(200, json={"data": rows}))
+    query = {"view": "observations", "metrics": [{"measure": "totalCost", "aggregation": "sum"}]}
+    assert client.query_metrics(query) == rows
+    request = server.requests[1]
+    assert (request.method, request.url.path) == ("GET", "/api/public/v2/metrics")
+    assert json.loads(request.url.params["query"]) == query
+
+
+@pytest.mark.parametrize("body", [{}, [], {"data": "x"}, {"data": ["x"]}])
+def test_metrics_without_a_list_of_rows_are_unexpected(body):
+    client, _ = api(httpx.Response(200, json=body))
+    with pytest.raises(LangfuseError, match="unexpected response"):
+        client.query_metrics({})
