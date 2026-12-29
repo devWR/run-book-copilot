@@ -106,6 +106,20 @@ def _first_calls(question: str) -> ToolReply[ModelAnswer]:
     return ToolReply(calls, None, 0, tool_call_message(None, calls))
 
 
+def _clean(guards: Guardrails, tool: str, text: str, error: bool) -> str:
+    """The result without secrets."""
+    if tool != RUNBOOK_TOOL or error:
+        return guards.clean(text)
+    # Chunk by chunk, because a private key without its end line is removed to the end of the text.
+    head, chunks = split_chunks(text)
+    cleaned = []
+    for part in (head, *chunks):
+        # The line breaks behind a chunk stay: the next header is one only at the start of a line.
+        body = part.rstrip("\n")
+        cleaned.append(guards.clean(body) + part[len(body) :])
+    return "".join(cleaned)
+
+
 def _withhold(guards: Guardrails, tool: str, text: str, error: bool) -> tuple[str, bool]:
     """What the shield leaves of a tool result, and whether anything was withheld."""
     if tool != RUNBOOK_TOOL:
@@ -245,8 +259,10 @@ async def run_agent(
                         index = state["executed"]
                         outcome = await toolbox.call(call.name, arguments)
                         # Secrets go first, because a cut inside one would hide it from the rules.
-                        whole = outcome.text if guards is None else guards.clean(outcome.text)
-                        text, error = guard.cap(whole), outcome.is_error
+                        whole, error = outcome.text, outcome.is_error
+                        if guards is not None:
+                            whole = _clean(guards, call.name, whole, error)
+                        text = guard.cap(whole)
                         truncated = text != whole
                         if guards is not None:
                             text, withheld = _withhold(guards, call.name, text, error)

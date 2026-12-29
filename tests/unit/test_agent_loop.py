@@ -573,6 +573,24 @@ def test_a_removed_secret_alone_does_not_count_as_a_cut(spans):
     assert tool_span.attributes["copilot.tool.truncated"] is False
 
 
+def test_an_open_private_key_in_a_chunk_does_not_take_the_next_chunks_away():
+    begin = "-----BEGIN PRIVATE" + " KEY-----"
+    text = (
+        chunk("runbooks/a.md#0", "Check the pool.\n\n")
+        + chunk("runbooks/key.md#0", f"The key starts with\n{begin}\nFakeBody7notReal\n\n")
+        + chunk("runbooks/b.md#0", f"Restart the orders pods. {SECRET}")
+    )
+    box = FakeToolBox({"search_runbooks": ToolOutcome(text, False)})
+    quote = cited("runbooks/b.md#0", "Restart the orders pods")
+    llm = FakeLlm(8, [tool_reply(runbook_call()), answer_reply(quote)])
+    result = run(llm, box, guards=rules_only())
+    assert result.answer.answerable and result.guard_events == ("secret_rule",)
+    assert list(result.evidence) == ["runbooks/a.md#0", "runbooks/key.md#0", "runbooks/b.md#0"]
+    shown = shown_to_model(llm)
+    assert "FakeBody7" not in shown and begin not in shown and "hunter2" not in shown
+    assert "The key starts with\n[removed secret]\n\nchunk_id: runbooks/b.md#0" in shown
+
+
 RUNBOOKS = (
     "top_k clamped to 8\n"
     + chunk("runbooks/a.md#0", "Check the connection pool first.\n\n")
