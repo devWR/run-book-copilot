@@ -33,6 +33,7 @@ class LangfuseError(Exception):
 class Score:
     id: str
     trace_id: str
+    observation_id: str  # the root span: Langfuse averages by experiment only with it
     name: str
     value: float | str  # str is sent as TEXT, anything else as NUMERIC
 
@@ -134,6 +135,7 @@ def _score_body(score: Score) -> dict[str, Any]:
     return {
         "id": score.id,
         "traceId": score.trace_id,
+        "observationId": score.observation_id,
         "name": score.name,
         "value": score.value[:_MAX_TEXT] if isinstance(score.value, str) else score.value,
         "dataType": "TEXT" if is_text else "NUMERIC",

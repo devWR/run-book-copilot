@@ -56,12 +56,16 @@ def test_missing_authorization_names_the_variable():
 def test_scores_have_a_type_and_the_eval_environment():
     client, server = api(httpx.Response(202, json={}))
     long_text = "x" * 600
-    scores = [Score("s1", "t1", "faithfulness", 0.5), Score("s2", "t1", "verdict", long_text)]
+    scores = [
+        Score("s1", "t1", "o1", "faithfulness", 0.5),
+        Score("s2", "t1", "o1", "verdict", long_text),
+    ]
     assert client.send_scores(scores) == 0
     first, second = server.bodies()[0]
     assert first == {
         "id": "s1",
         "traceId": "t1",
+        "observationId": "o1",
         "name": "faithfulness",
         "value": 0.5,
         "dataType": "NUMERIC",
@@ -75,14 +79,14 @@ def test_scores_have_a_type_and_the_eval_environment():
 def test_partly_rejected_scores_return_the_count_and_are_not_resent():
     body = {"accepted": [{}], "rejected": 2, "errors": []}
     client, server = api(httpx.Response(207, json=body))
-    assert client.send_scores([Score("s1", "t1", "n", 1.0)]) == 2
+    assert client.send_scores([Score("s1", "t1", "o1", "n", 1.0)]) == 2
     assert len(server.requests) == 1
 
 
 def test_a_207_without_a_count_is_an_error():
     client, _ = api(httpx.Response(207, json={"accepted": []}))
     with pytest.raises(LangfuseError, match="unexpected response"):
-        client.send_scores([Score("s1", "t1", "n", 1.0)])
+        client.send_scores([Score("s1", "t1", "o1", "n", 1.0)])
 
 
 def test_access_check_waits_for_retry_after_and_stop_after_three_tries(monkeypatch):
@@ -118,7 +122,7 @@ def test_retry_after_is_capped_at_ten_seconds(monkeypatch):
 def test_send_scores_does_not_retry():
     client, server = api(httpx.Response(429))
     with pytest.raises(LangfuseError, match="HTTP 429"):
-        client.send_scores([Score("s1", "t1", "n", 1.0)])
+        client.send_scores([Score("s1", "t1", "o1", "n", 1.0)])
     assert len(server.requests) == 1
 
 
@@ -141,7 +145,7 @@ def test_redirects_are_not_followed():
 def test_failures_raise_an_error_without_the_key_or_url(response, text):
     client, _ = api(response)
     with pytest.raises(LangfuseError) as caught:
-        client.send_scores([Score("s1", "t1", "n", 1.0)])
+        client.send_scores([Score("s1", "t1", "o1", "n", 1.0)])
     assert str(caught.value) == text
     assert caught.value.__cause__ is None
     assert caught.value.__context__ is None
@@ -174,7 +178,7 @@ def test_a_nan_retry_after_counts_as_missing(monkeypatch):
 def test_a_nan_score_is_an_error_with_a_type_name():
     client, server = api()
     with pytest.raises(LangfuseError) as caught:
-        client.send_scores([Score("s1", "t1", "n", float("nan"))])
+        client.send_scores([Score("s1", "t1", "o1", "n", float("nan"))])
     assert str(caught.value) == "ValueError"
     assert server.requests == []
 
