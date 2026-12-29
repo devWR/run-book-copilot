@@ -10,7 +10,7 @@ from opentelemetry import trace
 
 from adapters.azure.llm_client import CallLimitExceeded
 from agent.models import AgentResult, Step
-from core.settings import ModelPrice
+from core.settings import GuardrailSettings, ModelPrice
 from core.tracing import question_span, tracing_enabled
 from core.usage import Usage
 from demo_system.ground_truth import load_faults
@@ -350,6 +350,7 @@ def test_run_meta_records_judge_prompt_version():
         judge_prompt="judge prompt",
         corpus_version="v",
         agent_settings={},
+        guards={},
         repeats=2,
         baseline=False,
     )
@@ -551,7 +552,9 @@ def test_a_failed_write_keeps_the_first_record_and_leaves_no_temporary_file(tmp_
 class Main:
     """Runs `main` with the stack, the settings and the model replaced."""
 
-    def __init__(self, monkeypatch, tmp_path, langfuse=None, quiet=True, servers=()):
+    def __init__(
+        self, monkeypatch, tmp_path, langfuse=None, quiet=True, servers=(), guardrails=None
+    ):
         import agent.run
         import core.settings
         import demo_system.stack as stack_module
@@ -571,6 +574,7 @@ class Main:
             agent=types.SimpleNamespace(model_dump=dict, prefetch=False),
             pricing=types.SimpleNamespace(models={}, read_on=NOW.date()),
             mcp_servers=servers,
+            guardrails=guardrails or GuardrailSettings(),
         )
 
         class Stack:
@@ -988,3 +992,28 @@ def test_records_from_before_the_guards_still_load():
     for path in paths:
         records, repeats = load_records(path)
         assert records and format_report(records, repeats)
+
+
+def test_a_missing_shield_variable_exits_2_before_any_fault_or_model_call(
+    main_run, monkeypatch, capsys
+):
+    monkeypatch.setenv("CONTENT_SAFETY_ENDPOINT", "https://cs.example.com")
+    monkeypatch.delenv("CONTENT_SAFETY_API_KEY", raising=False)
+    run = main_run(guardrails=GuardrailSettings(telemetry=True))
+    assert run() == 2
+    err = capsys.readouterr().err
+    assert err == "agent eval not run: missing environment variable CONTENT_SAFETY_API_KEY\n"
+    assert run.stack is None and run.model_calls == 0 and not run.run_envs
+    assert not run.runs.exists()
+
+
+def test_the_record_says_which_guards_were_on(main_run, monkeypatch, capsys):
+    monkeypatch.delenv("CONTENT_SAFETY_ENDPOINT", raising=False)
+    run = main_run(guardrails=GuardrailSettings(rules=True))
+    assert run() == 0
+    assert run.record()["guards"] == {
+        "question": False,
+        "runbooks": False,
+        "telemetry": False,
+        "rules": True,
+    }

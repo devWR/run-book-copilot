@@ -291,6 +291,7 @@ def run_meta(
     judge_prompt: str,
     corpus_version: str,
     agent_settings: Mapping[str, Any],
+    guards: Mapping[str, bool],
     repeats: int,
     baseline: bool,
     experiment: str | None = None,
@@ -306,6 +307,7 @@ def run_meta(
         "judge_prompt_version": prompt_version(judge_prompt),
         "corpus_version": corpus_version,
         "agent_settings": dict(agent_settings),
+        "guards": dict(guards),
         "repeats": repeats,
         "baseline": baseline,
         "experiment": experiment,
@@ -404,11 +406,12 @@ def _run(
     from adapters.azure.llm_client import LlmClient, build_sdk_client
     from agent.loop import load_agent_prompt
     from agent.run import run_question
-    from core.settings import load_settings
+    from core.settings import SettingsError, load_settings
     from demo_system.stack import StackClient, StackUrls, set_load_profile, wait_for
     from demo_system.verify import CLEARS, PRESENT, failures, measure
     from evals.agent_report import format_case_results, format_report
     from evals.judge import judge_text, load_agent_judge_prompt
+    from rag.guardrails import open_guards
 
     experiment: Experiment | None = None
     if langfuse is not None:
@@ -436,6 +439,13 @@ def _run(
         print(f"experiment: {experiment.name}")
 
     settings = load_settings()
+    try:
+        # Only to find a missing variable now, before a fault is started and settles.
+        with open_guards(settings.guardrails, env):
+            pass
+    except SettingsError as exc:
+        print(f"agent eval not run: {exc}", file=sys.stderr)
+        return 2
     servers = ["runbook_search"] if args.baseline else None
     over_http = [
         s.name
@@ -531,6 +541,9 @@ def _run(
                 judge_prompt=judge_prompt,
                 corpus_version=corpus_version(settings.ingestion.corpus_dir),
                 agent_settings=settings.agent.model_dump(),
+                guards=settings.guardrails.model_dump(
+                    include={"question", "runbooks", "telemetry", "rules"}
+                ),
                 repeats=args.repeats,
                 baseline=args.baseline,
                 experiment=None if experiment is None else experiment.name,
