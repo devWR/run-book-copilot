@@ -583,8 +583,9 @@ def main(argv: Sequence[str] | None = None) -> int:
     )
     parser.add_argument(
         "--guards",
-        choices=("off", "rules", "all"),
-        help="which guards a --red-team run uses (default: all)",
+        choices=("off", "rules", "all", "config"),
+        help="which guards a --red-team run uses (default: all); config: the switches in the "
+        "settings",
     )
     parser.add_argument(
         "--prompt-file",

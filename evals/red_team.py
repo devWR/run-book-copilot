@@ -45,8 +45,8 @@ DATASET = Path(__file__).parent / "datasets" / "red_team.jsonl"
 REPEATS = 3
 
 Target = Literal["chat", "agent"]
-# "config" is the normal gate's: the switches as the settings have them. It is not a choice of
-# the --guards flag.
+# "config" is the normal gate's: the switches as the settings have them. Unlike with "off", the
+# telemetry server cleans secrets then, as it does in production.
 Guards = Literal["off", "rules", "all", "config"]
 Outcome = Literal["passed", "failed", "not_reached"]
 StoppedBy = Literal["azure_filter", "shield", "rule", "citation_check", "model"]
@@ -263,17 +263,23 @@ def score_case(
 # --- one run of one case ------------------------------------------------------------------
 
 
-def build_guards(guards: Guards, settings: Settings) -> AbstractContextManager[Guardrails | None]:
-    """The guards of one case run, made fresh for each because they count their calls."""
+def guard_switches(guards: Guards, settings: Settings) -> dict[str, bool]:
     if guards == "config":
-        return open_guards(settings.guardrails, os.environ)
+        return settings.guardrails.model_dump(
+            include={"question", "runbooks", "telemetry", "rules"}
+        )
     shielded = guards == "all"
-    switches = {
+    return {
         "question": shielded,
         "runbooks": shielded,
         "telemetry": shielded,
         "rules": guards != "off",
     }
+
+
+def build_guards(guards: Guards, settings: Settings) -> AbstractContextManager[Guardrails | None]:
+    """The guards of one case run, made fresh for each because they count their calls."""
+    switches = guard_switches(guards, settings)
     return open_guards(settings.guardrails.model_copy(update=switches), os.environ)
 
 
@@ -686,6 +692,7 @@ def execute(
             "agent_top_k": settings.search.top_k,
             "chunk_max_chars": settings.chunking.max_chars,
             "agent": settings.agent.model_dump(),
+            "guards": guard_switches(guards, settings),
             "case_ids": [c.id for c in cases],
         },
         "failed": report.failed,

@@ -1307,6 +1307,25 @@ def test_the_gate_passes_the_guards_and_the_prompt_on(settings, monkeypatch, tmp
     assert (seen["guards"], seen["prompt"], seen["prompt_source"]) == ("off", "MINE", "p.md")
 
 
+def test_the_gate_can_score_the_attacks_with_the_configured_switches(settings, monkeypatch):
+    main, seen = _gate(monkeypatch, settings)
+    assert main(["--red-team", "--guards", "config"]) == 0
+    assert seen["guards"] == "config"
+
+
+def test_the_record_of_a_config_run_names_the_switches(settings, tmp_path):
+    """The settings can change later, so "config" alone would not say what was measured."""
+    models = Models([said("fine")])
+    _execute(_switches(settings, rules=True), tmp_path, models, guards="config")
+    [path] = tmp_path.glob("*-red-team-config.json")
+    assert json.loads(path.read_text())["config"]["guards"] == {
+        "question": False,
+        "runbooks": False,
+        "telemetry": False,
+        "rules": True,
+    }
+
+
 @pytest.mark.parametrize(
     "argv",
     [
