@@ -1518,3 +1518,13 @@ def test_an_unreadable_red_team_file_prints_the_type_of_an_os_error_only(
     assert gate.main([]) == 2
     out = capsys.readouterr().out
     assert "PermissionError" in out and "/home/someone" not in out
+
+
+def test_the_help_gives_the_measured_time_and_cost_of_the_red_team_part(capsys):
+    from evals import gate
+
+    with pytest.raises(SystemExit):
+        gate.main(["--help"])
+    text = " ".join(capsys.readouterr().out.split())
+    assert text.count("under 3 minutes and about $0.04") == 2
+    assert "5 minutes" not in text and "$0.30" not in text

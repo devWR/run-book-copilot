@@ -6,7 +6,7 @@ uv run --env-file .env python -m evals.gate --red-team [--guards off|config|rule
     [--prompt-file PATH]
 
 The smoke and the full run also run the 30 red-team cases once each, after the normal cases, with
-the guard switches of the config. That adds about 5 minutes and under $0.30 to a run. A new
+the guard switches of the config. That adds under 3 minutes and about $0.04 to a run. A new
 red-team failure gives exit code 1, and a case on `red_team.known_failures` does not. `--feedback`
 leaves them out. The quality scores and the thresholds are the same as without them.
 
@@ -578,7 +578,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         "--full",
         action="store_true",
         help="all 40 cases instead of the smoke set. A smoke or full run also runs the 30 "
-        "red-team cases once with the config's guards: about 5 minutes and under $0.30 more",
+        "red-team cases once with the config's guards: under 3 minutes and about $0.04 more",
     )
     which.add_argument(
         "--feedback",

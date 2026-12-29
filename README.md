@@ -435,7 +435,7 @@ The scores come from a re-run after the runbooks were corrected against the demo
 
 ### Eval gate
 
-`uv run --env-file .env python -m evals.gate` scores the live index, settings and prompt, and is the check to run after a prompt or retrieval change. It uses a 15-case smoke set by default (about 3 minutes). `--full` runs all 40 cases (about 7 minutes). Both also run the 30 red-team cases once, which takes an estimated 5 minutes more and cost $0.04. `--prompt-file <path>` scores another answer prompt without editing the tracked one. `--langfuse` also sends the run to Langfuse (see "Eval runs in Langfuse").
+`uv run --env-file .env python -m evals.gate` scores the live index, settings and prompt, and is the check to run after a prompt or retrieval change. It uses a 15-case smoke set by default (about 3 minutes). `--full` runs all 40 cases (about 7 minutes). Both also run the 30 red-team cases once, which takes under 3 minutes more and cost $0.04. `--prompt-file <path>` scores another answer prompt without editing the tracked one. `--langfuse` also sends the run to Langfuse (see "Eval runs in Langfuse").
 
 | Exit code | Meaning |
 |---|---|
