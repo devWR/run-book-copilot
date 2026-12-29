@@ -2,8 +2,9 @@ from types import SimpleNamespace
 
 import openai
 import pytest
+from pydantic import BaseModel
 
-from adapters.azure.llm_client import LlmClient
+from adapters.azure.llm_client import LlmClient, ModelOutputError
 from core.settings import ModelPrice, SettingsError, load_settings
 from core.usage import Usage, price, since, usage_of
 
@@ -120,3 +121,18 @@ def test_a_negative_price_is_rejected(tmp_path, full_env):
     path.write_text(text.replace("cached_input = 0.10", "cached_input = -1", 1), encoding="utf-8")
     with pytest.raises(SettingsError, match="cached_input"):
         load_settings(path, env=full_env)
+
+
+def test_a_reply_that_does_not_parse_was_billed_so_its_cost_is_unknown():
+    class Answer(BaseModel):
+        text: str
+
+    def parse(**kwargs):
+        Answer.model_validate_json("not json")
+
+    sdk = Sdk(reply())
+    sdk.chat.completions.parse = parse
+    llm = LlmClient(sdk, "mini", "emb", 3, max_calls=5)
+    with pytest.raises(ModelOutputError):
+        llm.chat_structured(MSG, Answer)
+    assert llm.usage == {"mini": Usage(calls=1, unmetered=1)}

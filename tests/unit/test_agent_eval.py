@@ -259,6 +259,10 @@ def test_judge_failure_is_a_failed_run_not_a_lost_eval():
     records = env.run(cases_for("slow_query", per=1), repeats=1)
     assert records[0].error == "RuntimeError" and not records[0].passed
     assert "oai.example.com" not in json.dumps(records[0].__dict__, default=str)
+    # The agent had already run and was billed, so what it used is kept.
+    result = good_result()
+    assert records[0].model_calls == result.model_calls > 0
+    assert records[0].wall_seconds == result.wall_seconds
 
 
 def test_setup_error_fails_that_faults_runs_and_the_eval_goes_on():

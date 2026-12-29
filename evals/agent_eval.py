@@ -11,7 +11,7 @@ import sys
 from collections import defaultdict
 from collections.abc import Callable, Mapping, Sequence
 from contextlib import AbstractContextManager, nullcontext
-from dataclasses import asdict, dataclass
+from dataclasses import asdict, dataclass, replace
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any, Protocol
@@ -100,6 +100,18 @@ def _failed(case: AgentCase, repeat: int, baseline: bool, error: str) -> RunReco
         judge_reason="",
         passed=False,
         error=error,
+    )
+
+
+def _with_measurements(
+    record: RunRecord, result: AgentResult, prices: Mapping[str, Price]
+) -> RunRecord:
+    return replace(
+        record,
+        model_calls=result.model_calls,
+        total_tokens=result.total_tokens,
+        wall_seconds=result.wall_seconds,
+        **cost_entry(result.usage, prices),
     )
 
 
@@ -213,6 +225,7 @@ def run_eval(
                         records.append(_failed(case, repeat, baseline, setup_error))
                         continue
                     item: ExperimentItem | None = None
+                    result: AgentResult | None = None
                     # The item is open only around the question: its trace is the one the
                     # scores belong to.
                     opened: AbstractContextManager[ExperimentItem | None] = (
@@ -232,6 +245,9 @@ def run_eval(
                     except Exception as exc:
                         # Type only: the text of a provider error can carry endpoints or keys.
                         record = _failed(case, repeat, baseline, type(exc).__name__)
+                    if record.error is not None and result is not None:
+                        # Only the judge failed. The agent ran and was billed.
+                        record = _with_measurements(record, result, prices or {})
                     if item is not None:
                         record.trace_id = item.trace_id
                     records.append(record)

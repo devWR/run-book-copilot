@@ -36,7 +36,10 @@ def _runs(record: Mapping[str, Any]) -> Runs:
     out: dict[str, list[Run]] = defaultdict(list)
     if "records" in record:
         for r in record["records"]:
-            run = _run(r["passed"], r.get("cost"), r["wall_seconds"], r["model_calls"])
+            # A run that failed before it finished holds zeros, which would look like a fast run.
+            ran = r.get("error") is None or r["model_calls"] > 0
+            seconds, calls = (r["wall_seconds"], r["model_calls"]) if ran else (None, None)
+            run = _run(r["passed"], r.get("cost"), seconds, calls)
             out[r["case_id"]].append(run)
         return out
     costs = record.get("costs", {})
@@ -102,6 +105,13 @@ def main(argv: Sequence[str] | None = None) -> int:
     if ("records" in before) != ("records" in after):
         print("both records must come from the same eval", file=sys.stderr)
         return 2
+    dates = before.get("prices_read_on"), after.get("prices_read_on")
+    if None not in dates and dates[0] != dates[1]:
+        print(
+            f"warning: prices were read on {dates[0]} and {dates[1]}, "
+            "so a cost change can be a price change",
+            file=sys.stderr,
+        )
     old, new = _runs(before), _runs(after)
     if {c: len(r) for c, r in old.items()} != {c: len(r) for c, r in new.items()}:
         print("the records hold different cases or repeats", file=sys.stderr)

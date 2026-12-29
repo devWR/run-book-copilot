@@ -97,3 +97,29 @@ def test_records_from_before_costs_existed_still_load(name, capsys):
     path = str(RUNS / name)
     assert main([path, path]) == 0
     assert "no cost" in capsys.readouterr().out
+
+
+def test_a_run_that_never_ran_is_unknown_and_not_instant(report):
+    good = agent([("x", True, 0.002), ("x", True, 0.002)])
+    broken = agent([("x", True, 0.002), ("x", False, 0.0)])
+    broken["records"][1] |= {"cost": None, "wall_seconds": 0.0, "model_calls": 0, "error": "Boom"}
+    _, out, _ = report(good, broken)
+    assert "seconds per answer: 10.0 before, unknown after" in out
+    assert "model calls per answer: 6.0 before, unknown after" in out
+
+
+def test_a_run_whose_judge_failed_was_still_measured(report):
+    good = agent([("x", True, 0.002)])
+    unjudged = agent([("x", False, 0.002)])
+    unjudged["records"][0]["error"] = "RateLimitError"
+    _, out, _ = report(good, unjudged)
+    assert "+0.0%" in out.splitlines()[0]
+    assert "seconds per answer: 10.0 before, 10.0 after" in out
+
+
+def test_different_price_lists_are_pointed_out(report):
+    before = gate({"a": 0.1}) | {"prices_read_on": "2026-12-29"}
+    after = gate({"a": 0.1}) | {"prices_read_on": "2027-02-01"}
+    code, _, err = report(before, after)
+    assert code == 0 and "2026-12-29" in err and "2027-02-01" in err
+    assert report(before, before)[2] == ""

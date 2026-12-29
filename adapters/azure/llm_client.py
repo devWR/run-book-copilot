@@ -232,6 +232,10 @@ class LlmClient:
                 # A reply cut off by the length limit still cost tokens.
                 recorder.record(getattr(e, "completion", None))
                 raise
+            except ValidationError:
+                # parse() raises before it returns the reply, so what that reply cost is lost.
+                self._add_usage(deployment, Usage(unmetered=1))
+                raise
 
     def chat_structured(
         self,
