@@ -73,7 +73,8 @@ def answer_question(
         top_score=top_score,
         rerank_failed=rerank_failed,
     )
-    if cache is not None:
+    # A fallback answer would outlive the short failure that caused it.
+    if cache is not None and not rerank_failed:
         cache.put(question, vector, result)
     return result
 

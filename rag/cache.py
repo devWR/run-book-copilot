@@ -48,7 +48,7 @@ def facts_of(question: str, names: Set[str]) -> Facts:
     text = question.casefold().replace("’", "'")
     words = _WORD.findall(text)
     return Facts(
-        names=frozenset(names & set(words)),
+        names=frozenset(names & {w.removesuffix("'s") for w in words}),
         numbers=frozenset(Counter(_NUMBER.findall(text)).items()),
         negated=any(w in _NEGATIONS or w.endswith("n't") for w in words),
     )

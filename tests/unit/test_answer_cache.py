@@ -2,7 +2,7 @@ import threading
 
 import pytest
 
-from rag.cache import AnswerCache
+from rag.cache import AnswerCache, facts_of
 from rag.models import ChatResult, CheckedAnswer, Citation
 
 NAMES = ("frontend", "orders", "payments")
@@ -133,3 +133,9 @@ def test_parallel_requests_do_not_break_it():
     for t in threads:
         t.join()
     assert errors == []
+
+
+def test_a_possessive_service_name_is_still_a_name():
+    names = frozenset({"frontend", "postgres"})
+    assert facts_of("What is the frontend's latency?", names).names == {"frontend"}
+    assert facts_of("What is the postgres’ latency?", names).names == {"postgres"}

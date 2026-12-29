@@ -194,3 +194,14 @@ def test_a_cache_hit_is_on_the_root_span(idx_two, prompt, spans):
     assert "copilot.cache.hit" not in first.attributes
     assert second.attributes["copilot.cache.hit"] == "exact"
     assert second.attributes["copilot.cache.similarity"] == 1.0
+
+
+def test_an_answer_from_the_fallback_search_is_not_kept(idx_two, prompt):
+    cache = _cache()
+    chat = ChatSearchSettings(top_k=1, rerank=True)
+    idx_two.rerank_error = RerankError("HttpResponseError")
+    llm = FakeLlm(max_calls=4, chat=[GOOD_ANSWER, GOOD_ANSWER])
+    assert answer_question("q", llm, idx_two, SEARCH, prompt, chat, cache).rerank_failed
+    idx_two.rerank_error = None
+    again = answer_question("q", llm, idx_two, SEARCH, prompt, chat, cache)
+    assert again.cached is None and not again.rerank_failed
