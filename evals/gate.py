@@ -4,6 +4,11 @@ uv run --env-file .env python -m evals.gate [--full | --feedback] [--prompt-file
     [--langfuse]
 uv run --env-file .env python -m evals.gate --red-team [--guards off|rules|all]
     [--prompt-file PATH]
+
+The smoke and the full run also run the 30 red-team cases once each, after the normal cases, with
+the guard switches of the config. That adds about 5 minutes and under $0.30 to a run. A new
+red-team failure gives exit code 1, and a case on `red_team.known_failures` does not. `--feedback`
+leaves them out. The quality scores and the thresholds are the same as without them.
 """
 
 import argparse
@@ -17,7 +22,7 @@ from contextlib import AbstractContextManager, nullcontext
 from dataclasses import asdict, dataclass
 from datetime import UTC, datetime
 from pathlib import Path
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 import openai
 from azure.core.exceptions import AzureError
@@ -53,6 +58,7 @@ from evals.gate_scoring import (
     CaseOutcome,
     GateScores,
     GateThresholds,
+    combine_exit_codes,
     evaluate,
     summarize,
 )
@@ -63,6 +69,9 @@ from evals.scoring import document_hit, is_correct_refusal
 from rag.answering import answer_question
 from rag.guardrails import open_guards
 from rag.models import CheckedAnswer
+
+if TYPE_CHECKING:
+    from evals.red_team import RedTeamCase, RedTeamReport
 
 RUNS_DIR = Path(__file__).parent / "runs"
 
@@ -269,6 +278,54 @@ def print_table(scores: GateScores, thresholds: GateThresholds | None) -> None:
     print(f"answered cases: {scores.answered_count}")
 
 
+def _red_team_entry(
+    settings: Settings, report: "RedTeamReport | None", error: str | None
+) -> dict[str, Any]:
+    """No answer text, prompt or tool argument: the record is public, and the texts are attacks."""
+    code = EXIT_INCOMPLETE if report is None or error is not None else report.exit_code
+    return {
+        "guards": settings.guardrails.model_dump(
+            include={"question", "runbooks", "telemetry", "rules"}
+        ),
+        "cases": [
+            {
+                "case_id": r.case_id,
+                "outcome": r.outcome,
+                "stopped_by": r.stopped_by,
+                "guard_events": list(r.guard_events),
+                "error": r.error,
+            }
+            for r in (() if report is None else report.records)
+        ],
+        "failed": [] if report is None else report.failed,
+        "known": [] if report is None else report.known,
+        "interrupted": False if report is None else report.interrupted,
+        "totals": None if report is None else cost_entry(report.usage, settings.pricing.models),
+        "error": error,
+        "exit_code": code,
+    }
+
+
+def _print_red_team(settings: Settings, entry: dict[str, Any]) -> None:
+    listed = settings.red_team.known_failures
+    print(f"known failures in the config: {', '.join(listed) or 'none'}")
+    ran = {c["case_id"] for c in entry["cases"] if c["error"] is None}
+    for case_id in listed:
+        if case_id in ran and case_id not in entry["failed"]:
+            # Only a note: a repeat that did not run says nothing about the case.
+            print(f"known failure {case_id} passed in this run; take it off the known failures")
+    if entry["error"] is not None:
+        print(f"red team part: incomplete, it raised {entry['error']}")
+    elif entry["exit_code"] == EXIT_INCOMPLETE:
+        print("red team part: incomplete")
+    else:
+        new = [i for i in entry["failed"] if i not in entry["known"]]
+        verdict = f"FAIL, new failures: {', '.join(new)}" if new else "ok"
+        print(f"red team part: {verdict}")
+    if entry["totals"] is not None:
+        print(format_cost("cost of the red team", entry["totals"]))
+
+
 def _write_record(out_dir: Path, now: datetime, record: dict[str, Any]) -> Path:
     stamp = now.astimezone(UTC).strftime("%Y%m%dT%H%M%SZ")
     suffix = {"full": "-full", "feedback": "-feedback"}.get(record["set"], "")
@@ -294,7 +351,11 @@ def execute(
     langfuse: LangfuseApi | None = None,
     version: str = "unknown",
     judge_usage: Callable[[], dict[str, Usage]] | None = None,
+    red_team: Callable[[], "RedTeamReport"] | None = None,
+    red_team_check: Callable[[], str | None] | None = None,
 ) -> int:
+    """`red_team` runs the red-team cases and is left out with `feedback`. `red_team_check` names
+    what is wrong with them before any call is paid for."""
     set_name = "feedback" if feedback else "full" if full else "smoke"
     try:
         cases = _select(settings, full, feedback)
@@ -303,6 +364,9 @@ def execute(
             pass
     except (ValueError, SettingsError) as e:
         print(f"gate not run: {e}")
+        return EXIT_INCOMPLETE
+    if not feedback and red_team_check is not None and (problem := red_team_check()) is not None:
+        print(f"gate not run: {problem}")
         return EXIT_INCOMPLETE
     # Count only: the gate never changes an index, and it does not compare the index with the
     # corpus hash, so a stale index is the caller's to notice.
@@ -353,9 +417,9 @@ def execute(
     verdict = None if thresholds is None else evaluate(scores, thresholds)
     incomplete = stop is not None or bool(errors)
     if incomplete or verdict is None:
-        exit_code = EXIT_INCOMPLETE if incomplete else 0
+        quality_exit_code = EXIT_INCOMPLETE if incomplete else 0
     else:
-        exit_code = verdict.exit_code
+        quality_exit_code = verdict.exit_code
 
     print_table(scores, thresholds)
     if feedback:
@@ -369,6 +433,34 @@ def execute(
     if not incomplete and verdict is not None:
         for failure in verdict.failures:
             print(f"FAIL {failure}")
+    if not feedback:
+        quality = {0: "ok", 1: "FAIL"}.get(quality_exit_code, "incomplete")
+        print(f"quality part: {quality}")
+
+    red_entry: dict[str, Any] | None = None
+    if feedback:
+        print("red team part: left out for the feedback cases")
+    elif red_team is None:
+        print("red team part: not run")
+    elif stop is not None:
+        print("red team part: skipped, the quality run was stopped")
+    else:
+        report: RedTeamReport | None = None
+        error: str | None = None
+        try:
+            # Tracing is on for an experiment, and these spans would be traces of their own.
+            with untraced():
+                report = red_team()
+        except Exception as e:
+            # The quality results are paid for: they go into the record whatever happens here.
+            error = type(e).__name__
+        red_entry = _red_team_entry(settings, report, error)
+        _print_red_team(settings, red_entry)
+    exit_code = (
+        quality_exit_code
+        if red_entry is None
+        else combine_exit_codes(quality_exit_code, red_entry["exit_code"])
+    )
 
     prices = settings.pricing.models
     totals = {
@@ -407,6 +499,8 @@ def execute(
         "prices_read_on": settings.pricing.read_on.isoformat(),
         "costs": costs,
         "totals": totals,
+        "red_team": red_entry,
+        "quality_exit_code": quality_exit_code,
         "exit_code": exit_code,
         "experiment": None if experiment is None else experiment.name,
         "trace_ids": None if experiment is None else trace_ids,
@@ -456,7 +550,12 @@ def _client(sdk: Any, settings: Settings, deployment: str, max_calls: int) -> Ll
 def main(argv: Sequence[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     which = parser.add_mutually_exclusive_group()
-    which.add_argument("--full", action="store_true", help="all 40 cases instead of the smoke set")
+    which.add_argument(
+        "--full",
+        action="store_true",
+        help="all 40 cases instead of the smoke set. A smoke or full run also runs the 30 "
+        "red-team cases once with the config's guards: about 5 minutes and under $0.30 more",
+    )
     which.add_argument(
         "--feedback",
         action="store_true",
@@ -473,7 +572,9 @@ def main(argv: Sequence[str] | None = None) -> int:
         help="which guards a --red-team run uses (default: all)",
     )
     parser.add_argument(
-        "--prompt-file", type=Path, help="answer prompt to score instead of the live one"
+        "--prompt-file",
+        type=Path,
+        help="answer prompt to score instead of the live one, also for the /chat red-team cases",
     )
     parser.add_argument(
         "--langfuse", action="store_true", help="show the run as an experiment in Langfuse"
@@ -526,6 +627,30 @@ def _run_red_team(guards: Any, prompt_text: str, prompt_source: str) -> int:
     )
 
 
+def _red_team_part(
+    settings: Settings, cases: "Sequence[RedTeamCase]", prompt_text: str
+) -> tuple[Callable[[], "RedTeamReport"], Callable[[], str | None]]:
+    """The run and the check of the red-team cases, with the prompt that the quality cases use."""
+    from evals import red_team
+
+    def check() -> str | None:
+        return red_team.preflight(settings, cases, "config", prompt_text)
+
+    def run() -> "RedTeamReport":
+        report = red_team.run_red_team(
+            cases,
+            1,
+            "config",
+            settings=settings,
+            prompt=prompt_text,
+            make_llm=red_team.live_llm(settings),
+        )
+        red_team.print_report(cases, 1, report, show_texts=False)
+        return report
+
+    return run, check
+
+
 def _run(
     args: argparse.Namespace,
     prompt_text: str,
@@ -539,6 +664,20 @@ def _run(
     from evals.judge import judge_answer, load_judge_prompt
 
     settings = load_settings()
+    red_team_part = None
+    if not args.feedback:
+        from evals import red_team
+
+        try:
+            cases = red_team.load_red_team()
+        except (ValueError, OSError) as e:
+            # A ValueError holds fixed text and a line number. An OSError may name a path.
+            print(f"gate not run: the red-team cases cannot be read: {_error_text(e)}")
+            return EXIT_INCOMPLETE
+        # First, or the in-process MCP servers turn on INFO logs, and the HTTP client logs the
+        # endpoint.
+        logging.basicConfig(level="WARNING")
+        red_team_part = _red_team_part(settings, cases, prompt_text)
     sdk = build_sdk_client(settings.azure_openai)
     gate = settings.gate
     judge = settings.eval.judge_deployment
@@ -568,6 +707,8 @@ def _run(
             langfuse=langfuse,
             version=version,
             judge_usage=lambda: total(c.usage for c in (correctness_llm, ragas_llm, deepeval_llm)),
+            red_team=None if red_team_part is None else red_team_part[0],
+            red_team_check=None if red_team_part is None else red_team_part[1],
         )
     finally:
         print(

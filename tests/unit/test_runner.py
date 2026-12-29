@@ -482,3 +482,11 @@ def test_errored_case_has_no_retrieved_chunk_ids(corpus):
     llm = ScriptedLlm(answers=[bad, bad, bad, bad])
     results, *_ = grid(corpus, [ANSWERABLE], llm=llm, sizes=(300,))
     assert results[0].cases[0].retrieved_chunk_ids == ()
+
+
+def test_the_note_names_the_switches_that_are_on_and_is_none_when_all_are_off():
+    from core.settings import GuardrailSettings
+
+    assert runner.unguarded_note(GuardrailSettings()) is None
+    note = runner.unguarded_note(GuardrailSettings(runbooks=True, rules=True))
+    assert note == "guard switches are on (runbooks, rules), and this run does not use the guards"

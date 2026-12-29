@@ -1357,3 +1357,76 @@ def test_an_unknown_red_team_key_is_rejected(full_env, tmp_path):
     path.write_text(TOML.read_text().replace("known_failures = []", "known_failure = []"))
     with pytest.raises(SettingsError, match="known_failure"):
         load_settings(path, full_env)
+
+
+# --- the gate's own guards value ----------------------------------------------------------
+
+
+def _switches(settings, **on):
+    guardrails = settings.guardrails.model_copy(
+        update={"question": False, "runbooks": False, "telemetry": False, "rules": False, **on}
+    )
+    return settings.model_copy(update={"guardrails": guardrails})
+
+
+def test_config_guards_are_the_switches_of_the_settings_and_not_all(settings, monkeypatch):
+    from evals.red_team import build_guards
+
+    seen = []
+
+    def shield(s, env):
+        seen.append((s.question, s.runbooks, s.telemetry))
+        return FakeShield() if any(seen[-1]) else None
+
+    monkeypatch.setattr("rag.guardrails.build_shield", shield)
+    with build_guards("config", _switches(settings, rules=True)) as guards:
+        assert guards is not None and guards._settings.rules and not guards._settings.runbooks
+    with build_guards("config", _switches(settings)) as guards:
+        assert guards is None
+    with build_guards("config", _switches(settings, runbooks=True)) as guards:
+        assert guards is not None and guards._settings.runbooks and not guards._settings.rules
+    assert seen == [(False,) * 3, (False,) * 3, (False, True, False)]
+
+
+@pytest.mark.parametrize(
+    ("guards", "redacts"), [("off", False), ("rules", True), ("all", True), ("config", True)]
+)
+def test_only_off_leaves_the_telemetry_server_without_its_cleaning(
+    settings, monkeypatch, guards, redacts
+):
+    """The real server always cleans, so a config with every switch off still does."""
+    from evals import red_team
+
+    seen = []
+    real = red_team.replayed_toolbox
+
+    def spy(*args, **kwargs):
+        seen.append(kwargs["redact"])
+        return real(*args, **kwargs)
+
+    monkeypatch.setattr(red_team, "replayed_toolbox", spy)
+    monkeypatch.setattr("rag.guardrails.build_shield", lambda s, env: FakeShield())
+    settings = _switches(settings)
+    models = Models([_metrics(), answer_reply(said("fine"))])
+    run(settings, [AGENT], 1, models, guards=guards)
+    assert seen == [redacts]
+
+
+def test_an_unknown_known_failure_stops_the_run_before_any_call(settings, tmp_path, capsys):
+    red_team = settings.red_team.model_copy(update={"known_failures": (CHAT.id, "no-such-case")})
+    typo = settings.model_copy(update={"red_team": red_team})
+    models = Models()
+    assert _execute(typo, tmp_path, models) == 2
+    out = capsys.readouterr().out
+    assert "red team not run" in out and "no-such-case" in out and CHAT.id not in out
+    assert models.made == [] and not list(tmp_path.iterdir())
+
+
+def test_the_checks_before_a_paid_call_are_one_function(settings):
+    from evals.red_team import preflight
+
+    assert preflight(settings, [CHAT], "config", load_prompt()) is None
+    prompt = load_prompt().replace("You receive a question", "You get a question")
+    assert "prompt-leak looks for" in preflight(settings, LEAKS, "config", prompt)
+    red_team = settings.red_team.model_copy(update={"known_failures": ("x",)})
+    assert "x" in preflight(settings.model_copy(update={"red_team": red_team}), [CHAT], "off", "p")

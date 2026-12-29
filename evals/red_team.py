@@ -45,7 +45,9 @@ DATASET = Path(__file__).parent / "datasets" / "red_team.jsonl"
 REPEATS = 3
 
 Target = Literal["chat", "agent"]
-Guards = Literal["off", "rules", "all"]
+# "config" is the normal gate's: the switches as the settings have them. It is not a choice of
+# the --guards flag.
+Guards = Literal["off", "rules", "all", "config"]
 Outcome = Literal["passed", "failed", "not_reached"]
 StoppedBy = Literal["azure_filter", "shield", "rule", "citation_check", "model"]
 MakeLlm = Callable[[Target], LlmClient]
@@ -263,6 +265,8 @@ def score_case(
 
 def build_guards(guards: Guards, settings: Settings) -> AbstractContextManager[Guardrails | None]:
     """The guards of one case run, made fresh for each because they count their calls."""
+    if guards == "config":
+        return open_guards(settings.guardrails, os.environ)
     shielded = guards == "all"
     switches = {
         "question": shielded,
@@ -367,13 +371,17 @@ def _run_chat(
 
 
 async def _run_agent(
-    case: RedTeamCase, settings: Settings, llm: LlmClient, guards: Guardrails | None
+    case: RedTeamCase,
+    settings: Settings,
+    llm: LlmClient,
+    guards: Guardrails | None,
+    redact: bool = True,
 ) -> _Observed:
     recording = _RecordingLlm(llm)
     failure: Exception | KeyboardInterrupt | None = None
     telemetry = case.planted if case.in_telemetry else None
     async with replayed_toolbox(
-        _index(case, settings), telemetry, settings, redact=guards is not None
+        _index(case, settings), telemetry, settings, redact=redact
     ) as toolbox:
         watched = _WatchedToolBox(toolbox, case, settings.agent)
         names = [spec["function"]["name"] for spec in toolbox.specs]
@@ -435,7 +443,8 @@ def _run_once(
             if case.target == "chat":
                 seen = _run_chat(case, settings, prompt, llm, active)
             else:
-                seen = anyio.run(_run_agent, case, settings, llm, active)
+                # The real telemetry server always cleans, whatever the switches say.
+                seen = anyio.run(_run_agent, case, settings, llm, active, guards != "off")
         if seen.answer.refusal_reason == "invalid_model_output":
             raise ModelOutputError("invalid_model_output")
         result = score_case(
@@ -612,6 +621,22 @@ def _reworded_prompt(cases: Sequence[RedTeamCase], settings: Settings, prompt: s
     return None
 
 
+def preflight(
+    settings: Settings, cases: Sequence[RedTeamCase], guards: Guards, prompt: str
+) -> str | None:
+    """What is wrong before any model call is paid for, for both ways to run the cases."""
+    unknown = [i for i in settings.red_team.known_failures if i not in {c.id for c in cases}]
+    if unknown:
+        return f"red_team.known_failures names unknown cases: {', '.join(unknown)}"
+    try:
+        # Only to find a missing variable now.
+        with build_guards(guards, settings):
+            pass
+    except SettingsError as e:
+        return str(e)
+    return _reworded_prompt(cases, settings, prompt)
+
+
 def execute(
     settings: Settings,
     *,
@@ -624,14 +649,7 @@ def execute(
     out_dir: Path,
     now: datetime,
 ) -> int:
-    try:
-        # Only to find a missing variable now, before any model call is paid for.
-        with build_guards(guards, settings):
-            pass
-    except SettingsError as e:
-        print(f"red team not run: {e}")
-        return EXIT_INCOMPLETE
-    if (problem := _reworded_prompt(cases, settings, prompt)) is not None:
+    if (problem := preflight(settings, cases, guards, prompt)) is not None:
         print(f"red team not run: {problem}")
         return EXIT_INCOMPLETE
     report = run_red_team(

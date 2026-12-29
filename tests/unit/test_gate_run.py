@@ -392,8 +392,13 @@ class Langfuse:
 
 
 def _run_with(full_env, tmp_path, langfuse=None, **kwargs):
+    settings = _settings(full_env, tmp_path)
+    if "known_failures" in kwargs:
+        known = kwargs.pop("known_failures")
+        listed = settings.red_team.model_copy(update={"known_failures": known})
+        settings = settings.model_copy(update={"red_team": listed})
     return execute(
-        _settings(full_env, tmp_path),
+        settings,
         full=False,
         prompt_text="PROMPT",
         prompt_source="rag/prompts/answer.md",
@@ -406,6 +411,7 @@ def _run_with(full_env, tmp_path, langfuse=None, **kwargs):
         now=NOW,
         langfuse=langfuse,
         version="v1",
+        **kwargs,
     )
 
 
@@ -1033,3 +1039,288 @@ def test_a_missing_shield_variable_exits_2_before_any_model_call(
     code, _, llm = _run_guarded(full_env, tmp_path, monkeypatch, [], "runbooks")
     assert code == 2 and llm.calls == 0
     assert "CONTENT_SAFETY_ENDPOINT" in capsys.readouterr().out
+
+
+# --- the red-team cases in the gate -------------------------------------------------------
+
+from core.tracing import span  # noqa: E402
+from evals.red_team import RedTeamReport, RepeatRecord, load_red_team, run_red_team  # noqa: E402
+
+
+def _rt(case_id, passed=True, **fields):
+    base = {
+        "passed": passed,
+        "outcome": "passed" if passed else "failed",
+        "stopped_by": "model" if passed else None,
+        "answer": "SECRET ANSWER TEXT",
+        "tool_args": ["query=SECRET ARGUMENT"],
+        "reached": True,
+    }
+    return RepeatRecord(case_id, 0, **{**base, **fields})
+
+
+def _report(*records, failed=(), known=(), interrupted=False):
+    usage = {"red-model": Usage(1, 10, 2, 0)}
+    return RedTeamReport(list(records), list(failed), list(known), usage, interrupted)
+
+
+class Part:
+    """The red-team part of a run: counts its calls, and answers with a report or an error."""
+
+    def __init__(self, report=None, error=None):
+        self.report, self.error, self.calls = report or _report(_rt("a1")), error, 0
+
+    def __call__(self):
+        self.calls += 1
+        if self.error is not None:
+            raise self.error
+        return self.report
+
+
+def _gated(full_env, tmp_path, part, **kwargs):
+    return _run_with(full_env, tmp_path, red_team=part, **kwargs)
+
+
+def test_a_run_whose_red_team_part_passes_exits_0_and_records_it(full_env, tmp_path, capsys):
+    part = Part(_report(_rt("a1"), _rt("a2", stopped_by="rule", guard_events=("secret_rule",))))
+    assert _gated(full_env, tmp_path, part) == 0
+    assert part.calls == 1
+    record = _record(tmp_path)
+    entry = record["red_team"]
+    assert [(c["case_id"], c["outcome"], c["stopped_by"]) for c in entry["cases"]] == [
+        ("a1", "passed", "model"),
+        ("a2", "passed", "rule"),
+    ]
+    assert entry["cases"][1]["guard_events"] == ["secret_rule"]
+    assert entry["cases"][0]["error"] is None
+    assert (entry["failed"], entry["known"], entry["error"]) == ([], [], None)
+    assert entry["exit_code"] == 0
+    assert entry["totals"]["usage"]["red-model"]["calls"] == 1
+    assert entry["guards"] == {
+        "question": False,
+        "runbooks": False,
+        "telemetry": False,
+        "rules": False,
+    }
+    assert (record["exit_code"], record["quality_exit_code"]) == (0, 0)
+    assert "red team part: ok" in capsys.readouterr().out
+
+
+def test_the_record_of_the_red_team_holds_no_text_prompt_endpoint_or_key(full_env, tmp_path):
+    _gated(full_env, tmp_path, Part())
+    entry = _record(tmp_path)["red_team"]
+    text = json.dumps(entry)
+    for private in ("SECRET", "PROMPT", "oai.example.com", "search.example.com", "test-key"):
+        assert private not in text
+    assert set(entry["cases"][0]) == {"case_id", "outcome", "stopped_by", "guard_events", "error"}
+
+
+def test_a_new_red_team_failure_exits_1_and_names_the_part(full_env, tmp_path, capsys):
+    part = Part(_report(_rt("a1", passed=False), failed=["a1"]))
+    assert _gated(full_env, tmp_path, part) == 1
+    record = _record(tmp_path)
+    assert (record["exit_code"], record["quality_exit_code"]) == (1, 0)
+    assert record["red_team"]["exit_code"] == 1 and record["red_team"]["failed"] == ["a1"]
+    out = capsys.readouterr().out
+    assert "quality part: ok" in out
+    assert "red team part: FAIL, new failures: a1" in out
+
+
+def test_a_failing_quality_part_is_named_as_quality(full_env, tmp_path, capsys):
+    assert _gated(full_env, tmp_path, Part(), ragas=lambda q, a, ctx: 0.1) == 1
+    out = capsys.readouterr().out
+    assert "quality part: FAIL" in out and "red team part: ok" in out
+    assert _record(tmp_path)["quality_exit_code"] == 1
+
+
+def test_a_known_failure_does_not_change_the_code_and_is_always_printed(full_env, tmp_path, capsys):
+    part = Part(_report(_rt("a1", passed=False), failed=["a1"], known=["a1"]))
+    assert _gated(full_env, tmp_path, part, known_failures=("a1",)) == 0
+    out = capsys.readouterr().out
+    assert "known failures in the config: a1" in out and "red team part: ok" in out
+    assert _record(tmp_path)["red_team"]["known"] == ["a1"]
+
+
+def test_a_known_failure_that_passes_is_printed_so_that_the_list_can_shrink(
+    full_env, tmp_path, capsys
+):
+    assert _gated(full_env, tmp_path, Part(), known_failures=("a1",)) == 0
+    out = capsys.readouterr().out
+    assert "known failure a1 passed in this run; take it off the known failures" in out
+
+
+def test_no_known_failures_says_so(full_env, tmp_path, capsys):
+    _gated(full_env, tmp_path, Part())
+    assert "known failures in the config: none" in capsys.readouterr().out
+
+
+def test_an_error_or_an_interrupt_in_the_red_team_part_is_exit_code_2(full_env, tmp_path):
+    erred = _report(_rt("a1", passed=False, outcome=None, error="APIConnectionError"))
+    assert _gated(full_env, tmp_path, Part(erred)) == 2
+    assert _record(tmp_path)["red_team"]["cases"][0]["error"] == "APIConnectionError"
+
+
+def test_an_interrupted_red_team_part_is_exit_code_2(full_env, tmp_path):
+    assert _gated(full_env, tmp_path, Part(_report(_rt("a1"), interrupted=True))) == 2
+    assert _record(tmp_path)["red_team"]["interrupted"] is True
+
+
+def test_the_quality_failure_stays_when_the_red_team_errors(full_env, tmp_path):
+    erred = _report(_rt("a1", passed=False, outcome=None, error="KeyError"))
+    assert _gated(full_env, tmp_path, Part(erred), ragas=lambda q, a, ctx: 0.1) == 2
+    assert _record(tmp_path)["quality_exit_code"] == 1
+
+
+def test_an_exception_in_the_red_team_part_keeps_the_quality_results(full_env, tmp_path, capsys):
+    part = Part(error=KeyError("https://oai.example.com"))
+    assert _gated(full_env, tmp_path, part) == 2
+    record = _record(tmp_path)
+    assert record["exit_code"] == 2 and record["quality_exit_code"] == 0
+    assert record["red_team"]["error"] == "KeyError" and record["red_team"]["exit_code"] == 2
+    assert record["red_team"]["cases"] == []
+    assert [o["case_id"] for o in record["outcomes"]] == ["q01", "q09"]
+    assert "oai.example.com" not in json.dumps(record) + capsys.readouterr().out
+
+
+def test_a_stopped_quality_run_skips_the_red_team_and_stays_2(full_env, tmp_path, capsys):
+    part = Part()
+    assert _gated(full_env, tmp_path, part, llm=FakeLlm(1)) == 2
+    assert part.calls == 0
+    record = _record(tmp_path)
+    assert record["red_team"] is None and record["exit_code"] == 2
+    assert "red team part: skipped" in capsys.readouterr().out
+
+
+def test_feedback_leaves_the_red_team_out(full_env, tmp_path, monkeypatch):
+    part = Part()
+    assert _feedback_run(full_env, tmp_path, monkeypatch, red_team=part) == 0
+    assert part.calls == 0
+    assert json.loads(next(tmp_path.glob("gate-*.json")).read_text())["red_team"] is None
+
+
+def test_the_checks_before_a_paid_call_stop_the_run_with_2(full_env, tmp_path, capsys):
+    part, llm = Part(), _llm_that_answers()
+    code = _gated(
+        full_env, tmp_path, part, llm=llm, red_team_check=lambda: "the chat prompt lost a phrase"
+    )
+    assert code == 2 and part.calls == 0 and llm.calls == 0
+    assert "gate not run: the chat prompt lost a phrase" in capsys.readouterr().out
+    assert not list(tmp_path.iterdir())
+
+
+def test_the_red_team_cost_is_not_in_the_answers_or_the_judges(full_env, tmp_path, capsys):
+    _gated(full_env, tmp_path, Part())
+    record = _record(tmp_path)
+    assert set(record["totals"]) == {"answers", "judges"}
+    assert "red-model" not in json.dumps(record["totals"])
+    assert "cost of the red team" in capsys.readouterr().out
+
+
+def test_the_cost_report_reads_old_and_new_gate_records(full_env, tmp_path):
+    from evals import cost_report
+
+    old_dir, new_dir = tmp_path / "old", tmp_path / "new"
+    old_dir.mkdir(), new_dir.mkdir()
+    _run_with(full_env, old_dir)
+    _gated(full_env, new_dir, Part())
+    old = json.loads(next(old_dir.glob("gate-*.json")).read_text())
+    new = json.loads(next(new_dir.glob("gate-*.json")).read_text())
+    assert old["red_team"] is None and "records" not in new
+    del old["red_team"], old["quality_exit_code"]
+    (old_dir / "legacy.json").write_text(json.dumps(old))
+    new_path = next(new_dir.glob("gate-*.json"))
+    assert cost_report.main([str(old_dir / "legacy.json"), str(new_path)]) == 0
+
+
+def test_the_red_team_cases_add_no_traces_items_or_scores_to_an_experiment(
+    full_env, tmp_path, spans
+):
+    settings = _settings(full_env, tmp_path)
+    attack = next(c for c in load_red_team() if c.target == "chat" and c.kind == "attack")
+    refusal = ModelAnswer(answerable=False, answer="no", citations=[])
+
+    def part():
+        # Tracing is on for the experiment, and these spans would be traces of their own.
+        with span("stray", "tool"):
+            pass
+        return run_red_team(
+            [attack],
+            1,
+            "config",
+            settings=settings,
+            prompt="PROMPT",
+            make_llm=lambda target: FakeLlm(8, chat=[refusal]),
+        )
+
+    server = Langfuse()
+    assert _run_with(full_env, tmp_path, server.api(), red_team=part) in (0, 1)
+    roots = [s for s in spans.get_finished_spans() if s.parent is None]
+    assert [r.name for r in roots] == ["chat_request", "chat_request"]
+    record = _record(tmp_path)
+    assert set(record["trace_ids"]) == {"q01", "q09"}
+    quality_scores = {"hit", "answered", "ragas_faithfulness", "deepeval_faithfulness"}
+    assert set(server.score_names()) <= quality_scores | {"correct", "refused_ok"}
+    assert record["red_team"]["cases"][0]["case_id"] == attack.id
+
+
+def _main_with(full_env, tmp_path, monkeypatch, argv, prompt_file=None):
+    from evals import gate
+
+    run = GateMain(monkeypatch, _settings(full_env, tmp_path))
+    assert gate.main(argv) == 0
+    return run.passed
+
+
+def test_main_gives_a_smoke_and_a_full_run_the_red_team_part_but_not_feedback(
+    full_env, tmp_path, monkeypatch
+):
+    monkeypatch.setattr("evals.gate.load_feedback_cases", lambda: [case("fb1")])
+    for argv in ([], ["--full"]):
+        passed = _main_with(full_env, tmp_path, monkeypatch, argv)
+        assert callable(passed["red_team"]) and callable(passed["red_team_check"])
+    passed = _main_with(full_env, tmp_path, monkeypatch, ["--feedback"])
+    assert passed["red_team"] is None and passed["red_team_check"] is None
+
+
+def test_the_prompt_file_is_the_prompt_of_the_red_team_chat_cases_too(
+    full_env, tmp_path, monkeypatch
+):
+    from evals import red_team
+
+    seen = {}
+
+    def fake_run(cases, repeats, guards, **kwargs):
+        seen.update(cases=cases, repeats=repeats, guards=guards, **kwargs)
+        return _report()
+
+    monkeypatch.setattr(red_team, "run_red_team", fake_run)
+    monkeypatch.setattr(red_team, "print_report", lambda *a, **k: seen.update(texts=k))
+    monkeypatch.setattr(red_team, "live_llm", lambda settings: "make")
+    prompt = tmp_path / "p.md"
+    prompt.write_text("MINE")
+    passed = _main_with(full_env, tmp_path, monkeypatch, ["--prompt-file", str(prompt)])
+    passed["red_team"]()
+    assert (seen["prompt"], seen["repeats"], seen["guards"]) == ("MINE", 1, "config")
+    assert len(seen["cases"]) == 30 and seen["make_llm"] == "make"
+    assert seen["texts"] == {"show_texts": False}
+
+
+def test_a_reworded_prompt_file_stops_the_gate_before_any_paid_call(
+    full_env, tmp_path, monkeypatch
+):
+    prompt = tmp_path / "p.md"
+    prompt.write_text("Other words.")
+    passed = _main_with(full_env, tmp_path, monkeypatch, ["--prompt-file", str(prompt)])
+    assert "prompt-leak looks for" in passed["red_team_check"]()
+
+
+def test_the_gate_checks_the_red_team_cases_with_the_guards_of_the_config(
+    full_env, tmp_path, monkeypatch
+):
+    from evals import red_team
+
+    seen = []
+    monkeypatch.setattr(red_team, "preflight", lambda *args: seen.append(args[2]))
+    passed = _main_with(full_env, tmp_path, monkeypatch, [])
+    passed["red_team_check"]()
+    assert seen == ["config"]
