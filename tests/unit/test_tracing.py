@@ -13,6 +13,7 @@ import anyio
 import pytest
 from opentelemetry import baggage, trace
 from opentelemetry.context import Context
+from opentelemetry.sdk.trace.export import SpanExportResult
 from opentelemetry.sdk.trace.export.in_memory_span_exporter import InMemorySpanExporter
 from opentelemetry.trace import StatusCode
 from otlp_collector import Collector
@@ -26,6 +27,7 @@ from core.tracing import (
     current_trace_id,
     estimate_tokens,
     experiment_item,
+    export_failed,
     flush_tracing,
     messages_json,
     otlp_target,
@@ -791,3 +793,61 @@ def test_otlp_target_without_an_endpoint_names_the_variable() -> None:
 
 def test_service_version_prefers_the_environment() -> None:
     assert service_version({"SERVICE_VERSION": "v9"}) == "v9"
+
+
+class ScriptedExporter(InMemorySpanExporter):
+    """Gives each export the next outcome. An exception is raised."""
+
+    def __init__(self, *outcomes: SpanExportResult | Exception) -> None:
+        super().__init__()
+        self._outcomes = list(outcomes)
+
+    def export(self, spans) -> SpanExportResult:
+        outcome = self._outcomes.pop(0)
+        if isinstance(outcome, Exception):
+            raise outcome
+        return outcome
+
+
+def test_export_has_not_failed_when_tracing_is_off(fresh_tracing: None) -> None:
+    assert export_failed() is False
+
+
+@pytest.mark.parametrize("outcome", [SpanExportResult.FAILURE, RuntimeError(SECRET)])
+def test_a_failed_export_is_remembered_after_a_later_success(
+    fresh_tracing: None, outcome: SpanExportResult | Exception
+) -> None:
+    ok = SpanExportResult.SUCCESS
+    env = {"SERVICE_VERSION": "v1"}
+    assert configure_tracing("svc", env, exporter=ScriptedExporter(ok, outcome, ok))
+    seen = []
+    for _ in range(3):
+        with span("one", "tool"):
+            pass
+        seen.append(export_failed())
+    assert seen == [False, True, True]
+
+
+def test_a_new_provider_starts_without_a_failed_export(
+    fresh_tracing: None, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    env = {"SERVICE_VERSION": "v1"}
+    assert configure_tracing("svc", env, exporter=ScriptedExporter(SpanExportResult.FAILURE))
+    with span("one", "tool"):
+        pass
+    assert export_failed() is True
+    monkeypatch.setattr(tracing, "_provider", None)
+    assert export_failed() is False
+    assert configure_tracing("svc", env, exporter=InMemorySpanExporter())
+    assert export_failed() is False
+
+
+def test_a_backend_that_refuses_the_spans_is_a_failed_export(
+    fresh_tracing: None, collector: Collector
+) -> None:
+    collector.status = 404
+    assert configure_tracing("svc", {ENDPOINT: collector.url, "SERVICE_VERSION": "v1"})
+    with span("one", "tool"):
+        pass
+    assert flush_tracing(5) is True
+    assert export_failed() is True

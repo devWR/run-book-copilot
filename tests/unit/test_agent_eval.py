@@ -455,7 +455,10 @@ def test_a_run_that_raises_after_its_root_span_started_keeps_the_trace_id(spans)
     records = Env(run_one=boom).run(cases, repeats=1, experiment=exp)
     assert records[0].trace_id == format(roots(spans)[0].context.trace_id, "032x")
     assert records[0].error == "RuntimeError"
-    assert [(s["name"], s["value"]) for s in server.scores()] == [("case_error", "RuntimeError")]
+    assert [(s["name"], s["value"]) for s in server.scores()] == [
+        ("passed", 0.0),
+        ("case_error", "RuntimeError"),
+    ]
 
 
 def test_an_unsettled_fault_has_no_trace_id_and_sends_no_score(spans):

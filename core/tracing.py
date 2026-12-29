@@ -80,6 +80,7 @@ _GIT_TIMEOUT_S = 1.0
 
 _log = logging.getLogger(__name__)
 _provider: TracerProvider | None = None
+_exporter: "_CleanTextExporter | None" = None
 _run_tokens: ContextVar[dict[str, int] | None] = ContextVar("run_tokens", default=None)
 _current_item: ContextVar["ExperimentItem | None"] = ContextVar("experiment_item", default=None)
 
@@ -116,7 +117,7 @@ def configure_tracing(
     With `trace_roots=False`, only spans below a sampled parent are recorded.
     An `exporter` replaces the configured endpoint and gets each span as soon as it ends.
     """
-    global _provider
+    global _provider, _exporter
     if _provider is not None:
         return True
     if exporter is None and not env.get(_ENDPOINT):
@@ -125,7 +126,7 @@ def configure_tracing(
     if any(e.get(_SDK_DISABLED, "").strip().lower() == "true" for e in (env, os.environ)):
         return False
     try:
-        provider = _build_provider(service_name, env, trace_roots, exporter)
+        provider, clean_exporter = _build_provider(service_name, env, trace_roots, exporter)
     except TracingConfigError as exc:
         _log.warning("tracing is off: %s", exc)
         return False
@@ -134,7 +135,7 @@ def configure_tracing(
         return False
     # The mcp package gets its tracer from the global provider.
     trace.set_tracer_provider(provider)
-    _provider = provider
+    _provider, _exporter = provider, clean_exporter
     return True
 
 
@@ -304,7 +305,7 @@ def add_run_tokens(estimate: Mapping[str, int]) -> None:
 def flush_tracing(timeout_s: float) -> bool:
     """Send the finished spans. Returns False if that takes longer than the timeout.
 
-    True does not mean the backend accepted them: a refused batch is only logged.
+    True does not mean the backend accepted them. `export_failed` tells that.
     """
     if _provider is None:
         return True
@@ -315,9 +316,14 @@ def flush_tracing(timeout_s: float) -> bool:
     return not thread.is_alive()
 
 
+def export_failed() -> bool:
+    """Whether any spans were lost since tracing was turned on, because sending them failed."""
+    return _provider is not None and _exporter is not None and _exporter.failed
+
+
 def _build_provider(
     service_name: str, env: Mapping[str, str], trace_roots: bool, exporter: SpanExporter | None
-) -> TracerProvider:
+) -> tuple[TracerProvider, "_CleanTextExporter"]:
     environment = env.get(_ENVIRONMENT) or "dev"
     if not re.fullmatch(r"[a-z0-9_-]{1,40}", environment):
         raise TracingConfigError(
@@ -340,11 +346,13 @@ def _build_provider(
     )
     provider.add_span_processor(_CommonAttributes(version, environment))
     if exporter is None:
-        otlp = _CleanTextExporter(_otlp_exporter(endpoint, headers))
-        provider.add_span_processor(BatchSpanProcessor(otlp, schedule_delay_millis=_BATCH_DELAY_MS))
+        clean = _CleanTextExporter(_otlp_exporter(endpoint, headers))
+        processor = BatchSpanProcessor(clean, schedule_delay_millis=_BATCH_DELAY_MS)
+        provider.add_span_processor(processor)
     else:
-        provider.add_span_processor(SimpleSpanProcessor(_CleanTextExporter(exporter)))
-    return provider
+        clean = _CleanTextExporter(exporter)
+        provider.add_span_processor(SimpleSpanProcessor(clean))
+    return provider, clean
 
 
 def service_version(env: Mapping[str, str]) -> str:
@@ -470,9 +478,17 @@ class _CleanTextExporter(SpanExporter):
 
     def __init__(self, exporter: SpanExporter) -> None:
         self._exporter = exporter
+        self.failed = False
 
     def export(self, spans: Sequence[ReadableSpan]) -> SpanExportResult:
-        return self._exporter.export([_clean_span(s) for s in spans])
+        result: SpanExportResult | None = None
+        try:
+            result = self._exporter.export([_clean_span(s) for s in spans])
+            return result
+        finally:
+            # The SDK drops the result and swallows an exception, so the loss is noted here.
+            if result is not SpanExportResult.SUCCESS:
+                self.failed = True
 
     def shutdown(self) -> None:
         self._exporter.shutdown()

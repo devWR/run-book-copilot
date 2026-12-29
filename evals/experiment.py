@@ -12,13 +12,16 @@ from contextlib import AbstractContextManager
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from typing import TYPE_CHECKING, Self
+from urllib.parse import urlsplit
 
 from core.tracing import (
     ExperimentItem,
     TracingConfigError,
     configure_tracing,
     experiment_item,
+    export_failed,
     flush_tracing,
+    otlp_target,
 )
 from evals.gate_scoring import CaseOutcome
 from evals.langfuse_api import LangfuseApi, LangfuseError, Score
@@ -35,6 +38,9 @@ _REQUEST_TIMEOUT_S = 5.0
 # One failed request can be a hiccup. Two in a row mean Langfuse is down, and each further
 # request would only make the run wait for a timeout.
 _MAX_FAILURES_IN_A_ROW = 2
+# Langfuse allows 30 score requests a minute, so queued scores share requests.
+_MAX_SCORES_PER_REQUEST = 100
+_TRACES_PATH = "/v1/traces"
 _SCORE_NAMESPACE = uuid.uuid5(uuid.NAMESPACE_DNS, "evals.runbook-copilot")
 _clock = time.monotonic
 
@@ -59,6 +65,12 @@ def start(service_name: str, env: Mapping[str, str]) -> tuple[LangfuseApi, dict[
     """
     eval_env = {**env, "DEPLOYMENT_ENVIRONMENT": _EVAL_ENVIRONMENT}
     try:
+        endpoint, _ = otlp_target(eval_env)
+        # The access check uses only the host, so it passes when the traces have nowhere to go.
+        if not urlsplit(endpoint).path.endswith(_TRACES_PATH):
+            raise TracingConfigError(
+                f"the path of OTEL_EXPORTER_OTLP_TRACES_ENDPOINT must end in {_TRACES_PATH}"
+            )
         api = LangfuseApi.from_env(eval_env)
     except TracingConfigError as exc:
         raise ExperimentSetupError(str(exc)) from None
@@ -91,7 +103,8 @@ def gate_scores(outcome: CaseOutcome) -> dict[str, float]:
 
 def agent_scores(record: "RunRecord") -> dict[str, float | str]:
     if record.error is not None:
-        return {"case_error": record.error}
+        # The run record counts it as failed too. Left out, a crashing agent would look better.
+        return {"passed": 0.0, "case_error": record.error}
     return {
         "passed": float(record.passed),
         "diagnosis_ok": float(record.diagnosis_ok),
@@ -112,7 +125,7 @@ class Experiment:
         self._api = api
         self._dataset = dataset
         self._cases = {case.case_id: case for case in cases}
-        self._queue: list[list[Score]] = []
+        self._queue: list[Score] = []
         self._failures_in_a_row = 0
         self._incomplete = False
 
@@ -154,7 +167,7 @@ class Experiment:
                 for name, value in scores.items()
             ]
             if self._failures_in_a_row >= _MAX_FAILURES_IN_A_ROW:
-                self._queue.append(batch)
+                self._queue.extend(batch)
             else:
                 self._send(batch, _REQUEST_TIMEOUT_S, queue_on_failure=True)
         except Exception as exc:
@@ -167,14 +180,18 @@ class Experiment:
             if not flush_tracing(_FLUSH_TIMEOUT_S):
                 self._incomplete = True
                 _print("the spans were not all sent in time")
+            if export_failed():
+                self._incomplete = True
+                _print("some spans were not accepted, so their traces are missing")
             deadline = _clock() + retry_s
-            queue, self._queue = self._queue, []
-            for index, batch in enumerate(queue):
+            while self._queue:
                 left = deadline - _clock()
                 if left <= 0:
                     self._incomplete = True
-                    _print(f"{len(queue) - index} score requests were not sent in time")
+                    _print(f"{len(self._queue)} scores were not sent in time")
                     break
+                batch = self._queue[:_MAX_SCORES_PER_REQUEST]
+                del self._queue[:_MAX_SCORES_PER_REQUEST]
                 self._send(batch, min(_REQUEST_TIMEOUT_S, left), queue_on_failure=False)
         except Exception as exc:
             self._incomplete = True
@@ -187,11 +204,15 @@ class Experiment:
         except Exception as exc:
             self._failures_in_a_row += 1
             if queue_on_failure:
-                self._queue.append(batch)
+                self._queue.extend(batch)
             else:
                 self._incomplete = True
             _print(f"a score request failed: {_warn(exc)}")
             return
+        except BaseException:
+            # An interrupt ends the run, but `finish` still runs and must know of these scores.
+            self._queue.extend(batch)
+            raise
         self._failures_in_a_row = 0
         if rejected:
             # Sent again, it would be rejected again.

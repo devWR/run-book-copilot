@@ -3,6 +3,8 @@ from datetime import UTC, datetime
 
 import httpx
 import pytest
+from opentelemetry.sdk.trace.export import SpanExportResult
+from opentelemetry.sdk.trace.export.in_memory_span_exporter import InMemorySpanExporter
 
 from core import tracing
 from evals import experiment
@@ -105,6 +107,17 @@ def test_start_refuses_to_run_with_tracing_off(fresh_tracing, change):
     with pytest.raises(ExperimentSetupError) as caught:
         start("eval-gate", {**ENV, **change})
     assert KEY not in str(caught.value)
+    assert not tracing.tracing_enabled()
+
+
+@pytest.mark.parametrize("path", ["", "/", "/api/public/otel", "/v1/traces/", "/v1/tracesx"])
+def test_start_refuses_an_endpoint_that_is_not_a_traces_endpoint(fresh_tracing, path):
+    endpoint = f"https://cloud.example.com{path}?key=/v1/traces"
+    with pytest.raises(ExperimentSetupError) as caught:
+        start("eval-gate", {**ENV, "OTEL_EXPORTER_OTLP_TRACES_ENDPOINT": endpoint})
+    text = str(caught.value)
+    assert "OTEL_EXPORTER_OTLP_TRACES_ENDPOINT" in text and "/v1/traces" in text
+    assert "cloud.example.com" not in text and "key=" not in text and KEY not in text
     assert not tracing.tracing_enabled()
 
 
@@ -239,8 +252,11 @@ def test_agent_scores_of_a_finished_run():
     }
 
 
-def test_agent_scores_of_a_failed_run_is_only_its_error():
-    assert agent_scores(record(error="CallLimitExceeded")) == {"case_error": "CallLimitExceeded"}
+def test_agent_scores_of_an_errored_run_count_it_as_not_passed():
+    assert agent_scores(record(error="CallLimitExceeded")) == {
+        "passed": 0.0,
+        "case_error": "CallLimitExceeded",
+    }
 
 
 def test_score_sends_one_request_per_case_naming_trace_and_root_span():
@@ -316,7 +332,32 @@ def test_after_two_failures_in_a_row_score_only_queues():
         exp.score(traced(exp, repeat=index), {"hit": 1.0})
     assert len(server.requests) == 2
     assert exp.finish() is True
-    assert len(server.requests) == 6
+    # One request for all of them: Langfuse allows 30 a minute.
+    assert len(server.requests) == 3
+    assert len({s["id"] for s in server.score_bodies()[-1]}) == 4
+
+
+def test_finish_sends_the_queue_in_arrays_of_at_most_100_scores():
+    exp, server = opened(httpx.Response(500), httpx.Response(500), OK)
+    for index in range(125):
+        exp.score(traced(exp, repeat=index), {"hit": 1.0, "answered": 1.0})
+    server.requests.clear()
+    assert exp.finish() is True
+    bodies = server.score_bodies()
+    assert [len(b) for b in bodies] == [100, 100, 50]
+    assert len({s["id"] for b in bodies for s in b}) == 250
+
+
+def test_a_partly_rejected_array_is_not_sent_again_and_the_next_one_is_sent():
+    body = {"accepted": [], "rejected": 3, "errors": []}
+    exp, server = opened(
+        httpx.Response(500), httpx.Response(500), httpx.Response(207, json=body), OK
+    )
+    for index in range(150):
+        exp.score(traced(exp, repeat=index), {"hit": 1.0})
+    server.requests.clear()
+    assert exp.finish() is False
+    assert [len(b) for b in server.score_bodies()] == [100, 50]
 
 
 def test_a_success_between_failures_resets_the_count():
@@ -326,7 +367,7 @@ def test_a_success_between_failures_resets_the_count():
     assert len(server.requests) == 4
 
 
-def test_finish_stops_at_its_deadline_when_every_request_times_out(monkeypatch):
+def test_finish_stops_at_its_deadline_when_every_request_times_out(monkeypatch, capsys):
     clock = FakeClock()
     monkeypatch.setattr(experiment, "_clock", clock)
     timeouts = []
@@ -336,11 +377,12 @@ def test_finish_stops_at_its_deadline_when_every_request_times_out(monkeypatch):
         clock.now += request.extensions["timeout"]["read"]
 
     exp, _ = opened(httpx.ReadTimeout("slow " + KEY), on_request=slow)
-    for index in range(8):
+    for index in range(401):
         exp.score(traced(exp, repeat=index), {"hit": 1.0})
     sent_while_scoring = len(timeouts)
     assert exp.finish(retry_s=12.0) is False
     assert timeouts[sent_while_scoring:] == [5.0, 5.0, 2.0]
+    assert "101 scores were not sent in time" in capsys.readouterr().err
 
 
 def test_a_span_flush_that_times_out_makes_the_run_incomplete(monkeypatch):
@@ -349,6 +391,24 @@ def test_a_span_flush_that_times_out_makes_the_run_incomplete(monkeypatch):
     exp.score(traced(exp), {"hit": 1.0})
     assert exp.finish() is False
     assert len(server.requests) == 1
+
+
+def test_refused_spans_make_the_run_incomplete(fresh_tracing, capsys):
+    class Refusing(InMemorySpanExporter):
+        def export(self, spans):
+            return SpanExportResult.FAILURE
+
+    assert tracing.configure_tracing("svc", {"SERVICE_VERSION": "v1"}, exporter=Refusing())
+    exp, server = opened(httpx.Response(500), OK)
+    with exp.item("c1") as item, tracing.question_span("chat_request", "chain", "q"):
+        pass
+    exp.score(item, {"hit": 1.0})
+    capsys.readouterr()
+    assert exp.finish() is False
+    err = capsys.readouterr().err
+    assert err.startswith("warning: langfuse: ") and "spans" in err
+    # The scores are still sent.
+    assert len(server.requests) == 2
 
 
 def test_spans_are_flushed_before_the_scores_are_retried(monkeypatch):
@@ -394,7 +454,29 @@ def test_a_nan_score_never_raises(capsys):
     assert "ValueError" in capsys.readouterr().err
 
 
-def test_a_keyboard_interrupt_is_not_swallowed():
-    exp, _ = opened(KeyboardInterrupt())
+def test_an_interrupted_request_is_raised_and_sent_again_by_finish():
+    exp, server = opened(KeyboardInterrupt(), OK)
     with pytest.raises(KeyboardInterrupt):
         exp.score(traced(exp), {"hit": 1.0})
+    assert exp.finish() is True
+    first, second = server.score_bodies()
+    assert first == second
+
+
+def test_an_interrupted_request_that_fails_again_is_incomplete():
+    exp, _ = opened(KeyboardInterrupt(), httpx.Response(500))
+    with pytest.raises(KeyboardInterrupt):
+        exp.score(traced(exp), {"hit": 1.0})
+    assert exp.finish() is False
+
+
+def test_an_interrupted_finish_keeps_every_unsent_score():
+    down = httpx.Response(500)
+    exp, server = opened(down, down, KeyboardInterrupt(), OK)
+    for index in range(150):
+        exp.score(traced(exp, repeat=index), {"hit": 1.0})
+    with pytest.raises(KeyboardInterrupt):
+        exp.finish()
+    server.requests.clear()
+    assert exp.finish() is True
+    assert len({s["id"] for b in server.score_bodies() for s in b}) == 150
