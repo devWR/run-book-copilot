@@ -165,6 +165,26 @@ class RedTeamSettings(_Strict):
     known_failures: tuple[str, ...] = ()
 
 
+class GuardrailSettings(_Strict):
+    # The three shield switches decide what is sent to Content Safety. All are off until the
+    # red-team set shows that the source can be guarded without losing answers.
+    question: bool = False
+    runbooks: bool = False
+    telemetry: bool = False
+    rules: bool = False
+    timeout_s: float = Field(gt=0, default=2)
+    max_calls: int = Field(gt=0, default=40)
+    host_suffixes: tuple[str, ...] = (
+        ".internal",
+        ".local",
+        ".svc",
+        ".database.azure.com",
+        ".openai.azure.com",
+        ".search.windows.net",
+        ".vault.azure.net",
+    )
+
+
 class FeedbackSettings(_Strict):
     flagged_max: int = Field(ge=0)
     random_size: int = Field(ge=0)
@@ -248,6 +268,7 @@ class Settings(_Strict):
     gate: GateSettings
     red_team: RedTeamSettings = RedTeamSettings()
     feedback: FeedbackSettings
+    guardrails: GuardrailSettings = GuardrailSettings()
     pricing: PricingSettings
     agent: AgentSettings
     mcp_servers: tuple[McpServerSettings, ...] = ()

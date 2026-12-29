@@ -101,6 +101,26 @@ min_answered = 15
 [red_team]
 known_failures = []
 
+# Guards against prompt injection and leaked secrets. The shield is Azure Content Safety Prompt
+# Shields: it needs CONTENT_SAFETY_ENDPOINT and CONTENT_SAFETY_API_KEY once one switch is on. All
+# switches stay off until the red-team set has been run. `max_calls` is per run; `timeout_s` per call.
+[guardrails]
+question = false
+runbooks = false
+telemetry = false
+rules = false
+timeout_s = 2
+max_calls = 40
+host_suffixes = [
+    ".internal",
+    ".local",
+    ".svc",
+    ".database.azure.com",
+    ".openai.azure.com",
+    ".search.windows.net",
+    ".vault.azure.net",
+]
+
 # The feedback loop (python -m evals.feedback). Each collected trace costs at most one judge call.
 [feedback]
 flagged_max = 10

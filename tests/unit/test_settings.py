@@ -140,3 +140,25 @@ def test_routing_needs_room_for_four_calls(tmp_path, full_env):
     path.write_text(path.read_text().replace("chat_max_calls = 4", "chat_max_calls = 3"))
     with pytest.raises(SettingsError, match="chat_max_calls"):
         load_settings(path, full_env)
+
+
+def test_guardrails_section_defaults_when_missing(tmp_path, full_env):
+    text = TOML.read_text()
+    start = text.index("[guardrails]")
+    end = text.index("\n[", start + 1)
+    bad = tmp_path / "settings.toml"
+    bad.write_text(text[:start] + text[end:])
+    s = load_settings(bad, full_env)
+    assert not (s.guardrails.question or s.guardrails.runbooks or s.guardrails.telemetry)
+    assert s.guardrails.host_suffixes == load_settings(TOML, full_env).guardrails.host_suffixes
+
+
+def test_guardrails_rejects_unknown_keys(tmp_path, full_env):
+    bad = _variant(tmp_path, "[guardrails]", "[guardrails]\nbogus = 1")
+    with pytest.raises(SettingsError, match="bogus"):
+        load_settings(bad, full_env)
+
+
+def test_guardrail_switches_are_off_in_the_committed_file(full_env):
+    g = load_settings(TOML, full_env).guardrails
+    assert (g.question, g.runbooks, g.telemetry, g.rules) == (False, False, False, False)
