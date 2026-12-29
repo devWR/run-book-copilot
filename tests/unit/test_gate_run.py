@@ -796,3 +796,70 @@ def test_feedback_with_full_is_a_usage_error():
     with pytest.raises(SystemExit) as e:
         main(["--feedback", "--full"])
     assert e.value.code == 2
+
+
+def test_a_stopped_feedback_experiment_is_incomplete(full_env, tmp_path, monkeypatch, spans):
+    code = _feedback_run(
+        full_env, tmp_path, monkeypatch, llm=FakeLlm(1), langfuse=Langfuse().api(), version="v1"
+    )
+    record = _record(tmp_path)
+    assert code == 2 and record["stopped"] and record["experiment_complete"] is False
+
+
+def test_feedback_works_with_a_prompt_file(full_env, tmp_path, monkeypatch):
+    import evals.gate as gate
+
+    cases = [case("fb1")]
+    monkeypatch.setattr(gate, "load_feedback_cases", lambda: cases)
+    seen = {}
+
+    def fake_run(args, prompt_text, prompt_source, langfuse, version):
+        seen.update(feedback=args.feedback, prompt=prompt_text, source=prompt_source)
+        return 0
+
+    monkeypatch.setattr(gate, "_run", fake_run)
+    prompt = tmp_path / "p.md"
+    prompt.write_text("MY PROMPT")
+    assert gate.main(["--feedback", "--prompt-file", str(prompt)]) == 0
+    assert seen == {"feedback": True, "prompt": "MY PROMPT", "source": "p.md"}
+
+
+def test_an_ordinary_run_is_unchanged_while_feedback_files_have_cases(
+    full_env, tmp_path, monkeypatch
+):
+    import evals.gate as gate
+
+    def never():
+        raise AssertionError("the feedback file was read")
+
+    monkeypatch.setattr(gate, "load_feedback_cases", never)
+    assert _run(full_env, tmp_path) == 0
+    assert "feedback" not in _record(tmp_path)
+
+
+def test_a_broken_file_on_disk_exits_2_with_a_message_and_no_model_call(
+    full_env, tmp_path, monkeypatch, capsys
+):
+    import evals.cases as cases_module
+    import evals.gate as gate
+
+    bad = tmp_path / "feedback_cases.jsonl"
+    bad.write_text("{broken SENTINEL\n")
+    monkeypatch.setattr(gate, "load_feedback_cases", lambda: cases_module.load_feedback_cases(bad))
+    llm = _llm_that_answers()
+    code = execute(
+        _settings(full_env, tmp_path),
+        full=False,
+        feedback=True,
+        prompt_text="P",
+        prompt_source="x",
+        index=_Index(),
+        answer_llm=llm,
+        correctness=lambda c, t: Verdict(reason="r", correct=True),
+        ragas=lambda q, a, ctx: 0.0,
+        deepeval=lambda q, a, ctx: 0.0,
+        out_dir=tmp_path,
+        now=NOW,
+    )
+    out = capsys.readouterr().out
+    assert code == 2 and llm.calls == 0 and "line 1" in out and "SENTINEL" not in out

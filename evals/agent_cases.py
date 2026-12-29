@@ -72,11 +72,5 @@ def load_agent_cases(path: Path = DATASET) -> list[AgentCase]:
 def load_agent_feedback_cases(path: Path = FEEDBACK_DATASET) -> list[AgentCase]:
     if not path.exists():
         return []
-    cases = parse_jsonl(path, AgentCase.model_validate)
-    if len({c.id for c in cases}) != len(cases):
-        raise ValueError(f"{path.name}: case ids must be unique")
     known = {f.switch for f in load_faults()}
-    for c in cases:
-        if c.fault not in known:
-            raise ValueError(f"{path.name}: case {c.id}: unknown fault {c.fault!r}")
-    return cases
+    return parse_jsonl(path, AgentCase, lambda c: None if c.fault in known else "unknown fault")

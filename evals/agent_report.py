@@ -112,8 +112,13 @@ def main(argv: Sequence[str] | None = None) -> int:
             file=sys.stderr,
         )
         return 2
+    feedback = [json.loads(p.read_text(encoding="utf-8")).get("feedback") for p in paths]
+    if len(paths) == 2 and any(feedback):
+        # Feedback cases are not the 15 cases, so a comparison would mix two different sets.
+        print("a feedback record cannot be compared with another run", file=sys.stderr)
+        return 2
     records, repeats = load_records(paths[0])
-    if json.loads(paths[0].read_text(encoding="utf-8")).get("feedback"):
+    if feedback[0]:
         print(format_case_results(records))
         return 0
     print(format_report(records, repeats))

@@ -333,12 +333,13 @@ def main(argv: Sequence[str] | None = None) -> int:
         return 2
     faults = load_faults()
     try:
-        cases = _select(
-            load_agent_feedback_cases() if args.feedback else load_agent_cases(), args, faults
-        )
+        loaded = load_agent_feedback_cases() if args.feedback else load_agent_cases()
     except ValueError as exc:
+        if not args.feedback:
+            raise
         print(f"agent eval not run: {exc}", file=sys.stderr)
         return 2
+    cases = _select(loaded, args, faults)
     if not cases:
         print(
             "agent eval not run: no feedback cases selected"

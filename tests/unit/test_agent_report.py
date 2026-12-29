@@ -1,5 +1,7 @@
 import json
 
+import pytest
+
 from evals.agent_eval import RunRecord
 from evals.agent_report import format_comparison, format_report
 
@@ -125,3 +127,24 @@ def test_main_prints_case_results_for_a_feedback_record(tmp_path, capsys):
     assert main([str(path)]) == 0
     out = capsys.readouterr().out
     assert "fb-1" in out and "milestone" not in out
+
+
+@pytest.mark.parametrize("feedback_first", [True, False])
+def test_a_feedback_record_is_refused_as_the_second_path_or_the_first_of_two(
+    tmp_path, capsys, feedback_first
+):
+    from dataclasses import asdict
+
+    from evals.agent_report import main
+
+    def write(name, feedback):
+        path = tmp_path / name
+        data = {"repeats": 1, "records": [asdict(rec("c-1", "f1", 0, True))]}
+        path.write_text(json.dumps({**data, "feedback": True} if feedback else data))
+        return str(path)
+
+    fb, normal = write("fb.json", True), write("n.json", False)
+    paths = [fb, normal] if feedback_first else [normal, fb]
+    assert main(paths) == 2
+    captured = capsys.readouterr()
+    assert "feedback" in captured.err and not captured.out

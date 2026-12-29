@@ -143,3 +143,48 @@ def test_an_invalid_case_names_the_line(tmp_path: Path) -> None:
     path.write_text(json.dumps(_row(expected_documents=[])) + "\n", encoding="utf-8")
     with pytest.raises(ValueError, match="line 1"):
         load_feedback_cases(path)
+
+
+SENTINEL = "SENTINEL-9f3a"
+
+
+def _load_text(tmp_path: Path, *rows: object) -> list[EvalCase]:
+    from evals.cases import load_feedback_cases
+
+    path = tmp_path / "f.jsonl"
+    path.write_text("".join(json.dumps(r) + "\n" for r in rows), encoding="utf-8")
+    return load_feedback_cases(path)
+
+
+@pytest.mark.parametrize(
+    ("row", "text"),
+    [
+        (_row(**{SENTINEL: 1}), "unknown field"),
+        (_row(type=SENTINEL), "type"),
+        (_row(expected_documents=[]), "case rules"),
+        (_row(trap_document="runbooks/a.md"), "case rules"),
+        (_row(added_on=SENTINEL), "added_on"),
+    ],
+)
+def test_loader_errors_never_hold_values_from_the_file(tmp_path: Path, row, text) -> None:
+    with pytest.raises(ValueError, match="line 1") as info:
+        _load_text(tmp_path, row)
+    assert SENTINEL not in str(info.value) and text in str(info.value)
+
+
+def test_a_duplicate_id_names_the_line_and_not_the_id(tmp_path: Path) -> None:
+    with pytest.raises(ValueError, match="line 2") as info:
+        _load_text(tmp_path, _row(id=SENTINEL), _row(id=SENTINEL))
+    assert SENTINEL not in str(info.value)
+
+
+def test_a_row_with_a_unicode_line_separator_is_one_row(tmp_path: Path) -> None:
+    # json.dumps escapes U+2028, so write it raw as an editor would.
+    path = tmp_path / "f.jsonl"
+    path.write_text(
+        json.dumps(_row(question="a\u2028b?"), ensure_ascii=False) + "\n", encoding="utf-8"
+    )
+    from evals.cases import load_feedback_cases
+
+    [case] = load_feedback_cases(path)
+    assert case.question == "a\u2028b?"
