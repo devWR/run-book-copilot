@@ -254,13 +254,14 @@ def test_prompt_chars_add_up_to_the_messages_sent(chat, spans):
             return super().chat_structured(messages, response_model, prompt_chars)
 
     llm = Recording(_Sdk([GOOD]), "chat-dep", "emb-dep", 3, max_calls=5)
-    chat(llm, _index([{**_row(), "context": "Orders"}]), "why?")
+    chat(llm, _index([{**_row(), "context": "Reviewed 2022"}, _row()]), "why?")
     messages, chars = llm.seen
-    assert set(chars) == {"system", "runbook", "question"}
-    assert chars["system"] == len(PROMPT)
-    assert chars["runbook"] == len("Orders\n" + CHUNK)
+    question = "Question: why?\n\nChunks:\n\n"
+    label = f"[{CID}] (Orders)\n"
+    chunks = f"{label}Reviewed 2022\n{CHUNK}\n\n{label}{CHUNK}"
+    assert messages[1]["content"] == question + chunks
+    assert chars == {"system": len(PROMPT), "runbook": len(chunks), "question": len(question)}
     assert sum(chars.values()) == sum(len(m["content"]) for m in messages)
-    assert chars["question"] > len("why?")
 
 
 def test_upstream_failure_is_503_and_the_root_has_an_error(chat, spans):

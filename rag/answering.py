@@ -19,9 +19,10 @@ def chunk_text(hit: SearchHit) -> str:
     return f"{hit.context}\n{hit.content}" if hit.context else hit.content
 
 
-def _user_block(question: str, hits: list[SearchHit]) -> str:
+def _user_parts(question: str, hits: list[SearchHit]) -> tuple[str, str]:
+    """The two halves of the user message, apart because their tokens are counted apart."""
     chunks = "\n\n".join(f"[{h.chunk_id}] ({h.heading_path})\n{chunk_text(h)}" for h in hits)
-    return f"Question: {question}\n\nChunks:\n\n{chunks}"
+    return f"Question: {question}\n\nChunks:\n\n", chunks
 
 
 def answer_question(
@@ -39,17 +40,12 @@ def answer_question(
     if not hits:
         checked = refusal("no_documents")
     else:
+        asked, chunks = _user_parts(question, hits)
         messages = [
             {"role": "system", "content": prompt},
-            {"role": "user", "content": _user_block(question, hits)},
+            {"role": "user", "content": asked + chunks},
         ]
-        # The runbook text sits in the same message as the question, so it is counted apart.
-        runbook = sum(len(chunk_text(h)) for h in hits)
-        prompt_chars = {
-            "system": len(prompt),
-            "runbook": runbook,
-            "question": len(messages[1]["content"]) - runbook,
-        }
+        prompt_chars = {"system": len(prompt), "runbook": len(chunks), "question": len(asked)}
         checked = _ask(llm, messages, {h.chunk_id: chunk_text(h) for h in hits}, prompt_chars)
 
     # No question text in logs: it is free text written by a user.
