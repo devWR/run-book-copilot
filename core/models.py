@@ -1,3 +1,4 @@
+from collections.abc import Sequence
 from dataclasses import dataclass
 from typing import Any, Literal
 
@@ -42,6 +43,22 @@ class ToolCall:
     name: str
     # Raw JSON text as the model wrote it; the caller decides what to do with bad JSON.
     arguments: str
+
+
+def tool_call_message(content: str | None, calls: Sequence[ToolCall]) -> dict[str, Any]:
+    """The assistant message that asks for these calls, in wire shape."""
+    return {
+        "role": "assistant",
+        "content": content,
+        "tool_calls": [
+            {
+                "id": c.id,
+                "type": "function",
+                "function": {"name": c.name, "arguments": c.arguments},
+            }
+            for c in calls
+        ],
+    }
 
 
 @dataclass(frozen=True)

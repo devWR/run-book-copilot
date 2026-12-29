@@ -167,6 +167,16 @@ class AgentSettings(_Strict):
     max_tool_result_chars: int = Field(gt=0)
     connect_timeout_s: float = Field(gt=0)
     tool_timeout_s: float = Field(gt=0, default=30)
+    # The loop makes the first two tool calls itself, because the model always chose the same ones.
+    prefetch: bool = False
+    # Model calls those two took. They come off the limit, so a run cannot spend the saving.
+    prefetch_saved_calls: int = Field(ge=0, default=2)
+
+    @model_validator(mode="after")
+    def _calls_left_after_prefetch(self) -> "AgentSettings":
+        if self.prefetch and self.max_model_calls - self.prefetch_saved_calls < 2:
+            raise ValueError("max_model_calls minus prefetch_saved_calls must be at least 2")
+        return self
 
 
 class McpServerSettings(_Strict):

@@ -9,7 +9,7 @@ import openai
 from opentelemetry.trace import Span
 from pydantic import BaseModel, ValidationError
 
-from core.models import ToolCall, ToolReply
+from core.models import ToolCall, ToolReply, tool_call_message
 from core.settings import AzureOpenAISettings
 from core.tracing import (
     INPUT_MESSAGES,
@@ -344,14 +344,7 @@ class LlmClient:
             usage = getattr(completion, "usage", None)
             wire: dict[str, Any] = {"role": "assistant", "content": message.content}
             if calls:
-                wire["tool_calls"] = [
-                    {
-                        "id": c.id,
-                        "type": "function",
-                        "function": {"name": c.name, "arguments": c.arguments},
-                    }
-                    for c in calls
-                ]
+                wire = tool_call_message(message.content, calls)
             return ToolReply(
                 tool_calls=calls,
                 parsed=parsed,
