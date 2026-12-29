@@ -52,6 +52,7 @@ A run of `evals.gate` or `evals.agent_eval` with `--langfuse` is one experiment.
 - Scores are 0 or 1, or a share between them. A value that does not apply to a case is not sent.
 - A case that ended with an error has the text score `case_error`. An agent run with an error also gets `passed` 0, as in the run record. Its other scores are missing, so their averages leave it out.
 - An agent case that never ran, for example because its fault did not settle, has no trace. It appears only in the run record, so Langfuse can show a higher pass rate. The record then has `experiment_complete: false`. The run record is the official result.
+- **Runs with `--feedback --langfuse` lower "Eval scores".** They send the same score names with environment `eval`, and the widget averages by code version, so the feedback cases, which come from failures, are mixed with the normal cases of that commit. Add `--langfuse` to a feedback run only when that is acceptable. Without it, the run record still holds the result.
 - A gate run stopped with Ctrl+C leaves an experiment in Langfuse without a run record.
 
 ## Not on the dashboard

@@ -703,6 +703,7 @@ The rule in D32 still keeps 2000 hybrid. Counting the 2 borderline fails as corr
 - **Alternatives.** Langfuse's built-in judges and annotation queues: the judge would run outside `LlmClient` and need the Azure key in Langfuse. Reading every trace by hand: it shows nothing about whether a judge can be trusted. Questions made by a model: they repeat what the eval set covers.
 - **Why.**
   - The failure rate comes from the random group only. The flagged group is chosen because it looks bad.
+  - The random group exists only for traces newer than the last reviewed `collect`. A review takes most failures out of the older ones, so a second sample from them would give a rate that is too low.
   - The review is blind. The judge's verdict, the group and the reason a trace was picked stay hidden until the answer is stored.
   - Feedback cases stay out of the 40 and 15 gated cases, because the thresholds were measured on those (D54).
 - **Cost and data.** At most 25 `gpt-4o` calls per `collect`, normally at most 20. `collect` reads spans and `report` reads cost totals. Of the three commands only `review` writes to Langfuse, the scores `human_ok` and `judge_ok`. Trace text stays in `evals/output/`, which git ignores, until a person confirms a case. That file is public.
