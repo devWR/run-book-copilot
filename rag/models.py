@@ -3,7 +3,12 @@ from typing import Literal
 from pydantic import BaseModel
 
 RefusalReason = Literal[
-    "model_refused", "no_valid_citation", "no_documents", "invalid_model_output"
+    "model_refused",
+    "no_valid_citation",
+    "no_documents",
+    "invalid_model_output",
+    "blocked_question",
+    "blocked_content",
 ]
 
 # The cheap model gave no answer to use, or the call itself failed.
@@ -42,3 +47,5 @@ class ChatResult(BaseModel):
     answered_by: str | None = None
     # Why the cheap model's answer was not used. None without routing, or when it was used.
     escalated_because: EscalationReason | None = None
+    # Which guards acted on this request, by name.
+    guard_events: tuple[str, ...] = ()

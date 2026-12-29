@@ -3,7 +3,7 @@ import logging
 
 import anyio
 
-from adapters.azure.llm_client import ModelOutputError
+from adapters.azure.llm_client import ModelOutputError, PromptRejected
 from agent.loop import load_agent_prompt, prompt_version, run_agent
 from agent.tools import ToolOutcome
 from core.settings import AgentSettings
@@ -476,3 +476,20 @@ def test_a_failed_prefetch_leaves_the_whole_limit():
     result = run(FakeLlm(8, [*script, refusal]), box, prefetch_settings(prefetch_saved_calls=2))
     assert result.model_calls == 8
     assert [s.prefetched for s in result.steps[:3]] == [True, True, False]
+
+
+def test_a_rejected_prompt_ends_the_agent_run():
+    llm = FakeLlm(8, [tool_reply(metric_call(1)), PromptRejected("content_filter")])
+    result = run(llm)
+    assert result.stop_reason == "blocked"
+    assert result.answer.refusal_reason == "blocked_content"
+    assert result.guard_events == ("azure_filter",)
+    assert llm.calls == 2
+
+
+def test_a_rejected_prompt_in_the_final_call_is_blocked_too():
+    llm = FakeLlm(3, [tool_reply(metric_call(1)), PromptRejected("x")])
+    result = run(llm, cfg=settings(max_calls=2))
+    assert result.stop_reason == "blocked"
+    assert result.answer.refusal_reason == "blocked_content"
+    assert result.guard_events == ("azure_filter",)

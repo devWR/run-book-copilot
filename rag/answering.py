@@ -5,7 +5,7 @@ from typing import Literal
 import openai
 from opentelemetry import trace
 
-from adapters.azure.llm_client import LlmClient, ModelOutputError
+from adapters.azure.llm_client import LlmClient, ModelOutputError, PromptRejected
 from core.index import RerankError, VectorIndex
 from core.models import SearchHit
 from core.settings import ChatSearchSettings, SearchSettings
@@ -55,6 +55,7 @@ def answer_question(
     checked: CheckedAnswer
     answered_by: str | None = None
     escalated_because: EscalationReason | None = None
+    guard_events: tuple[str, ...] = ()
     if not hits:
         checked = refusal("no_documents")
     else:
@@ -68,6 +69,8 @@ def answer_question(
         checked, answered_by, escalated_because = _route(
             llm, messages, retrieved, prompt_chars, cheap_deployment
         )
+        if checked.refusal_reason == "blocked_content":
+            guard_events = ("azure_filter",)
 
     # No question text in logs: it is free text written by a user.
     logger.info(
@@ -84,6 +87,7 @@ def answer_question(
         rerank_failed=rerank_failed,
         answered_by=answered_by,
         escalated_because=escalated_because,
+        guard_events=guard_events,
     )
     # A fallback answer would outlive the short failure that caused it.
     if cache is not None and not rerank_failed:
@@ -144,7 +148,8 @@ def _route(
         logger.warning("the cheap model failed with %s; asking the normal one", type(e).__name__)
         reason = "cheap_model_failed"
     answered_by = cheap_deployment
-    if checked is None or reason is not None:
+    # The strong model would get the same prompt, and Azure would reject it again.
+    if checked is None or (reason is not None and reason != "blocked_content"):
         root.set_attribute("copilot.routing.escalated_because", reason)
         checked = _ask(llm, messages, retrieved, prompt_chars)
         answered_by = llm.chat_deployment
@@ -164,6 +169,8 @@ def _ask(
         try:
             answer = llm.chat_structured(messages, ModelAnswer, prompt_chars, deployment)
             return check_answer_traced(answer, retrieved)
+        except PromptRejected:
+            return refusal("blocked_content")
         except ModelOutputError:
             continue
     return refusal("invalid_model_output")

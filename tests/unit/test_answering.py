@@ -3,7 +3,7 @@ import logging
 import openai
 import pytest
 
-from adapters.azure.llm_client import CallLimitExceeded, ModelOutputError
+from adapters.azure.llm_client import CallLimitExceeded, ModelOutputError, PromptRejected
 from core.index import RerankError
 from core.models import Chunk, IndexedChunk
 from core.settings import ChatSearchSettings, SearchSettings
@@ -270,3 +270,19 @@ def test_routing_is_on_the_root_span(idx_two, prompt, spans):
     [root] = [s for s in spans.get_finished_spans() if s.name == "chat_request"]
     assert root.attributes["copilot.routing.answered_by"] == "strong"
     assert root.attributes["copilot.routing.escalated_because"] == "model_refused"
+
+
+def test_a_rejected_prompt_is_a_refusal_without_retry(idx_two, prompt):
+    llm = FakeLlm(max_calls=4, chat=[PromptRejected("content_filter"), GOOD_ANSWER])
+    r = answer_question("q", llm, idx_two, SEARCH, prompt)
+    assert r.answer.refusal_reason == "blocked_content" and not r.answer.answerable
+    assert llm.asked_deployments == ["strong"]
+    assert r.guard_events == ("azure_filter",)
+
+
+def test_a_rejected_prompt_does_not_go_to_the_second_model(idx_two, prompt):
+    llm = FakeLlm(max_calls=4, chat=[PromptRejected("content_filter"), GOOD_ANSWER])
+    r = answer_question("q", llm, idx_two, SEARCH, prompt, cheap_deployment="cheap")
+    assert llm.asked_deployments == ["cheap"]
+    assert r.answer.refusal_reason == "blocked_content"
+    assert r.guard_events == ("azure_filter",)

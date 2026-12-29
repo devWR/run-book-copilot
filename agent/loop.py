@@ -10,7 +10,7 @@ from typing import Any, Protocol
 
 from opentelemetry.trace import Span, StatusCode
 
-from adapters.azure.llm_client import ModelOutputError
+from adapters.azure.llm_client import ModelOutputError, PromptRejected
 from agent.evidence import RUNBOOK_TOOL, EvidenceStore, check_agent_answer
 from agent.limits import RunGuard, args_hash
 from agent.models import AgentResult, Step, StopReason
@@ -243,9 +243,13 @@ async def run_agent(
             guard.lower_call_limit(settings.prefetch_saved_calls)
     answer: CheckedAnswer | None = None
     stop: StopReason = "max_calls"
+    guard_events: tuple[str, ...] = ()
     while guard.can_call_with_tools():
         try:
             reply = llm.chat_with_tools(messages, toolbox.specs, ModelAnswer, dict(prompt_chars))
+        except PromptRejected:
+            answer, stop, guard_events = refusal("blocked_content"), "blocked", ("azure_filter",)
+            break
         except ModelOutputError:
             answer, stop = refusal("invalid_model_output"), "model_error"
             break
@@ -267,6 +271,8 @@ async def run_agent(
             final = llm.chat_with_tools(messages, None, ModelAnswer, dict(prompt_chars))
             guard.record_call(final.total_tokens)
             answer = check(final.parsed)
+        except PromptRejected:
+            answer, stop, guard_events = refusal("blocked_content"), "blocked", ("azure_filter",)
         except ModelOutputError:
             answer = refusal("invalid_model_output")
 
@@ -279,4 +285,5 @@ async def run_agent(
         model_calls=guard.calls,
         total_tokens=guard.tokens,
         wall_seconds=time.monotonic() - started,
+        guard_events=guard_events,
     )

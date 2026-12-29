@@ -4,7 +4,7 @@ import pytest
 from azure.core.exceptions import ResourceNotFoundError, ServiceRequestError
 from fastapi.testclient import TestClient
 
-from adapters.azure.llm_client import ModelOutputError
+from adapters.azure.llm_client import ModelOutputError, PromptRejected
 from api.app import _cache, app, get_cache, get_index, get_llm, get_prompt, get_settings
 from core.models import Chunk, IndexedChunk
 from core.settings import load_settings
@@ -193,3 +193,14 @@ def test_a_cached_answer_looks_the_same_to_the_caller(full_env):
         app.dependency_overrides = {}
     assert first.status_code == second.status_code == 200
     assert first.json() == second.json()
+
+
+def test_chat_returns_200_for_a_rejected_prompt(full_env):
+    llm = FakeLlm(3, chat=[PromptRejected("content_filter")])
+    try:
+        r = _client(llm, full_env).post("/chat", json={"question": "q"})
+    finally:
+        app.dependency_overrides = {}
+    assert r.status_code == 200
+    assert r.json()["refusal_reason"] == "blocked_content"
+    assert r.json()["answerable"] is False

@@ -4,7 +4,7 @@ from typing import Literal
 from core.usage import Usage
 from rag.models import CheckedAnswer
 
-StopReason = Literal["answered", "max_calls", "token_budget", "repeat", "model_error"]
+StopReason = Literal["answered", "max_calls", "token_budget", "repeat", "model_error", "blocked"]
 
 
 @dataclass(frozen=True)
@@ -35,3 +35,4 @@ class AgentResult:
     trace_id: str | None = None
     # None when the model client does not count tokens.
     usage: dict[str, Usage] | None = None
+    guard_events: tuple[str, ...] = ()
