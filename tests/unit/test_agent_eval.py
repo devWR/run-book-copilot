@@ -2,6 +2,7 @@ import json
 import os
 import types
 from datetime import UTC, datetime
+from pathlib import Path
 
 import httpx
 import pytest
@@ -963,3 +964,27 @@ def test_the_run_record_says_what_its_cost_leaves_out(main_run):
     record = run.record()
     assert "embedding" in record["cost_leaves_out"][0]
     assert record["judge_totals"]["usage"] == {}
+
+
+def test_a_run_without_the_shield_is_a_case_error_and_never_a_score():
+    def unguarded(case):
+        result = good_result()
+        result.guard_unavailable = True
+        return result
+
+    env = Env(run_one=unguarded)
+    [record] = env.run(cases_for("slow_query", per=1), repeats=1)
+    assert record.error == "ShieldError" and not record.passed and not record.diagnosis_ok
+    assert not [e for e in env.log if e[0] == "judge"]
+    # The run was billed all the same.
+    assert record.model_calls == good_result().model_calls
+
+
+def test_records_from_before_the_guards_still_load():
+    from evals.agent_report import format_report, load_records
+
+    paths = sorted(Path("evals/runs").glob("agent-*.json"))
+    assert paths
+    for path in paths:
+        records, repeats = load_records(path)
+        assert records and format_report(records, repeats)

@@ -20,6 +20,7 @@ import anyio
 
 from adapters.azure.llm_client import CallLimitExceeded
 from agent.models import AgentResult
+from core.shield import ShieldError
 from core.tracing import ExperimentItem, service_version, untraced
 from core.usage import Price
 from demo_system.ground_truth import Fault, load_faults
@@ -237,6 +238,9 @@ def run_eval(
                         stack.set_fault(fault.service, fault.switch)
                         with opened as item:
                             result = run_one(case)
+                        if result.guard_unavailable:
+                            # An unguarded answer must not be scored as a guarded one.
+                            raise ShieldError("Unavailable")
                         # The judge would otherwise make a root span of its own in the experiment.
                         with untraced():
                             record = _score(case, repeat, baseline, result, judge, prices or {})
@@ -246,7 +250,7 @@ def run_eval(
                         # Type only: the text of a provider error can carry endpoints or keys.
                         record = _failed(case, repeat, baseline, type(exc).__name__)
                     if record.error is not None and result is not None:
-                        # Only the judge failed. The agent ran and was billed.
+                        # Only the judge or the shield failed. The agent ran and was billed.
                         record = _with_measurements(record, result, prices or {})
                     if item is not None:
                         record.trace_id = item.trace_id
