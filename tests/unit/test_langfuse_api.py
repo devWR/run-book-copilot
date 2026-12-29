@@ -315,3 +315,22 @@ def test_a_score_sends_its_environment():
     client, server = api(httpx.Response(202, json={}))
     client.send_scores([Score("s1", "t1", "o1", "n", 1.0, environment="dev")])
     assert server.bodies()[0][0]["environment"] == "dev"
+
+
+def test_long_metadata_is_requested_in_full_and_filters_follow_every_page(fake_time):
+    client, server = api(page("a", cursor="c1"), page("b"))
+    client.list_spans(start=START, end=END, trace_id="t1", name="chat_request")
+    for request in server.requests:
+        params = request.url.params
+        assert params["expandMetadata"] == (
+            "attributes.copilot.citations,attributes.gen_ai.retrieval.documents"
+        )
+        assert params["name"] == "chat_request"
+        assert params["traceId"] == "t1"
+    assert server.requests[1].url.params["cursor"] == "c1"
+
+
+def test_name_is_left_out_when_not_given(fake_time):
+    client, server = api(page("a"))
+    client.list_spans(start=START, end=END)
+    assert "name" not in server.requests[0].url.params

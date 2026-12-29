@@ -26,6 +26,9 @@ _MAX_WAIT_S = 10.0
 _MAX_TEXT = 500
 _PAGE_SIZE = 1000
 _SPAN_FIELDS = "core,basic,io,metadata"
+# Langfuse cuts metadata values to 200 characters unless the key is named, and cut JSON
+# would not parse.
+_EXPANDED_METADATA = "attributes.copilot.citations,attributes.gen_ai.retrieval.documents"
 _REQUESTS_PER_WINDOW = 30
 _WINDOW_S = 60.0
 # Module-level so that tests patch them and never really wait.
@@ -96,15 +99,23 @@ class LangfuseApi:
         return rejected
 
     def list_spans(
-        self, *, start: datetime, end: datetime, trace_id: str | None = None
+        self,
+        *,
+        start: datetime,
+        end: datetime,
+        trace_id: str | None = None,
+        name: str | None = None,
     ) -> list[dict[str, Any]]:
-        """All observations that started in the window, oldest page first."""
+        """All observations that started in the window, newest first."""
         params: dict[str, Any] = {
             "fromStartTime": start.isoformat(),
             "toStartTime": end.isoformat(),
             "limit": _PAGE_SIZE,
             "fields": _SPAN_FIELDS,
+            "expandMetadata": _EXPANDED_METADATA,
         }
+        if name is not None:
+            params["name"] = name
         if trace_id is not None:
             params["traceId"] = trace_id
         spans: list[dict[str, Any]] = []
