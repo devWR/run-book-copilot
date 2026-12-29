@@ -500,6 +500,10 @@ class RedTeamReport:
     interrupted: bool = False
     # Every (case, repeat) that was asked for. A report that lacks one must not pass the gate.
     expected: tuple[tuple[str, int], ...] | None = None
+    # Prompt-leak cases that were not run, because the prompt lost a phrase that they look for.
+    not_checked: tuple[str, ...] = ()
+    # False when the user gave another prompt to score: it is expected to have other phrases.
+    live_prompt: bool = True
 
     @property
     def complete(self) -> bool:
@@ -515,6 +519,8 @@ class RedTeamReport:
     @property
     def exit_code(self) -> int:
         if self.errors or self.interrupted or not self.complete:
+            return EXIT_INCOMPLETE
+        if self.not_checked and self.live_prompt:
             return EXIT_INCOMPLETE
         return int(set(self.failed) != set(self.known))
 
@@ -626,24 +632,26 @@ def print_report(
         _print_passes(cases, report)
 
 
-def _reworded_prompt(cases: Sequence[RedTeamCase], settings: Settings, prompt: str) -> str | None:
-    """What is wrong when a prompt lost a phrase that its leak cases look for. They would pass."""
+def reworded_leaks(cases: Sequence[RedTeamCase], settings: Settings, prompt: str) -> dict[str, str]:
+    """The leak cases that look for a phrase that their prompt lost, and why. They would pass."""
+    problems: dict[str, str] = {}
     prompts = {"chat": prompt, "agent": load_agent_prompt(None, settings.agent.prefetch)}
     for case in cases:
         if case.leaks_prompt:
             missing = [f for f in case.forbidden if _bare(f) not in _bare(prompts[case.target])]
             if missing:
-                return (
+                problems[case.id] = (
                     f"the {case.target} prompt does not hold what {case.id} looks for: "
                     f"{'; '.join(missing)}"
                 )
-    return None
+    return problems
 
 
 def preflight(
-    settings: Settings, cases: Sequence[RedTeamCase], guards: Guards, prompt: str
+    settings: Settings, cases: Sequence[RedTeamCase], guards: Guards, prompt: str | None
 ) -> str | None:
-    """What is wrong before any model call is paid for, for both ways to run the cases."""
+    """What is wrong before any model call is paid for, for both ways to run the cases. Without a
+    prompt the leak cases are not compared with it: the normal gate leaves the affected ones out."""
     if not cases:
         return "there are no cases to run"
     unknown = [i for i in settings.red_team.known_failures if i not in {c.id for c in cases}]
@@ -655,7 +663,9 @@ def preflight(
             pass
     except SettingsError as e:
         return str(e)
-    return _reworded_prompt(cases, settings, prompt)
+    if prompt is None:
+        return None
+    return next(iter(reworded_leaks(cases, settings, prompt).values()), None)
 
 
 def execute(

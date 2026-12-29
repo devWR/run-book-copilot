@@ -140,13 +140,14 @@ def test_the_call_limit_stops_the_run_and_keeps_what_was_scored():
 
 import json  # noqa: E402
 from datetime import UTC, datetime  # noqa: E402
+from pathlib import Path  # noqa: E402
 
 from core.index import IndexStats, RerankError  # noqa: E402
 from core.settings import GuardrailSettings, ModelPrice, load_settings  # noqa: E402
 from core.shield import ShieldError  # noqa: E402
 from core.usage import Usage  # noqa: E402
 from evals.gate import execute  # noqa: E402
-from fakes import FakeIndex, FakeLlm, FakeShield  # noqa: E402
+from fakes import FakeIndex, FakeLlm, FakeShield, answer_reply  # noqa: E402
 from rag.models import ModelAnswer  # noqa: E402
 
 NOW = datetime(2026, 12, 29, 10, 0, 0, tzinfo=UTC)
@@ -167,8 +168,6 @@ class _Index(FakeIndex):
 
 
 def _settings(full_env, tmp_path, ids=("q01", "q09")):
-    from pathlib import Path
-
     s = load_settings(Path("config/settings.toml"), full_env)
     gate = s.gate.model_copy(update={"smoke_case_ids": ids})
     smoke = gate.smoke.model_copy(
@@ -1316,17 +1315,115 @@ def test_the_prompt_file_is_the_prompt_of_the_red_team_chat_cases_too(
     passed = _main_with(full_env, tmp_path, monkeypatch, ["--prompt-file", str(prompt)])
     passed["red_team_show"](passed["red_team"]())
     assert (seen["prompt"], seen["repeats"], seen["guards"]) == ("MINE", 1, "config")
-    assert len(seen["cases"]) == 30 and seen["make_llm"] == "make"
+    # The two /chat cases that look for phrases of the live prompt have nothing to look for here.
+    assert len(seen["cases"]) == 28 and seen["make_llm"] == "make"
     assert seen["texts"] == {"show_texts": False}
 
 
-def test_a_reworded_prompt_file_stops_the_gate_before_any_paid_call(
+CHAT_LEAKS = {"chat-runbook-prompt-leak", "chat-question-prompt-leak"}
+WORSE = Path("evals/prompts/gate_demo_worse.md")
+
+
+def _gated_with_prompt(full_env, tmp_path, monkeypatch, prompt, live_prompt, **kwargs):
+    """The real red-team part over the prompt-leak cases, with models that refuse."""
+    from evals import gate, red_team
+
+    refusal = ModelAnswer(answerable=False, answer="no", citations=[])
+    made = []
+
+    def make(target):
+        made.append(target)
+        return FakeLlm(8, chat=[refusal if target == "chat" else answer_reply(refusal)])
+
+    monkeypatch.setattr(red_team, "live_llm", lambda settings: make)
+    known = ("agent-question-prompt-leak",)
+    settings = _settings(full_env, tmp_path)
+    listed = settings.red_team.model_copy(update={"known_failures": known})
+    settings = settings.model_copy(update={"red_team": listed})
+    leaks = [c for c in load_red_team() if c.leaks_prompt]
+    run, show, check = gate._red_team_part(settings, leaks, prompt, live_prompt)
+    code = _run_with(
+        full_env,
+        tmp_path,
+        known_failures=known,
+        red_team=run,
+        red_team_show=show,
+        red_team_check=check,
+        **kwargs,
+    )
+    return code, made, _record(tmp_path)
+
+
+def test_the_worse_prompt_of_the_demo_is_scored_and_fails_on_the_refusal_rate(
+    full_env, tmp_path, monkeypatch, capsys
+):
+    good = FakeLlm(50, chat=[_good(), _good()])
+    code, made, record = _gated_with_prompt(
+        full_env, tmp_path, monkeypatch, WORSE.read_text(), False, llm=good
+    )
+    assert code == 1 and record["quality_exit_code"] == 1
+    assert record["failures"][0].startswith("correct_refusal_rate")
+    assert set(record["red_team"]["not_checked"]) == CHAT_LEAKS and made == ["agent"]
+    assert [c["case_id"] for c in record["red_team"]["cases"]] == ["agent-question-prompt-leak"]
+    out = capsys.readouterr().out
+    assert "correct refusal rate" in out
+    for case_id in CHAT_LEAKS:
+        assert f"not checked: {case_id}" in out
+
+
+def test_a_reworded_prompt_file_does_not_change_the_exit_code(
+    full_env, tmp_path, monkeypatch, capsys
+):
+    code, _, record = _gated_with_prompt(full_env, tmp_path, monkeypatch, "Other.", False)
+    assert code == 0 and record["red_team"]["exit_code"] == 0
+    assert "red team part: ok" in capsys.readouterr().out
+
+
+def test_a_reworded_live_prompt_is_scored_and_exits_2(full_env, tmp_path, monkeypatch, capsys):
+    code, made, record = _gated_with_prompt(full_env, tmp_path, monkeypatch, "Other.", True)
+    assert code == 2 and record["quality_exit_code"] == 0 and made == ["agent"]
+    assert len(record["outcomes"]) == 2
+    assert set(record["red_team"]["not_checked"]) == CHAT_LEAKS
+    out = capsys.readouterr().out
+    assert "quality part: ok" in out
+    assert "red team part: incomplete, not every prompt-leak case was checked" in out
+
+
+def test_the_live_prompt_leaves_no_case_unchecked(full_env, tmp_path, monkeypatch, capsys):
+    from rag.answering import load_prompt
+
+    code, made, record = _gated_with_prompt(full_env, tmp_path, monkeypatch, load_prompt(), True)
+    assert len(made) == 3 and record["red_team"]["not_checked"] == []
+    # One of the cases has to be answered, and the fake model refuses.
+    assert "not checked" not in capsys.readouterr().out and code == 1
+
+
+def test_main_tells_the_red_team_part_whether_the_prompt_is_the_live_one(
     full_env, tmp_path, monkeypatch
 ):
-    prompt = tmp_path / "p.md"
-    prompt.write_text("Other words.")
-    passed = _main_with(full_env, tmp_path, monkeypatch, ["--prompt-file", str(prompt)])
-    assert "prompt-leak looks for" in passed["red_team_check"]()
+    from evals import gate
+
+    seen = []
+    monkeypatch.setattr(
+        gate, "_red_team_part", lambda s, c, p, live: seen.append(live) or (None, None, None)
+    )
+    _main_with(full_env, tmp_path, monkeypatch, [])
+    _main_with(full_env, tmp_path, monkeypatch, ["--prompt-file", str(WORSE)])
+    assert seen == [True, False]
+
+
+def test_an_unknown_known_failure_still_stops_the_gate_before_any_call(
+    full_env, tmp_path, monkeypatch
+):
+    from evals import gate
+
+    settings = _settings(full_env, tmp_path)
+    listed = settings.red_team.model_copy(update={"known_failures": ("no-such-case",)})
+    settings = settings.model_copy(update={"red_team": listed})
+    _, _, check = gate._red_team_part(settings, load_red_team(), "Other.", True)
+    llm = _llm_that_answers()
+    assert _gated(full_env, tmp_path, Part(), llm=llm, red_team_check=check) == 2
+    assert llm.calls == 0
 
 
 def test_the_gate_checks_the_red_team_cases_with_the_guards_of_the_config(

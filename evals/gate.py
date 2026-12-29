@@ -9,6 +9,10 @@ The smoke and the full run also run the 30 red-team cases once each, after the n
 the guard switches of the config. That adds about 5 minutes and under $0.30 to a run. A new
 red-team failure gives exit code 1, and a case on `red_team.known_failures` does not. `--feedback`
 leaves them out. The quality scores and the thresholds are the same as without them.
+
+A prompt-leak case looks for phrases of the prompt. When the prompt lost one, the case is not run
+and is named as not checked. With the live prompt the exit code is then 2, with `--prompt-file` it
+is not affected.
 """
 
 import argparse
@@ -19,7 +23,7 @@ import sys
 import time
 from collections.abc import Callable, Sequence
 from contextlib import AbstractContextManager, nullcontext
-from dataclasses import asdict, dataclass
+from dataclasses import asdict, dataclass, replace
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
@@ -299,6 +303,7 @@ def _red_team_entry(
         ],
         "failed": [] if report is None else report.failed,
         "known": [] if report is None else report.known,
+        "not_checked": [] if report is None else list(report.not_checked),
         "interrupted": False if report is None else report.interrupted,
         "totals": None if report is None else cost_entry(report.usage, settings.pricing.models),
         "error": error,
@@ -313,10 +318,14 @@ def _print_red_team(settings: Settings, entry: dict[str, Any]) -> None:
         if case_id in ran and case_id not in entry["failed"]:
             # Only a note: a repeat that did not run says nothing about the case.
             print(f"known failure {case_id} passed in this run; take it off the known failures")
+    for case_id in entry["not_checked"]:
+        print(f"not checked: {case_id}, the prompt does not hold the phrases that it looks for")
     if entry["error"] is not None:
         print(f"red team part: incomplete, it raised {entry['error']}")
     elif entry["exit_code"] == EXIT_INCOMPLETE:
-        print("red team part: incomplete")
+        # With another reason too, the report above names it.
+        why = ", not every prompt-leak case was checked" if entry["not_checked"] else ""
+        print(f"red team part: incomplete{why}")
     else:
         new = [i for i in entry["failed"] if i not in entry["known"]]
         verdict = f"FAIL, new failures: {', '.join(new)}" if new else "ok"
@@ -644,28 +653,34 @@ def _run_red_team(guards: Any, prompt_text: str, prompt_source: str) -> int:
 
 
 def _red_team_part(
-    settings: Settings, cases: "Sequence[RedTeamCase]", prompt_text: str
+    settings: Settings, cases: "Sequence[RedTeamCase]", prompt_text: str, live_prompt: bool
 ) -> tuple[
     Callable[[], "RedTeamReport"], Callable[["RedTeamReport"], None], Callable[[], str | None]
 ]:
-    """The run and the check of the red-team cases, with the prompt that the quality cases use."""
+    """The run and the check of the red-team cases, with the prompt that the quality cases use.
+
+    A reworded prompt does not stop the gate: the quality scores are what such a run is for."""
     from evals import red_team
 
+    reworded = red_team.reworded_leaks(cases, settings, prompt_text)
+    checked = [c for c in cases if c.id not in reworded]
+
     def check() -> str | None:
-        return red_team.preflight(settings, cases, "config", prompt_text)
+        return red_team.preflight(settings, cases, "config", None)
 
     def run() -> "RedTeamReport":
-        return red_team.run_red_team(
-            cases,
+        report = red_team.run_red_team(
+            checked,
             1,
             "config",
             settings=settings,
             prompt=prompt_text,
             make_llm=red_team.live_llm(settings),
         )
+        return replace(report, not_checked=tuple(reworded), live_prompt=live_prompt)
 
     def show(report: "RedTeamReport") -> None:
-        red_team.print_report(cases, 1, report, show_texts=False)
+        red_team.print_report(checked, 1, report, show_texts=False)
 
     return run, show, check
 
@@ -697,7 +712,7 @@ def _run(
         # First, or the in-process MCP servers turn on INFO logs, and the HTTP client logs the
         # endpoint.
         logging.basicConfig(level="WARNING")
-        red_team_part = _red_team_part(settings, cases, prompt_text)
+        red_team_part = _red_team_part(settings, cases, prompt_text, args.prompt_file is None)
     sdk = build_sdk_client(settings.azure_openai)
     gate = settings.gate
     judge = settings.eval.judge_deployment
