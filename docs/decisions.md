@@ -90,7 +90,7 @@ Status values:
 - **Alternatives.** Self-host Langfuse. It needs several services and about a day of setup. Add Azure Monitor as a second exporter.
 - **Why.** Cloud is ready in minutes. You already know Azure Monitor from your work, so it adds little learning. Sending to two places doubles the setup.
 - **Keep in mind.** Instrument with OpenTelemetry once, so adding another exporter later is one change.
-- **Status.** Verify the free plan's monthly usage limit after the first eval run. Move to self-hosting only if it is too small.
+- **Status.** Decided. The free plan has 50,000 units a month and shows 30 days of data. A smoke gate run uses about 150 units and a full agent eval about 1,400 (D61), so it is large enough.
 
 ---
 
@@ -249,7 +249,7 @@ Each scenario has a root cause in one service and a symptom the user reports.
   - Sampling is 100%, because the volume is tiny.
 - **Alternatives.** Many tags per trace, such as eval run id and environment per trace. Rejected because production systems keep attributes few and stable.
 - **Why.** The design copies how real teams run services. A version on every trace ties a score change to the code change that caused it.
-- **Status.** Verify the current OpenTelemetry name of the environment attribute and the Langfuse dataset-run calls in the SDK docs.
+- **Status.** Built in milestone 6 (D60, D61), with three changes: the environment attribute is `deployment.environment.name`, eval runs are experiments made from span attributes and not dataset runs, and the cost view excludes environment `eval` instead of showing only `prod`.
 
 ---
 
@@ -654,6 +654,49 @@ The rule in D32 still keeps 2000 hybrid. Counting the 2 borderline fails as corr
   - `lgtm` and `postgres` default to 1 replica (`stateMinReplicas`), against the D9 default of 0: a Postgres that restarts empty while `orders` keeps running makes every query fail, and the demo would show a fault nobody set. Set it to 0 when not in use.
 - **Status.** Verify. Unverified: OTLP through ingress with scale to zero (D9), `additionalPortMappings` on `lgtm`, Key Vault references on the first deploy, `az acr build` with the shared `.dockerignore`, prices. List in `infra/README.md`.
 
+## Milestone 6: observability
+
+### D60. Tracing with plain OpenTelemetry, off by default
+- **Decision.** `core/tracing.py` sets up OpenTelemetry and is the only file with Langfuse-specific names. Only entry points turn tracing on, and only when the `OTEL_EXPORTER_OTLP_TRACES_*` variables are set. The trace continues inside both MCP servers. Spans, logs and errors hold the exception type, never its message.
+- **Alternatives.** The Langfuse SDK. It is less code, but it ties every module to one vendor.
+- **Why.** Another backend is a change of endpoint. An answer never depends on the trace backend being up.
+- **Measured.** Azure list prices for `swedencentral` on 2026-12-29, in USD per 1M tokens: `gpt-4.1-mini` 0.40 input, 0.10 cached input, 1.60 output; `text-embedding-ada-002` 0.10. Langfuse's cost matched a hand calculation.
+
+| Per question | `/chat` (10 questions, commit `c732660`) | Agent (9 runs over faults 1 to 5, commit `762ceca`) |
+|---|---|---|
+| Cost, mean | $0.0006 | $0.0039 ($0.0022 to $0.0048) |
+| Latency, mean | 2.7 s (median 2.4 s) | 14.0 s |
+| Input tokens | 1,096, of which 269 cached | 11,248, of which 5,902 cached |
+| Output tokens | 138 | 722 |
+
+| Share of input tokens (estimate) | `/chat` | Agent |
+|---|---|---|
+| Runbook text | 59.7% | 23.7% |
+| System prompt | 22.8% | 25.2% |
+| Response schema | 15.1% | 8.3% |
+| Question | 2.4% | 0.8% |
+| Tool definitions | none | 31.8% |
+| Telemetry results | none | 6.2% |
+| Earlier assistant messages | none | 4.0% |
+
+- **Keep in mind.** The samples are small, and the agent runs were not scored. 2 of the 9 agent runs hit the 8-call limit.
+- **Status.** Decided.
+
+### D61. Eval runs are Langfuse experiments, on request
+- **Decision.** `--langfuse` on `evals.gate` and `evals.agent_eval` sends the run as an experiment: one trace per case, with its scores attached, always in environment `eval`. Without the flag nothing is sent. The run records in `evals/runs/` stay the official results. After the access check, a Langfuse failure never changes a score or an exit code.
+- **What a live trial settled.**
+  - Span attributes alone make an experiment. No dataset has to be uploaded, so there is no dataset sync.
+  - Two repeats of a case can share one item id, and the UI shows both.
+  - Averages per experiment work only if each score names the root span as well as the trace.
+- **Alternatives.** The Langfuse SDK's dataset runs. Reading results back from Langfuse: rejected, because the free plan shows 30 days only.
+- **Checked on 2026-12-29.** For two gate runs and one agent run, every average in Langfuse matches the run record to 3 decimals. A gate run without the flag added no span, score or experiment. A smoke gate run used 151 units and an agent eval of one fault 282.
+- **The demo.** The worse prompt from D55 lowered correct refusals from 1.000 to 0.333. That run ended with exit code 2, because Azure AI Search timed out on one case, so its scores are not official.
+- **Keep in mind.**
+  - An agent run that ends with an error gets `passed` 0 in Langfuse, as in the run record.
+  - The agent eval of `slow_handler` passed 1 of 6 runs, with the same agent prompt that passed 0 of 6 in D56. D50 stays unmet.
+  - The dashboard is a file, `docs/dashboard.json`, with its limits in `docs/dashboard.md`.
+- **Status.** Decided.
+
 ## Open items
 
 These were not decided. Decide them while you build.
@@ -669,10 +712,10 @@ These were not decided. Decide them while you build.
 These came from memory or older docs. Check them before you rely on them.
 
 - Azure AI Search Free tier limits, and vector plus keyword fields on that tier. Verified in milestone 1 (D7, D25).
-- Langfuse free plan monthly usage limit, and the dataset-run SDK calls.
+- Langfuse free plan monthly usage limit. Verified in milestone 6 (D8). The dataset-run SDK calls are not used (D61).
 - Container Apps pricing and free allowance.
 - Whether OTLP over Container Apps ingress works with scale to zero.
-- Current prices of `gpt-4.1-mini`, `gpt-4o` and `text-embedding-ada-002`, and whether Batch deployments are cheaper for big eval runs.
-- The current OpenTelemetry attribute name for the environment.
+- Current price of `gpt-4o` (`gpt-4.1-mini` and `text-embedding-ada-002` are in D60), and whether Batch deployments are cheaper for big eval runs.
+- The current OpenTelemetry attribute name for the environment. Verified in milestone 6: `deployment.environment.name`.
 - Current features of RAGAS and DeepEval.
 - Whether `gpt-6.1-sol` exists in your catalog. It is not needed now.

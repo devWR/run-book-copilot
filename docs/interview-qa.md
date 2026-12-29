@@ -114,9 +114,10 @@ Every model call goes through my own `LlmClient`, which counts calls and stops a
 
 **20. How do you monitor an LLM application?**
 Draft: One trace per question. Spans cover retrieval, each model call, each tool call and the citation check. I record tokens, cost and latency per span. Resource attributes are the service name, the version and the environment. The per-request attribute is the session id. Everything else is span data. I keep 100% of traces because volume is small. A bigger system would sample.
+One dashboard shows cost per answer, latency, tokens, errors and eval scores. Eval runs go to the same tool as experiments, in their own environment, so they never distort the cost of real answers. I can put two runs side by side and see which case got worse (D61).
 
 **21. What drove your cost?**
-Draft: Fill in with real numbers. My expectation before building: input tokens from tool results, because logs and traces are large. The control is to cap and summarise results in the MCP server.
+Draft: Input tokens, but not the ones I expected. I expected tool results, because logs and traces are large. An agent question costs about $0.0039 and a `/chat` question about $0.0006. In the agent, telemetry results are only 6% of the input, because the MCP server caps and summarises them. The largest parts are the tool definitions (32%), the system prompt (25%) and runbook text (24%), because each of about 6 model calls sends them again. About half of the agent's input is cached, at a quarter of the price. In `/chat`, runbook text is 60%. So the next saving would be shorter tool definitions or fewer calls, not smaller results. The samples are small: 9 agent runs and 10 questions (D60).
 
 **22. How did you control a 50 USD budget?**
 Draft: An Azure budget only sends alerts. It does not stop spending. So I used four brakes: budget alerts, a call counter in `LlmClient`, moderate tokens-per-minute limits and a cost check after each milestone. Quota is a speed limit, not a spending limit.
@@ -179,7 +180,7 @@ Collect these during the project. Use them in your answers.
 - Gate baselines (milestone 5a): in `decisions.md` D54, and the break-it numbers in D55.
 - Judge agreement rate on the held-out answers: 89% (16 of 18), kappa 0.00 because of one human class. Tuning split 100% on 8. Done in milestone 5b: `docs/judge-calibration.md`, D58.
 - Agent diagnosis score, runs passed out of 6 per fault (first run, then after the reverted prompt change): `slow_handler` 0 and 1, `payment_errors` 5 and 2, `slow_query` 2 and 3, `fraud_cache_leak` 2 and 0, `connection_hold` 5 and 2. Faults passing: 2 of 5, then 0 of 5. D50 is not met (D56, D57).
-- Tokens per agent run: about 11,800 (first run) and 12,300 (fix run) on average, 6.0 model calls. Cost and the tool-result share are not measured.
+- Tokens per agent run: about 11,800 (first run) and 12,300 (fix run) on average, 6.0 model calls. Cost and input shares, measured later on 9 runs: question 21 and D60.
 - Cold start time and the time until telemetry is useful.
 - How often each agent limit ended a run: the 8-call limit ended 7 of 30 runs (first run) and 8 of 30 (fix run). One run ended on invalid model output. No other limit was hit.
 - Total spend per milestone against the 50 USD budget.

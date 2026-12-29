@@ -186,7 +186,7 @@ Add `--langfuse` to `evals.gate` or `evals.agent_eval` to send the run as an exp
 - After that, a Langfuse failure never changes a score or an exit code. The output and the run record say when the experiment is incomplete.
 - The run record in `evals/runs/` stays the official result. It holds the experiment name and the trace ids.
 
-`docs/dashboard.md` defines the dashboard with cost per answer and eval scores.
+`docs/dashboard.json` is a dashboard with cost per answer and eval scores that you can import. `docs/dashboard.md` has the steps and explains each widget.
 
 ## Repository layout
 
@@ -237,7 +237,7 @@ mcp_servers/        MCP servers, each its own package
   live_check.py      calls the tools against the demo system for one fault
 scripts/import_public_docs.py  re-downloads docs/public from GitHub at pinned commits
 infra/               Bicep for the Azure resources (see "Deploying the infrastructure")
-docs/                design notes: decisions.md, interview-qa.md and dashboard.md
+docs/                design notes: decisions.md, interview-qa.md, dashboard.md and dashboard.json
 tests/unit/          pytest suite; runs with fakes, no Azure needed
 tests/hooks/         tests for the Claude Code hook
 .claude/             Claude Code settings, a hook that blocks reading secret files, project skills
