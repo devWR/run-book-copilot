@@ -141,9 +141,6 @@ async def run_agent(
     prefetch = settings.prefetch and _can_prefetch(
         [spec["function"]["name"] for spec in toolbox.specs]
     )
-    if prefetch:
-        calls = settings.max_model_calls - settings.prefetch_saved_calls
-        settings = settings.model_copy(update={"max_model_calls": calls})
     guard = RunGuard(settings)
     store = EvidenceStore()
     steps: list[Step] = []
@@ -161,7 +158,7 @@ async def run_agent(
         category = "runbook" if call.name == RUNBOOK_TOOL else "telemetry"
         add_message(category, _tool_message(call.id, text, cite, error))
 
-    async def run_tools(reply: ToolReply[ModelAnswer]) -> bool:
+    async def run_tools(reply: ToolReply[ModelAnswer], prefetched: bool = False) -> bool:
         """Runs one assistant turn's calls. True when a repeat ended the run."""
         ended = False
         for call in reply.tool_calls:
@@ -214,6 +211,7 @@ async def run_agent(
                     skipped,
                     cite,
                     model_call=guard.calls,
+                    prefetched=prefetched,
                 )
                 _record_result(current, text, truncated=truncated, cite=cite, error=error)
             add_tool_message(call, text, cite, error or skipped)
@@ -239,7 +237,10 @@ async def run_agent(
         # A failed one stays visible as an error, and the model may make that call again.
         first = _first_calls(question)
         add_message("assistant", first.message)
-        await run_tools(first)
+        await run_tools(first, prefetched=True)
+        if not any(s.error for s in steps):
+            # After a failure the model may need the calls to fetch it again.
+            guard.lower_call_limit(settings.prefetch_saved_calls)
     answer: CheckedAnswer | None = None
     stop: StopReason = "max_calls"
     while guard.can_call_with_tools():

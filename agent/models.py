@@ -19,6 +19,8 @@ class Step:
     cite: str | None
     # Which model call asked for the tool, counted from 1.
     model_call: int = 0
+    # The loop made this call by itself, so it says nothing about what the model chose.
+    prefetched: bool = False
 
 
 @dataclass

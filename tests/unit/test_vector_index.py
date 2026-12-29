@@ -177,3 +177,30 @@ def test_the_schema_names_the_configuration_that_queries_use():
     _reranking_index(stub).search_reranked("q", [0.0] * 3, 3)
     names = [c.name for c in schema.semantic_search.configurations]
     assert names == [stub.calls[0]["semantic_configuration_name"]]
+
+
+def test_the_score_of_a_reranked_chunk_is_the_rankers():
+    row = {
+        "chunk_id": "a",
+        "document_id": "a.md",
+        "heading_path": "A",
+        "content": "text",
+        "context": "",
+        "@search.score": 0.016,
+        "@search.reranker_score": 2.7,
+    }
+
+    class Rows:
+        def search(self, **kwargs):
+            return [row]
+
+    index = _reranking_index(Rows())
+    assert index.search_reranked("q", [0.0] * 3, 3)[0].score == 2.7
+    assert index.search("q", [0.0] * 3, 3, "hybrid")[0].score == 0.016
+
+
+def test_a_slow_ranker_does_not_hold_up_the_answer():
+    stub = _StubSearchClient()
+    _reranking_index(stub).search_reranked("q", [0.0] * 3, 3)
+    [call] = stub.calls
+    assert call["read_timeout"] == 3 and call["retry_total"] == 1

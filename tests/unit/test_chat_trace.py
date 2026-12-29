@@ -78,6 +78,7 @@ def _row(score: float = 0.9) -> dict:
         "content": CHUNK,
         "context": "",
         "@search.score": score,
+        "@search.reranker_score": score,
     }
 
 

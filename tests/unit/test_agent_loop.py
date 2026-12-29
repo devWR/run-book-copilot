@@ -467,3 +467,12 @@ def test_the_prefetch_prompt_needs_both_tools():
     assert "already made for you" not in load_agent_prompt(both, prefetch=False)
     assert load_agent_prompt(["query_metrics"], prefetch=True) == load_agent_prompt()
     assert load_agent_prompt(["search_runbooks"], True) == load_agent_prompt(["search_runbooks"])
+
+
+def test_a_failed_prefetch_leaves_the_whole_limit():
+    box = full_box({"list_services": ToolOutcome("the backend is down", True)})
+    script = [tool_reply(metric_call(i)) for i in range(1, 8)]
+    refusal = answer_reply(ModelAnswer(answerable=False, answer="x", citations=[]))
+    result = run(FakeLlm(8, [*script, refusal]), box, prefetch_settings(prefetch_saved_calls=2))
+    assert result.model_calls == 8
+    assert [s.prefetched for s in result.steps[:3]] == [True, True, False]

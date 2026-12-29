@@ -12,8 +12,8 @@ from evals.agent_scoring import (
 from rag.models import CheckedAnswer, Citation
 
 
-def step(tool, server, *, error=False, skipped=False, cite=None, n=1):
-    return Step(n, tool, server, "h", 10, error, skipped, cite)
+def step(tool, server, *, error=False, skipped=False, cite=None, n=1, prefetched=False):
+    return Step(n, tool, server, "h", 10, error, skipped, cite, prefetched=prefetched)
 
 
 def checked(*cites: str, answerable=True) -> CheckedAnswer:
@@ -121,3 +121,15 @@ def test_milestone_needs_three_faults_each_with_two_cases_passing_both_repeats()
     assert milestone_met({"a": True, "b": True, "c": True, "d": False, "e": False})
     one_case = {("x", "a"): [True, True], ("x", "b"): [False, True], ("x", "c"): [True, False]}
     assert fault_results(one_case, repeats=2) == {"x": False}
+
+
+def test_prefetched_calls_give_no_credit_for_choosing_tools():
+    first = [
+        step("list_services", "telemetry", prefetched=True),
+        step("search_runbooks", "runbook_search", prefetched=True),
+    ]
+    expect = ["list_services", "search_runbooks", "query_metrics", "get_trace"]
+    idle = tool_choice(first, expect)
+    assert idle.fraction == 0.0 and not idle.both_servers
+    used = tool_choice([*first, step("query_metrics", "telemetry")], expect)
+    assert used.fraction == 0.5 and used.both_servers

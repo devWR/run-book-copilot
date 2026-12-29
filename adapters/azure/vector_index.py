@@ -53,6 +53,7 @@ class AzureVectorIndex:
         credential = AzureKeyCredential(settings.api_key.get_secret_value())
         self._name = settings.index_name
         self._vector_candidates = settings.vector_candidates
+        self._rerank_timeout_s = settings.rerank_timeout_s
         self._dimensions = embedding_dimensions
         self._index_client = SearchIndexClient(settings.endpoint, credential)
         self._search_client = SearchClient(settings.endpoint, settings.index_name, credential)
@@ -147,6 +148,10 @@ class AzureVectorIndex:
             "semantic_configuration_name": _SEMANTIC,
             # The default returns results in the old order when the ranker fails, without an error.
             "semantic_error_mode": "fail",
+            # The plain search is waiting, so do not sit through the SDK's ten retries. Azure's own
+            # maximum wait cannot be combined with "fail".
+            "read_timeout": self._rerank_timeout_s,
+            "retry_total": 1,
         }
         try:
             return self._search(text, vector, k, "hybrid", options)
@@ -184,7 +189,7 @@ class AzureVectorIndex:
                     document_id=r["document_id"],
                     heading_path=r["heading_path"],
                     content=r["content"],
-                    score=float(r["@search.score"]),
+                    score=float(r["@search.reranker_score" if options else "@search.score"]),
                     context=r.get("context") or "",
                 )
                 for r in results

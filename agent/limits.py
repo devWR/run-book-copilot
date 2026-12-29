@@ -19,6 +19,7 @@ class RunGuard:
 
     def __init__(self, settings: AgentSettings) -> None:
         self._s = settings
+        self._max_calls = settings.max_model_calls
         self._calls = 0
         self._tokens = 0
         self._seen: set[str] = set()
@@ -32,9 +33,12 @@ class RunGuard:
     def tokens(self) -> int:
         return self._tokens
 
+    def lower_call_limit(self, by: int) -> None:
+        self._max_calls -= by
+
     def can_call_with_tools(self) -> bool:
         # The last call is kept for the final answer without tools.
-        return self._calls < self._s.max_model_calls - 1
+        return self._calls < self._max_calls - 1
 
     def record_call(self, total_tokens: int) -> None:
         self._calls += 1
