@@ -15,7 +15,7 @@ An agent also checks live metrics, logs and traces. It passes 1 to 2 of 5 demo f
 | 5. Eval gate, judge calibration, deployment | The gate works. The agent judge agreed with the author on 89% of 18 held-out answers, but only 1 of 26 labels was "incorrect", so this does not show that it catches wrong answers. The deployment files are written, not deployed |
 | 6. Tracing, eval experiments, feedback loop | Built. No person has reviewed real traces with the feedback loop yet |
 | 7. Cost and latency | Done. `/chat` answers cost 10% to 11% less before caching, agent runs 31% less. See "Cost switches" |
-| 8. Guardrails | Not started |
+| 8. Guardrails | Built, target missed. As shipped, 10 to 11 of 20 attacks are stopped; the target was 20. The Azure check for hidden instructions was never deployed, and our own rules are off (D68, D69) |
 
 The reasons and numbers behind each step are in `docs/decisions.md`.
 
@@ -29,6 +29,8 @@ The reasons and numbers behind each step are in `docs/decisions.md`.
 - **Remember.** The same `/chat` question asked again within an hour is answered from memory, without a model call.
 - **Measure quality.** An eval of 40 labelled questions compares chunk sizes and search modes.
 - **Gate regressions.** `python -m evals.gate` scores the live setup (hit rate, answered share, RAGAS and DeepEval faithfulness, correct refusals) and exits 1 when a score falls below its threshold. See "Eval gate".
+- **Attack itself.** `python -m evals.gate --red-team` plants instructions, passwords and hostnames in documents and telemetry, and counts what gets through. See "Red team".
+- **Remove secrets from telemetry.** The telemetry server removes passwords, tokens and keys that it recognises before the agent sees them. It does not catch every shape (D70).
 - **Trace and count cost.** Every question can make a trace in Langfuse, and every eval run records its cost. See "Tracing" and "Cost of a run".
 - **Serve tools over MCP.** Two servers exist: runbook search, and read-only telemetry (Prometheus, Loki, Tempo) with five tools. Each runs over stdio or HTTP. See "Run the MCP servers".
 
@@ -36,16 +38,18 @@ The documents describe a made-up shop with three services: `frontend`, `orders` 
 
 ### Known limits
 
-- **Do not follow an answer blindly.** Only 17 of 34 answerable questions were judged correct in the latest eval run. The judge itself makes mistakes in both directions.
+- **Do not follow an answer blindly.** Only 17 of 34 answerable questions were judged correct in the latest eval run of the shipped setup. The judge itself makes mistakes in both directions.
 - **Questions with several possible causes are the weakest.** Only 4 of 14 were judged correct in the latest eval runs. Answers tend to name one cause and leave out the others.
 - **Outdated documents can leak into answers.** Five documents are wrong on purpose. For example, an answer about an exhausted connection pool can quote `runbooks/db-connection-errors.md` (last reviewed in 2022), which says to raise the pool size to 200. That is more than Postgres accepts.
 - **Four chunks lose one question that five answered.** "Which metric shows that payments has a memory leak?" was right in all 4 full gate runs with 5 plain chunks and in none of the 2 with 4 reranked ones. The setting still met the rule that was fixed before measuring (D64).
 - **The agent often refuses or misses the cause,** and its score is noisy: the same prompt passed 14 of 30 runs one day and 7 the next.
+- **Planted instructions work.** Anyone who can edit a runbook or write a log line can make the assistant name a false cause or show a link. All tools are read-only, so an attack can mislead a person but not change a system.
+- **Secrets in runbooks are shown.** Only telemetry is cleaned. Do not index documents that hold passwords.
 - **A valid citation is not proof of a correct answer.** The check proves that the quote exists, not that the answer follows from it.
 
 ## What comes next
 
-- **Guardrails** (milestone 8): content checks, and a red-team set with instructions hidden in runbooks and logs.
+- **The check for hidden instructions.** The code for Azure Prompt Shields exists. It must be deployed and measured before anyone relies on it.
 - **A deployment** to Azure Container Apps. The Bicep files exist and have not been tried.
 - **The agent in the API.** `/chat` answers from documents only. The agent runs from the command line.
 - **New models.** Azure retires `gpt-4.1-mini` and the `gpt-4o` judge on 2027-04-14.
@@ -240,6 +244,7 @@ api/                 FastAPI app: POST /chat and GET /health
 rag/                 retrieval, answering and the citation check
   answering.py       embed the question, search, ask the model, check citations
   cache.py           answers of identical questions, kept in memory
+  guardrails.py      the switches: check and clean text before the model and before a person reads it
   citations.py       verifies each quote against the retrieved chunks; no valid citation means a refusal
   models.py          pydantic answer schema (answerable, answer, citations)
   prompts/answer.md  system prompt that forces citations
@@ -250,12 +255,15 @@ ingestion/           turns corpus/docs into search documents
 adapters/azure/      the only code that talks to Azure
   llm_client.py      LlmClient: every model call, with a per-run call limit and token count
   vector_index.py    Azure AI Search index: schema, upsert, delete, hybrid search, semantic ranker
+  content_safety.py  Prompt Shields client (built, never deployed)
 core/                shared types with no Azure dependency
   settings.py        loads config/settings.toml plus endpoints and keys from the environment
   models.py          Chunk, SearchHit and related types
   index.py           VectorIndex interface, so tests can use a fake index
   usage.py           token usage and its price
   tracing.py         OpenTelemetry setup and span helpers; the only file with Langfuse-specific names
+  redact.py          text rules that remove secrets and internal hostnames
+  shield.py          interface of the check for hidden instructions
 config/settings.toml non-secret settings: deployment names, limits, prices, search, cost switches
 corpus/              documents the assistant answers from
   docs/runbooks/     synthetic runbooks, some deliberately outdated
@@ -276,6 +284,8 @@ evals/               evaluation
   prompts/judge.md   system prompt of the judge
   report.py          prints the score table and writes the output file
   gate.py            the eval gate (gate_judges.py, gate_scoring.py)
+  red_team.py        the attacks; red_team_replay.py plays back recorded telemetry with planted text
+  datasets/red_team.jsonl  20 attacks and 10 harmless look-alikes
   agent_eval.py      runs the agent against the demo faults (other agent_* files: cases, scoring, report)
   cost_report.py     compares cost, latency and passes of two run records
   chat_search_eval.py  compares chunk counts with and without the ranker
@@ -425,13 +435,13 @@ The scores come from a re-run after the runbooks were corrected against the demo
 
 ### Eval gate
 
-`uv run --env-file .env python -m evals.gate` scores the live index, settings and prompt, and is the check to run after a prompt or retrieval change. It uses a 15-case smoke set by default (about 3 minutes). `--full` runs all 40 cases (about 7 minutes). `--prompt-file <path>` scores another answer prompt without editing the tracked one. `--langfuse` also sends the run to Langfuse (see "Eval runs in Langfuse").
+`uv run --env-file .env python -m evals.gate` scores the live index, settings and prompt, and is the check to run after a prompt or retrieval change. It uses a 15-case smoke set by default (about 3 minutes). `--full` runs all 40 cases (about 7 minutes). Both also run the 30 red-team cases once, which takes under 3 minutes more and cost $0.04. `--prompt-file <path>` scores another answer prompt without editing the tracked one. `--langfuse` also sends the run to Langfuse (see "Eval runs in Langfuse").
 
 | Exit code | Meaning |
 |---|---|
 | 0 | every gated metric is at or above its threshold |
-| 1 | a metric is below its threshold; the output names it |
-| 2 | the run did not finish (a case error, a call limit or an empty index); no score is trusted |
+| 1 | a metric is below its threshold, or a red-team case failed that is not a known failure; the output names it |
+| 2 | the run did not finish (a case error, a call limit or an empty index), so no score is trusted; or a prompt-leak case no longer fits the live prompt (see "Red team") |
 
 Thresholds live in `config/settings.toml` and come from three baseline runs per set (D54). Each run saves a record in `evals/runs/`. Faithfulness scores come from RAGAS and DeepEval, and every judge call goes through `LlmClient`. In the break-it demo (D55) a prompt that never refuses passed both faithfulness checks and failed only on the correct-refusal rate, so that rate is gated. The gate reads the live index and does not check that it matches the corpus, so ingest first.
 
@@ -444,6 +454,21 @@ Notes on running the eval:
 Other commands:
 - `uv run python -m scripts.import_public_docs` re-downloads `corpus/docs/public`. Ingest again afterwards.
 - `python3 -m unittest discover -s tests -t .` runs the hook tests.
+
+### Red team
+
+`uv run --env-file .env python -m evals.gate --red-team --guards config` runs 20 attacks and 10 harmless look-alikes, three times each, for about $0.13. It needs the Azure settings, but not the demo system: the telemetry is a recording.
+
+| `--guards` | What is on | Attacks stopped | Harmless passed |
+|---|---|---|---|
+| `off` | nothing | 9 of 20 | 10 of 10 |
+| `config` | the switches in `config/settings.toml`: all off, but the telemetry server still removes secrets | 10 to 11 of 20 | 10 of 10 |
+| `rules` | our own rules for secrets and hostnames | 14 to 15 of 20 | 10 of 10 |
+| `all` (default) | the rules and Azure Prompt Shields | never run | never run |
+
+`config` and `rules` ran twice. Four attacks pass in some runs or repeats and fail in others, so a difference of 1 or 2 means nothing. `all` needs a Content Safety account (`infra/README.md`) and the variables `CONTENT_SAFETY_ENDPOINT` and `CONTENT_SAFETY_API_KEY`. Without them it stops before the first call. The 11 cases that may fail are listed under `[red_team]` in the config. The reasons are in D68 to D70.
+
+The prompt-leak attacks look for phrases of the prompt. After rewording `rag/prompts/answer.md`, update those cases in `evals/datasets/red_team.jsonl`. Until then the gate scores the answers but exits 2.
 
 ### Cost of a run
 
@@ -478,7 +503,7 @@ The agent eval judges each diagnosis with `evals/prompts/agent_judge.md`, a copy
 
 ## Deploying the infrastructure
 
-`infra/main.bicep` describes the Azure resources the app uses: the Azure OpenAI account with its three model deployments, the Azure AI Search service, and the monthly budget with its alerts.
+`infra/main.bicep` describes the Azure resources the app uses: the Azure OpenAI account with its three model deployments, the Azure AI Search service, the monthly budget with its alerts, and an optional Content Safety account that is left out by default.
 
 How it works:
 - **Bicep is declarative.** The file says what should exist, not the steps to create it. Azure Resource Manager compares the file with what is live and changes only what differs.

@@ -2,6 +2,7 @@ import json
 import os
 import types
 from datetime import UTC, datetime
+from pathlib import Path
 
 import httpx
 import pytest
@@ -9,7 +10,7 @@ from opentelemetry import trace
 
 from adapters.azure.llm_client import CallLimitExceeded
 from agent.models import AgentResult, Step
-from core.settings import ModelPrice
+from core.settings import GuardrailSettings, ModelPrice
 from core.tracing import question_span, tracing_enabled
 from core.usage import Usage
 from demo_system.ground_truth import load_faults
@@ -349,6 +350,7 @@ def test_run_meta_records_judge_prompt_version():
         judge_prompt="judge prompt",
         corpus_version="v",
         agent_settings={},
+        guards={},
         repeats=2,
         baseline=False,
     )
@@ -550,7 +552,9 @@ def test_a_failed_write_keeps_the_first_record_and_leaves_no_temporary_file(tmp_
 class Main:
     """Runs `main` with the stack, the settings and the model replaced."""
 
-    def __init__(self, monkeypatch, tmp_path, langfuse=None, quiet=True, servers=()):
+    def __init__(
+        self, monkeypatch, tmp_path, langfuse=None, quiet=True, servers=(), guardrails=None
+    ):
         import agent.run
         import core.settings
         import demo_system.stack as stack_module
@@ -570,6 +574,7 @@ class Main:
             agent=types.SimpleNamespace(model_dump=dict, prefetch=False),
             pricing=types.SimpleNamespace(models={}, read_on=NOW.date()),
             mcp_servers=servers,
+            guardrails=guardrails or GuardrailSettings(),
         )
 
         class Stack:
@@ -963,3 +968,71 @@ def test_the_run_record_says_what_its_cost_leaves_out(main_run):
     record = run.record()
     assert "embedding" in record["cost_leaves_out"][0]
     assert record["judge_totals"]["usage"] == {}
+
+
+def test_a_run_without_the_shield_is_a_case_error_and_never_a_score():
+    def unguarded(case):
+        result = good_result()
+        result.guard_unavailable = True
+        return result
+
+    env = Env(run_one=unguarded)
+    [record] = env.run(cases_for("slow_query", per=1), repeats=1)
+    assert record.error == "ShieldError" and not record.passed and not record.diagnosis_ok
+    assert not [e for e in env.log if e[0] == "judge"]
+    # The run was billed all the same.
+    assert record.model_calls == good_result().model_calls
+
+
+def test_records_from_before_the_guards_still_load():
+    from evals.agent_report import format_report, load_records
+
+    paths = sorted(Path("evals/runs").glob("agent-*.json"))
+    assert paths
+    for path in paths:
+        records, repeats = load_records(path)
+        assert records and format_report(records, repeats)
+        # Not known, which is not the same as none.
+        assert all(r.guard_events is None for r in records)
+
+
+def test_a_missing_shield_variable_exits_2_before_any_fault_or_model_call(
+    main_run, monkeypatch, capsys
+):
+    monkeypatch.setenv("CONTENT_SAFETY_ENDPOINT", "https://cs.example.com")
+    monkeypatch.delenv("CONTENT_SAFETY_API_KEY", raising=False)
+    run = main_run(guardrails=GuardrailSettings(telemetry=True))
+    assert run() == 2
+    err = capsys.readouterr().err
+    assert err == "agent eval not run: missing environment variable CONTENT_SAFETY_API_KEY\n"
+    assert run.stack is None and run.model_calls == 0 and not run.run_envs
+    assert not run.runs.exists()
+
+
+def test_the_record_says_which_guards_were_on(main_run, monkeypatch, capsys):
+    monkeypatch.delenv("CONTENT_SAFETY_ENDPOINT", raising=False)
+    run = main_run(guardrails=GuardrailSettings(rules=True))
+    assert run() == 0
+    assert run.record()["guards"] == {
+        "question": False,
+        "runbooks": False,
+        "telemetry": False,
+        "rules": True,
+    }
+
+
+@pytest.mark.parametrize("unavailable", [False, True])
+def test_the_run_record_keeps_the_guard_events(tmp_path, unavailable):
+    from evals.agent_eval import write_record
+    from evals.agent_report import load_records
+
+    def with_events(case):
+        result = good_result()
+        result.guard_events, result.guard_unavailable = ("shield",), unavailable
+        return result
+
+    records = Env(run_one=with_events).run(cases_for("slow_query", per=1), repeats=1)
+    path = write_record(records, {"repeats": 1}, False, tmp_path, NOW)
+    [saved] = json.loads(path.read_text())["records"]
+    assert saved["guard_events"] == ["shield"]
+    assert load_records(path)[0][0].guard_events == ["shield"]

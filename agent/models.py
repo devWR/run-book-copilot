@@ -4,7 +4,7 @@ from typing import Literal
 from core.usage import Usage
 from rag.models import CheckedAnswer
 
-StopReason = Literal["answered", "max_calls", "token_budget", "repeat", "model_error"]
+StopReason = Literal["answered", "max_calls", "token_budget", "repeat", "model_error", "blocked"]
 
 
 @dataclass(frozen=True)
@@ -21,6 +21,8 @@ class Step:
     model_call: int = 0
     # The loop made this call by itself, so it says nothing about what the model chose.
     prefetched: bool = False
+    # A guard kept back all of the result, or some chunks of a runbook result.
+    withheld: bool = False
 
 
 @dataclass
@@ -35,3 +37,7 @@ class AgentResult:
     trace_id: str | None = None
     # None when the model client does not count tokens.
     usage: dict[str, Usage] | None = None
+    # Which guards acted on this run, by name.
+    guard_events: tuple[str, ...] = ()
+    # The shield was asked and did not answer, so something was used without its verdict.
+    guard_unavailable: bool = False

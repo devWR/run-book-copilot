@@ -308,3 +308,25 @@ def test_main_refuses_to_run_on_the_live_index(monkeypatch, grid_calls):
     with pytest.raises(SettingsError):
         retrieval_eval.main()
     assert grid_calls == []
+
+
+def _guarded(on):
+    from core.settings import GuardrailSettings
+
+    return make_settings().model_copy(update={"guardrails": GuardrailSettings(**on)})
+
+
+def test_main_says_so_when_a_guard_switch_is_on_because_the_grid_does_not_use_the_guards(
+    monkeypatch, grid_calls, capsys
+):
+    monkeypatch.setattr(retrieval_eval, "load_settings", lambda: _guarded({"rules": True}))
+    with pytest.raises(SystemExit):
+        retrieval_eval.main()
+    assert "this run does not use the guards" in capsys.readouterr().out
+
+
+def test_main_says_nothing_about_guards_when_every_switch_is_off(monkeypatch, grid_calls, capsys):
+    monkeypatch.setattr(retrieval_eval, "load_settings", lambda: _guarded({}))
+    with pytest.raises(SystemExit):
+        retrieval_eval.main()
+    assert "guards" not in capsys.readouterr().out

@@ -26,6 +26,10 @@ def _print_result(result: AgentResult) -> None:
         f"\nstop: {result.stop_reason}  model calls: {result.model_calls}  "
         f"tokens: {result.total_tokens}  seconds: {result.wall_seconds:.1f}"
     )
+    if result.guard_events:
+        print(f"guards: {', '.join(result.guard_events)}")
+    if result.guard_unavailable:
+        print("the shield did not answer, so some content was used without its check")
     if result.trace_id:
         print(f"trace: {result.trace_id}")
     # A pipe or a file is buffered, and the servers may take seconds to close after this.
@@ -63,7 +67,7 @@ def main(argv: Sequence[str] | None = None, env: Mapping[str, str] | None = None
 
         try:
             anyio.run(go)
-        except ValueError as exc:
+        except (ValueError, SettingsError) as exc:
             print(str(exc), file=sys.stderr)
             return 2
         except McpConnectError as exc:

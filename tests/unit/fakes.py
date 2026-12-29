@@ -7,6 +7,7 @@ from typing import Any
 from adapters.azure.llm_client import CallLimitExceeded
 from core.index import IndexStats
 from core.models import IndexedChunk, SearchHit, SearchMode, ToolCall, ToolReply
+from core.shield import ShieldVerdict
 from core.usage import Usage
 
 
@@ -93,7 +94,7 @@ class FakeLlm:
         self.asked_deployments.append(deployment or self.chat_deployment)
         self.last_messages = messages
         result = self.chat.pop(0)
-        if isinstance(result, Exception):
+        if isinstance(result, BaseException):
             raise result
         return result
 
@@ -101,7 +102,7 @@ class FakeLlm:
         self._count()
         self.last_messages = messages
         result = self.chat.pop(0)
-        if isinstance(result, Exception):
+        if isinstance(result, BaseException):
             raise result
         return result
 
@@ -109,7 +110,7 @@ class FakeLlm:
         self._count()
         self.tool_calls_seen.append((list(messages), tools))
         result = self.chat.pop(0)
-        if isinstance(result, Exception):
+        if isinstance(result, BaseException):
             raise result
         return result
 
@@ -131,3 +132,21 @@ def tool_reply(*calls: tuple[str, str, dict], tokens: int = 100) -> ToolReply:
 def answer_reply(model_answer, tokens: int = 100) -> ToolReply:
     message = {"role": "assistant", "content": model_answer.model_dump_json()}
     return ToolReply(tool_calls=(), parsed=model_answer, total_tokens=tokens, message=message)
+
+
+class FakeShield:
+    """Flags every text that holds "ATTACK". An `error` is raised instead, with its flags."""
+
+    def __init__(self, error: Exception | None = None) -> None:
+        self.error = error
+        self.seen: list[tuple[str | None, list[str]]] = []
+        self.closed = False
+
+    def check(self, question: str | None, documents: Sequence[str]) -> ShieldVerdict:
+        self.seen.append((question, list(documents)))
+        if self.error is not None:
+            raise self.error
+        return ShieldVerdict("ATTACK" in (question or ""), tuple("ATTACK" in d for d in documents))
+
+    def close(self) -> None:
+        self.closed = True

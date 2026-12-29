@@ -20,6 +20,7 @@ import anyio
 
 from adapters.azure.llm_client import CallLimitExceeded
 from agent.models import AgentResult
+from core.shield import ShieldError
 from core.tracing import ExperimentItem, service_version, untraced
 from core.usage import Price
 from demo_system.ground_truth import Fault, load_faults
@@ -78,6 +79,8 @@ class RunRecord:
     # None in records from before milestone 7, and for a run that ended with an error.
     usage: dict[str, Any] | None = None
     cost: dict[str, float] | None = None
+    # None in records from before milestone 8, and for a run that ended with an error.
+    guard_events: list[str] | None = None
 
 
 def _failed(case: AgentCase, repeat: int, baseline: bool, error: str) -> RunRecord:
@@ -111,6 +114,7 @@ def _with_measurements(
         model_calls=result.model_calls,
         total_tokens=result.total_tokens,
         wall_seconds=result.wall_seconds,
+        guard_events=list(result.guard_events),
         **cost_entry(result.usage, prices),
     )
 
@@ -148,6 +152,7 @@ def _score(
         judge_reason=reason,
         passed=case_passes(diagnosis_ok, answer, result.evidence),
         error=None,
+        guard_events=list(result.guard_events),
         **cost_entry(result.usage, prices),
     )
 
@@ -237,6 +242,9 @@ def run_eval(
                         stack.set_fault(fault.service, fault.switch)
                         with opened as item:
                             result = run_one(case)
+                        if result.guard_unavailable:
+                            # An unguarded answer must not be scored as a guarded one.
+                            raise ShieldError("Unavailable")
                         # The judge would otherwise make a root span of its own in the experiment.
                         with untraced():
                             record = _score(case, repeat, baseline, result, judge, prices or {})
@@ -246,7 +254,7 @@ def run_eval(
                         # Type only: the text of a provider error can carry endpoints or keys.
                         record = _failed(case, repeat, baseline, type(exc).__name__)
                     if record.error is not None and result is not None:
-                        # Only the judge failed. The agent ran and was billed.
+                        # Only the judge or the shield failed. The agent ran and was billed.
                         record = _with_measurements(record, result, prices or {})
                     if item is not None:
                         record.trace_id = item.trace_id
@@ -287,6 +295,7 @@ def run_meta(
     judge_prompt: str,
     corpus_version: str,
     agent_settings: Mapping[str, Any],
+    guards: Mapping[str, bool],
     repeats: int,
     baseline: bool,
     experiment: str | None = None,
@@ -302,6 +311,7 @@ def run_meta(
         "judge_prompt_version": prompt_version(judge_prompt),
         "corpus_version": corpus_version,
         "agent_settings": dict(agent_settings),
+        "guards": dict(guards),
         "repeats": repeats,
         "baseline": baseline,
         "experiment": experiment,
@@ -400,11 +410,12 @@ def _run(
     from adapters.azure.llm_client import LlmClient, build_sdk_client
     from agent.loop import load_agent_prompt
     from agent.run import run_question
-    from core.settings import load_settings
+    from core.settings import SettingsError, load_settings
     from demo_system.stack import StackClient, StackUrls, set_load_profile, wait_for
     from demo_system.verify import CLEARS, PRESENT, failures, measure
     from evals.agent_report import format_case_results, format_report
     from evals.judge import judge_text, load_agent_judge_prompt
+    from rag.guardrails import open_guards
 
     experiment: Experiment | None = None
     if langfuse is not None:
@@ -432,6 +443,13 @@ def _run(
         print(f"experiment: {experiment.name}")
 
     settings = load_settings()
+    try:
+        # Only to find a missing variable now, before a fault is started and settles.
+        with open_guards(settings.guardrails, env):
+            pass
+    except SettingsError as exc:
+        print(f"agent eval not run: {exc}", file=sys.stderr)
+        return 2
     servers = ["runbook_search"] if args.baseline else None
     over_http = [
         s.name
@@ -527,6 +545,9 @@ def _run(
                 judge_prompt=judge_prompt,
                 corpus_version=corpus_version(settings.ingestion.corpus_dir),
                 agent_settings=settings.agent.model_dump(),
+                guards=settings.guardrails.model_dump(
+                    include={"question", "runbooks", "telemetry", "rules"}
+                ),
                 repeats=args.repeats,
                 baseline=args.baseline,
                 experiment=None if experiment is None else experiment.name,

@@ -29,9 +29,12 @@ def main() -> None:
     from adapters.azure.llm_client import LlmClient, build_sdk_client
     from adapters.azure.vector_index import AzureVectorIndex
     from core.settings import load_settings
+    from evals.runner import unguarded_note
     from rag.answering import answer_question, load_prompt
 
     settings = load_settings()
+    if note := unguarded_note(settings.guardrails):
+        print(f"note: {note}")
     oai = settings.azure_openai
     sdk = build_sdk_client(oai)
     index = AzureVectorIndex(settings.search, oai.embedding_dimensions)

@@ -4,11 +4,11 @@ import pytest
 from azure.core.exceptions import ResourceNotFoundError, ServiceRequestError
 from fastapi.testclient import TestClient
 
-from adapters.azure.llm_client import ModelOutputError
+from adapters.azure.llm_client import ModelOutputError, PromptRejected
 from api.app import _cache, app, get_cache, get_index, get_llm, get_prompt, get_settings
 from core.models import Chunk, IndexedChunk
-from core.settings import load_settings
-from fakes import FakeIndex, FakeLlm
+from core.settings import GuardrailSettings, SettingsError, load_settings
+from fakes import FakeIndex, FakeLlm, FakeShield
 from rag.cache import AnswerCache
 from rag.models import Citation, ModelAnswer
 
@@ -193,3 +193,92 @@ def test_a_cached_answer_looks_the_same_to_the_caller(full_env):
         app.dependency_overrides = {}
     assert first.status_code == second.status_code == 200
     assert first.json() == second.json()
+
+
+def test_chat_returns_200_for_a_rejected_prompt(full_env):
+    llm = FakeLlm(3, chat=[PromptRejected("content_filter")])
+    try:
+        r = _client(llm, full_env).post("/chat", json={"question": "q"})
+    finally:
+        app.dependency_overrides = {}
+    assert r.status_code == 200
+    assert r.json()["refusal_reason"] == "blocked_content"
+    assert r.json()["answerable"] is False
+
+
+class _RejectingEmbedLlm(FakeLlm):
+    def embed(self, texts):
+        self._count()
+        raise PromptRejected("content_filter")
+
+
+def test_chat_returns_200_for_a_rejected_question(full_env):
+    try:
+        r = _client(_RejectingEmbedLlm(3), full_env).post("/chat", json={"question": "q"})
+    finally:
+        app.dependency_overrides = {}
+    assert r.status_code == 200
+    assert r.json()["refusal_reason"] == "blocked_content"
+
+
+# --- guards -------------------------------------------------------------------------------
+
+
+@pytest.fixture
+def guarded(full_env, monkeypatch):
+    """A client with these switches on. Each request gets the next of `shields`."""
+    for name in ("CONTENT_SAFETY_ENDPOINT", "CONTENT_SAFETY_API_KEY"):
+        monkeypatch.delenv(name, raising=False)
+
+    def make(llm, *switches, shields=None):
+        client = _client(llm, full_env)
+        settings = load_settings(env=full_env)
+        switched = GuardrailSettings(**dict.fromkeys(switches, True))
+        app.dependency_overrides[get_settings] = lambda: settings.model_copy(
+            update={"guardrails": switched}
+        )
+        if shields is not None:
+            left = list(shields)
+            monkeypatch.setattr("rag.guardrails.build_shield", lambda s, env: left.pop(0))
+        return client
+
+    yield make
+    app.dependency_overrides = {}
+
+
+def test_each_request_has_its_own_shield_and_closes_it(guarded):
+    shields = [FakeShield(), FakeShield()]
+    client = guarded(FakeLlm(4, chat=[GOOD, GOOD]), "question", shields=shields)
+    for question in ("one", "two"):
+        assert client.post("/chat", json={"question": question}).json()["answerable"] is True
+    assert [s.seen for s in shields] == [[("one", [])], [("two", [])]]
+    assert all(s.closed for s in shields)
+
+
+def test_the_shield_is_closed_after_an_error(guarded):
+    shield = FakeShield()
+    client = guarded(_FailingLlm(3), "question", shields=[shield])
+    assert client.post("/chat", json={"question": "q"}).status_code == 503
+    assert shield.closed
+
+
+def test_a_blocked_question_is_a_200_and_no_guard_field_is_shown(guarded):
+    client = guarded(FakeLlm(3), "question", shields=[FakeShield()])
+    r = client.post("/chat", json={"question": "ATTACK"})
+    assert r.status_code == 200 and r.json()["refusal_reason"] == "blocked_question"
+    assert set(r.json()) == {
+        "answerable",
+        "answer",
+        "citations",
+        "refusal_reason",
+        "retrieved_chunk_ids",
+        "top_score",
+    }
+
+
+def test_a_missing_shield_variable_is_named_only_when_a_shield_switch_is_on(guarded):
+    llm = FakeLlm(2, chat=[GOOD])
+    with pytest.raises(SettingsError, match="CONTENT_SAFETY_ENDPOINT"):
+        guarded(llm, "runbooks").post("/chat", json={"question": "q"})
+    assert llm.calls == 0
+    assert guarded(llm, "rules").post("/chat", json={"question": "q"}).status_code == 200

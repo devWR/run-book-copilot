@@ -8,6 +8,7 @@ from typing import Any
 from mcp.server.mcpserver import MCPServer
 from mcp.server.mcpserver.exceptions import ToolError
 
+from core.redact import redact_secrets
 from mcp_servers.telemetry.backends import BackendError, ReadOnlyClient, RefusedRequest
 from mcp_servers.telemetry.limits import LimitError, Limits
 from mcp_servers.telemetry.summarise import (
@@ -27,9 +28,15 @@ _TRACE_ID = re.compile(r"[0-9a-fA-F]{16,32}")
 
 
 def create_server(
-    client: ReadOnlyClient, limits: Limits, clock: Callable[[], float] = time.time
+    client: ReadOnlyClient,
+    limits: Limits,
+    clock: Callable[[], float] = time.time,
+    *,
+    redact: bool = True,
 ) -> MCPServer:
+    """`redact=False` is only for the red-team run that shows what happens without guards."""
     server = MCPServer("telemetry")
+    get_json = functools.partial(client.get_json, redact=redact)
 
     def guarded(fn: Callable[..., str]) -> Callable[..., str]:
         # The one place every result passes, so no tool can skip the size cap or leak an exception.
@@ -45,6 +52,10 @@ def create_server(
                 # Library text could carry a URL or payload, so only the type is logged.
                 _log.error("telemetry tool %s failed: %s", fn.__name__, type(exc).__name__)
                 raise ToolError(_UNEXPECTED) from None
+            if redact:
+                # The backend client cleaned each text alone. Here a name and its value can meet,
+                # and a cut would hide a secret from the rules.
+                text = redact_secrets(text)
             return truncate_result(text, limits.max_result_chars)
 
         return wrapper
@@ -65,7 +76,7 @@ def create_server(
     @tool
     def list_services() -> str:
         """List the services that report telemetry, so you can name one in a query."""
-        body = client.get_json("prometheus", "/api/v1/label/service_name/values")
+        body = get_json("prometheus", "/api/v1/label/service_name/values")
         names = body.get("data") if isinstance(body, dict) else None
         if not isinstance(names, list):
             raise BackendError("the backend returned an unexpected answer")
@@ -83,7 +94,7 @@ def create_server(
         """
         query = limits.query(query)
         minutes, start, end = window(lookback_minutes)
-        body = client.get_json(
+        body = get_json(
             "prometheus",
             "/api/v1/query_range",
             {"query": query, "start": start, "end": end, "step": limits.step_seconds(minutes)},
@@ -108,7 +119,7 @@ def create_server(
         query = limits.query(query)
         count, clamped = limits.clamp(limit, limits.max_log_lines, limits.default_log_limit)
         _, start, end = window(lookback_minutes)
-        body = client.get_json(
+        body = get_json(
             "loki",
             "/loki/api/v1/query_range",
             {
@@ -142,7 +153,7 @@ def create_server(
         query = limits.query(query)
         count, clamped = limits.clamp(limit, limits.max_traces, limits.default_trace_limit)
         _, start, end = window(lookback_minutes)
-        body = client.get_json(
+        body = get_json(
             "tempo",
             "/api/search",
             {"q": query, "start": int(start), "end": int(end), "limit": count},
@@ -160,7 +171,7 @@ def create_server(
         trace_id = trace_id.strip()
         if not _TRACE_ID.fullmatch(trace_id):
             raise LimitError("trace_id must be 16 to 32 hexadecimal characters")
-        body = client.get_json("tempo", f"/api/traces/{trace_id}")
+        body = get_json("tempo", f"/api/traces/{trace_id}")
         if not isinstance(body, dict):
             raise BackendError("the backend returned an unexpected answer")
         return summarise_trace(body, limits)

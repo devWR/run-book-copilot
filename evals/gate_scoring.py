@@ -10,6 +10,12 @@ EXIT_REGRESSION = 1
 EXIT_INCOMPLETE = 2
 
 
+def combine_exit_codes(quality: int, red_team: int) -> int:
+    """An unfinished part outranks a failed one: a score of a part that did not finish is not
+    trusted, and so the other part's failure is not the whole story."""
+    return max(quality, red_team)
+
+
 @dataclass(frozen=True)
 class CaseOutcome:
     case_id: str

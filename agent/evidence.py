@@ -1,4 +1,5 @@
 import re
+from itertools import pairwise
 
 from rag.citations import check_answer_traced
 from rag.models import CheckedAnswer, ModelAnswer
@@ -11,6 +12,13 @@ _CHUNK_START = re.compile(r"^chunk_id: (\S+)\nheading_path: ", re.MULTILINE)
 _TELEMETRY_KEY = re.compile(r"^[a-z_]+#\d+$")
 
 
+def split_chunks(text: str) -> tuple[str, list[str]]:
+    """The text before the first chunk, and the chunks. Joined they are the input again."""
+    starts = [match.start() for match in _CHUNK_START.finditer(text)]
+    bounds = [*starts, len(text)]
+    return text[: bounds[0]], [text[a:b] for a, b in pairwise(bounds)]
+
+
 class EvidenceStore:
     """What this run actually fetched; a citation is valid only if it points in here."""
 
@@ -21,13 +29,13 @@ class EvidenceStore:
         if error:
             return None
         if tool == RUNBOOK_TOOL:
-            starts = list(_CHUNK_START.finditer(text))
-            for i, match in enumerate(starts):
-                end = starts[i + 1].start() if i + 1 < len(starts) else len(text)
+            for chunk in split_chunks(text)[1]:
+                match = _CHUNK_START.match(chunk)
+                assert match is not None
                 chunk_id = match.group(1)
                 # First result wins, and runbook text may not take a telemetry key.
                 if chunk_id not in self._items and not _TELEMETRY_KEY.match(chunk_id):
-                    self._items[chunk_id] = text[match.start() : end].strip()
+                    self._items[chunk_id] = chunk.strip()
             return None
         key = f"{tool}#{call_index}"
         self._items[key] = text

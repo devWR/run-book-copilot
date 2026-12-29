@@ -10,7 +10,7 @@ RUN uv sync --frozen --no-install-project --no-default-groups
 
 COPY mcp_servers/__init__.py mcp_servers/serving.py ./mcp_servers/
 COPY mcp_servers/telemetry ./mcp_servers/telemetry
-COPY core/__init__.py core/tracing.py ./core/
+COPY core/__init__.py core/redact.py core/tracing.py ./core/
 ENV PATH="/app/.venv/bin:$PATH"
 RUN useradd --system --no-create-home app
 USER app

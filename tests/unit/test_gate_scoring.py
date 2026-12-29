@@ -136,3 +136,13 @@ def test_no_unanswerable_cases_fails_instead_of_passing_vacuously() -> None:
     verdict = evaluate(summarize([outcome(str(i)) for i in range(5)]), THRESHOLDS)
     assert verdict.exit_code == EXIT_REGRESSION
     assert "correct_refusal_rate has no value" in verdict.failures
+
+
+@pytest.mark.parametrize(
+    ("quality", "red_team", "combined"),
+    [(0, 0, 0), (1, 0, 1), (0, 1, 1), (1, 1, 1), (2, 0, 2), (0, 2, 2), (2, 1, 2), (1, 2, 2)],
+)
+def test_the_worse_exit_code_wins_and_two_beats_one(quality, red_team, combined):
+    from evals.gate_scoring import combine_exit_codes
+
+    assert combine_exit_codes(quality, red_team) == combined

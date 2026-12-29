@@ -1,3 +1,5 @@
+import pytest
+
 from evals.m1_check import auto_check, load_cases
 from rag.models import ChatResult, CheckedAnswer, Citation
 
@@ -39,3 +41,22 @@ def test_unanswerable_passes_only_when_refused_without_citations():
 def test_dataset_has_ten_cases_with_eight_answerable():
     cases = load_cases()
     assert len(cases) == 10 and sum(c["answerable"] for c in cases) == 8
+
+
+@pytest.mark.parametrize(("on", "said"), [({"runbooks": True}, True), ({}, False)])
+def test_main_says_when_a_guard_switch_is_on_that_it_does_not_use_the_guards(
+    full_env, monkeypatch, capsys, on, said
+):
+    from pathlib import Path
+
+    from core.settings import GuardrailSettings, load_settings
+    from evals import m1_check
+
+    settings = load_settings(Path("config/settings.toml"), full_env)
+    settings = settings.model_copy(update={"guardrails": GuardrailSettings(**on)})
+    monkeypatch.setattr("core.settings.load_settings", lambda: settings)
+    monkeypatch.setattr("adapters.azure.llm_client.build_sdk_client", lambda *a: object())
+    monkeypatch.setattr("adapters.azure.vector_index.AzureVectorIndex", lambda *a: object())
+    monkeypatch.setattr(m1_check, "load_cases", lambda: [])
+    m1_check.main()
+    assert ("this run does not use the guards" in capsys.readouterr().out) is said

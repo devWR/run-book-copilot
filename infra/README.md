@@ -7,6 +7,7 @@ The template adopts them: deploying it with the same names changes nothing unles
 
 - Azure OpenAI account with three deployments: `gpt-4.1-mini` (answers), `gpt-4o` (judge), `text-embedding-ada-002` (embeddings).
 - Azure AI Search, Free tier.
+- Optional: Azure AI Content Safety (Prompt Shields), tier F0, Sweden Central. It is not deployed. With `contentSafetyName` empty (the default) the template leaves it out. To create it, set a name that is unique across Azure in `main.local.bicepparam`. The what-if should then show one create for this account.
 - The monthly budget of 50 with alerts at 50%, 80% and 100% of actual cost. A budget only alerts; it never stops spending.
 
 Not covered:
@@ -79,6 +80,13 @@ Run these in order. An app cannot start before its image and secrets exist, whic
    az deployment group what-if -g <rg> --template-file infra/apps.bicep --parameters infra/apps.local.bicepparam
    az deployment group create -g <rg> --template-file infra/apps.bicep --parameters infra/apps.local.bicepparam
    ```
+
+5. Optional: Content Safety for the API. After `main.bicep` created the account (set `contentSafetyName` first), read its endpoint from the `contentSafetyEndpoint` output and its key in the portal or with `az cognitiveservices account keys list`. Store the key without echoing it, then set `contentSafetyEndpoint` in `apps.local.bicepparam` and deploy `apps.bicep` again:
+   ```bash
+   read -rs -p "content-safety-api-key: " v; echo
+   az keyvault secret set --vault-name <vault> --name content-safety-api-key --value "$v" > /dev/null
+   ```
+   With `contentSafetyEndpoint` empty (the default) the API gets neither variable and the secret is not needed, so apps deployed before this step still deploy. Only the API gets them; the MCP servers and jobs do not. Setting the endpoint without the secret stops the API from starting.
 
 Then run the ingestion job once: `az containerapp job start --name ingestion -g <rg>`.
 

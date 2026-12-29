@@ -12,7 +12,8 @@ from adapters.azure.llm_client import LlmClient
 from adapters.azure.vector_index import AzureVectorIndex
 from api.app import app, get_cache, get_index, get_llm, get_prompt, get_settings
 from core import tracing
-from core.settings import SearchSettings, load_settings
+from core.settings import GuardrailSettings, SearchSettings, load_settings
+from fakes import FakeShield
 from rag.models import Citation, ModelAnswer
 
 CID = "r.md#0#aaaaaaaaaaaa"
@@ -397,3 +398,31 @@ def test_rejected_citation_is_not_on_the_root(chat, spans):
     chat(_llm([mixed]), _index([_row()]))
     root = _by_name(spans)["chat_request"].attributes
     assert json.loads(root["copilot.citations"]) == [{"chunk_id": CID, "quote": CHUNK}]
+
+
+def test_the_content_check_is_a_span_between_search_and_model(chat, spans, full_env, monkeypatch):
+    settings = load_settings(env=full_env)
+    on = GuardrailSettings(question=True, runbooks=True, rules=True)
+    guarded = settings.model_copy(update={"guardrails": on})
+    monkeypatch.setattr(f"{__name__}.load_settings", lambda env: guarded)
+    monkeypatch.setattr("rag.guardrails.build_shield", lambda settings, env: FakeShield())
+    leaky = {**_row(), "content": f"{CHUNK} password=hunter2hunter2"}
+    said = GOOD.model_copy(update={"answer": "Restart db.shop.internal."})
+    r = chat(_llm([said]), _index([leaky]))
+    assert r.json()["answer"] == "Restart [removed host]."
+    assert _tree(spans) == [
+        ("chat_request", None),
+        ("embeddings emb-dep", "chat_request"),
+        ("search runbooks", "chat_request"),
+        ("read page", "search runbooks"),
+        ("check_content", "chat_request"),
+        ("chat chat-dep", "chat_request"),
+        ("check_citations", "chat_request"),
+    ]
+    named = _by_name(spans)
+    check = named["check_content"].attributes
+    assert check["langfuse.observation.type"] == "guardrail"
+    assert (check["copilot.guard.questions"], check["copilot.guard.documents"]) == (1, 1)
+    assert CHUNK not in str(dict(check)) and "slow" not in str(dict(check))
+    assert "db.shop.internal" not in str(dict(named["chat_request"].attributes))
+    assert "hunter2" not in "".join(str(dict(s.attributes)) for s in spans.get_finished_spans())

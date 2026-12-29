@@ -35,6 +35,10 @@ class ModelOutputError(RuntimeError):
     pass
 
 
+class PromptRejected(ModelOutputError):
+    """Azure refused the prompt itself, so asking again or asking another model fails too."""
+
+
 def _strict_schema(node: Any) -> Any:
     """Structured outputs in strict mode need every object closed and every property required."""
     if isinstance(node, list):
@@ -236,6 +240,11 @@ class LlmClient:
                 # A reply cut off by the length limit still cost tokens.
                 recorder.record(getattr(e, "completion", None))
                 raise
+            except openai.BadRequestError as e:
+                if e.code != "content_filter":
+                    raise
+                # The provider's text can quote the prompt, so none of it is kept.
+                raise PromptRejected("the prompt was rejected by the content filter") from None
             except ValidationError:
                 # parse() raises before it returns the reply, so what that reply cost is lost.
                 self._add_usage(deployment, Usage(unmetered=1))

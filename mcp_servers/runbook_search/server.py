@@ -1,5 +1,6 @@
 import functools
 import logging
+import re
 from collections.abc import Callable
 from typing import Any, Protocol
 
@@ -20,16 +21,29 @@ _NOTE_ROOM = 100
 
 _log = logging.getLogger(__name__)
 
+# Every line break of `str.splitlines`, because a reader may see one where a pattern does not.
+_FORGED_HEADER = re.compile(r"(?:\A|(?<=[\n\r\v\f\x1c-\x1e\x85\u2028\u2029]))(?=chunk_id:)")
+_WHITESPACE = re.compile(r"\s+")
+
 
 class Embedder(Protocol):
     def embed(self, texts: list[str]) -> list[list[float]]: ...
 
 
+def _body(text: str) -> str:
+    """Readers split a result at the header lines, so only a real chunk may start with one."""
+    return _FORGED_HEADER.sub(" ", text)
+
+
 def _format_hit(hit: SearchHit) -> str:
-    lines = [f"chunk_id: {hit.chunk_id}", f"heading_path: {hit.heading_path}"]
+    lines = [
+        # Readers take an id up to the first space, so one with a space would not be a header.
+        f"chunk_id: {_WHITESPACE.sub('_', hit.chunk_id)}",
+        f"heading_path: {' '.join(hit.heading_path.splitlines())}",
+    ]
     if hit.context:
-        lines.append(hit.context)
-    lines += [f"score: {hit.score}", "content:", hit.content]
+        lines.append(_body(hit.context))
+    lines += [f"score: {hit.score}", "content:", _body(hit.content)]
     return "\n".join(lines)
 
 

@@ -1,10 +1,16 @@
 from types import SimpleNamespace
 
+import httpx
 import openai
 import pytest
 from pydantic import BaseModel
 
-from adapters.azure.llm_client import CallLimitExceeded, LlmClient, ModelOutputError
+from adapters.azure.llm_client import (
+    CallLimitExceeded,
+    LlmClient,
+    ModelOutputError,
+    PromptRejected,
+)
 
 
 class Echo(BaseModel):
@@ -548,3 +554,47 @@ def test_one_call_can_go_to_another_deployment():
     llm.chat_structured(MSG, Echo, deployment="cheap")
     llm.chat_structured(MSG, Echo)
     assert list(llm.usage) == ["cheap", "strong"] and llm.calls == 2
+
+
+def _bad_request(code):
+    request = httpx.Request("POST", "https://oai.example.com")
+    return openai.BadRequestError(
+        "the prompt was filtered: secret detail",
+        response=httpx.Response(400, request=request),
+        body={"code": code, "message": "secret detail"},
+    )
+
+
+def _rejecting(error):
+    sdk = ToolSdk(raises=error)
+    sdk.chat.completions.parse = sdk._create
+    sdk.embeddings = SimpleNamespace(create=sdk._create)
+    return sdk
+
+
+def _chat_structured(llm):
+    return llm.chat_structured(MSG, Echo)
+
+
+def _chat_text(llm):
+    return llm.chat_text(MSG)
+
+
+def _chat_with_tools(llm):
+    return llm.chat_with_tools(MSG, None, Echo)
+
+
+@pytest.mark.parametrize("call", [_chat_structured, _chat_text, _chat_with_tools])
+def test_a_filtered_prompt_raises_prompt_rejected(call):
+    llm = tool_llm(_rejecting(_bad_request("content_filter")))
+    with pytest.raises(PromptRejected) as raised:
+        call(llm)
+    assert "secret detail" not in str(raised.value)
+    assert isinstance(raised.value, ModelOutputError)
+
+
+@pytest.mark.parametrize("call", [_chat_structured, _chat_text, _chat_with_tools])
+def test_another_bad_request_stays_a_bad_request(call):
+    llm = tool_llm(_rejecting(_bad_request("invalid_prompt")))
+    with pytest.raises(openai.BadRequestError):
+        call(llm)

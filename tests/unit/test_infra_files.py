@@ -315,3 +315,44 @@ def test_tcp_ingress_omits_http_only_settings() -> None:
 def test_dockerignore_secret_patterns_are_recursive() -> None:
     lines = set((ROOT / ".dockerignore").read_text().splitlines())
     assert {"**/*.pem", "**/*.key"} <= lines
+
+
+def test_content_safety_account_is_free_tier_in_sweden_central() -> None:
+    text = _text("main.bicep")
+    match = re.search(r"^resource contentSafety .*?^}$", text, re.S | re.M)
+    assert match
+    block = match.group(0)
+    assert "kind: 'ContentSafety'" in block
+    assert "name: 'F0'" in block
+    assert "customSubDomainName" in block
+    assert "param contentSafetyLocation string = 'swedencentral'" in text
+    assert "output contentSafetyEndpoint" in text
+
+
+def test_content_safety_is_optional_in_main() -> None:
+    text = _text("main.bicep")
+    # A parameter file from before this account must still deploy, and must not create it.
+    assert "param contentSafetyName string = ''" in text
+    assert "= if (!empty(contentSafetyName)) {" in text
+    assert "param contentSafetyName = ''" in _text("main.example.bicepparam")
+
+
+def test_only_the_api_gets_the_content_safety_settings() -> None:
+    text = _text("apps.bicep")
+    api = _module_block(text, "api")
+    assert "CONTENT_SAFETY_ENDPOINT" in text and "CONTENT_SAFETY_API_KEY" in text
+    assert "contentSafetyEnv" in api and "contentSafetySecrets" in api
+    for symbol in ["mcpRunbookSearch", "mcpTelemetry", "ingestionJob"]:
+        block = _module_block(text, symbol)
+        assert "CONTENT_SAFETY" not in block and "contentSafety" not in block, symbol
+
+
+def test_content_safety_is_optional_in_apps() -> None:
+    text = _text("apps.bicep")
+    # An empty endpoint leaves the secret out, so a vault without it still deploys.
+    assert "param contentSafetyEndpoint string = ''" in text
+    assert "!empty(contentSafetyEndpoint)" in text
+    assert "secretRef: 'content-safety-api-key'" in text
+    assert "content-safety-api-key" in _text("README.md")
+    # Copying the example must not point the API at a secret that does not exist yet.
+    assert "param contentSafetyEndpoint = ''" in _text("apps.example.bicepparam")

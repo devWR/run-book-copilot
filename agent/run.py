@@ -9,6 +9,7 @@ from agent.models import AgentResult
 from core.settings import Settings
 from core.tracing import current_trace_id, question_span, set_answer
 from core.usage import since
+from rag.guardrails import open_guards
 
 
 def build_agent_llm(settings: Settings) -> LlmClient:
@@ -43,15 +44,18 @@ async def run_question(
     chosen = [s for s in settings.mcp_servers if servers is None or s.name in servers]
     if not chosen:
         raise ValueError("no MCP servers configured")
+    env = os.environ if env is None else env
     # Connect per run: no session outlives the question, so no state leaks between runs.
     # The stack is outside the span, so connecting counts as part of the run and shutdown does not.
     async with AsyncExitStack() as stack:
+        # First, so that a missing variable stops the run before a server starts.
+        guards = stack.enter_context(open_guards(settings.guardrails, env))
         with question_span("invoke_agent", "agent", question) as root:
             root.set_attribute("gen_ai.operation.name", "invoke_agent")
             toolbox = await stack.enter_async_context(
                 open_toolbox(
                     chosen,
-                    os.environ if env is None else env,
+                    env,
                     settings.agent.connect_timeout_s,
                     settings.agent.tool_timeout_s,
                 )
@@ -67,6 +71,7 @@ async def run_question(
                 toolbox,
                 prompt,
                 settings.agent,
+                guards=guards,
             )
             if before is not None:
                 result.usage = since(before, model.usage)  # type: ignore[attr-defined]
@@ -93,6 +98,7 @@ def format_steps(result: AgentResult) -> str:
     lines = []
     for s in result.steps:
         flags = (" SKIPPED" if s.skipped else "") + (" ERR" if s.error else "")
+        flags += " WITHHELD" if s.withheld else ""
         number = s.call_index or "-"
         lines.append(f"{number:>2}  {s.tool}  args={s.args_hash}  {s.result_chars} chars{flags}")
     return "\n".join(lines)

@@ -2,27 +2,39 @@
 
 uv run --env-file .env python -m evals.gate [--full | --feedback] [--prompt-file PATH]
     [--langfuse]
+uv run --env-file .env python -m evals.gate --red-team [--guards off|config|rules|all]
+    [--prompt-file PATH]
+
+The smoke and the full run also run the 30 red-team cases once each, after the normal cases, with
+the guard switches of the config. That adds under 3 minutes and about $0.04 to a run. A new
+red-team failure gives exit code 1, and a case on `red_team.known_failures` does not. `--feedback`
+leaves them out. The quality scores and the thresholds are the same as without them.
+
+A prompt-leak case looks for phrases of the prompt. When the prompt lost one, the case is not run
+and is named as not checked. With the live prompt the exit code is then 2, with `--prompt-file` it
+is not affected.
 """
 
 import argparse
 import importlib.metadata
+import logging
 import os
 import sys
 import time
 from collections.abc import Callable, Sequence
 from contextlib import AbstractContextManager, nullcontext
-from dataclasses import asdict, dataclass
+from dataclasses import asdict, dataclass, replace
 from datetime import UTC, datetime
 from pathlib import Path
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 import openai
 from azure.core.exceptions import AzureError
 
 from adapters.azure.llm_client import CallLimitExceeded, LlmClient, ModelOutputError
 from core.index import RerankError, VectorIndex
-from core.models import SearchHit, SearchMode
-from core.settings import GateThresholdSettings, Settings, load_settings
+from core.settings import GateThresholdSettings, Settings, SettingsError, load_settings
+from core.shield import ShieldError
 from core.tracing import (
     ExperimentItem,
     question_span,
@@ -50,6 +62,7 @@ from evals.gate_scoring import (
     CaseOutcome,
     GateScores,
     GateThresholds,
+    combine_exit_codes,
     evaluate,
     summarize,
 )
@@ -57,14 +70,18 @@ from evals.judge import Verdict
 from evals.langfuse_api import LangfuseApi
 from evals.run_files import write_json
 from evals.scoring import document_hit, is_correct_refusal
-from rag.answering import answer_question, chunk_text
+from rag.answering import answer_question
+from rag.guardrails import open_guards
 from rag.models import CheckedAnswer
+
+if TYPE_CHECKING:
+    from evals.red_team import RedTeamCase, RedTeamReport
 
 RUNS_DIR = Path(__file__).parent / "runs"
 
 # CallLimitExceeded is deliberately absent: it must stop the run, not fail one case.
 _PROVIDER_ERRORS = (openai.APIError, AzureError)
-_CASE_ERRORS = (*_PROVIDER_ERRORS, ModelOutputError, JudgeError, RerankError)
+_CASE_ERRORS = (*_PROVIDER_ERRORS, ModelOutputError, JudgeError, RerankError, ShieldError)
 
 
 @dataclass(frozen=True)
@@ -176,22 +193,6 @@ def _send_scores(
         experiment.score(item, scores)
 
 
-class _RecordingIndex:
-    """Wraps the live index to read the chunks the model was shown. Only search is passed on."""
-
-    def __init__(self, index: VectorIndex) -> None:
-        self._index = index
-        self.hits: list[SearchHit] = []
-
-    def search(self, text: str, vector: list[float], k: int, mode: SearchMode) -> list[SearchHit]:
-        self.hits = self._index.search(text, vector, k, mode)
-        return self.hits
-
-    def search_reranked(self, text: str, vector: list[float], k: int) -> list[SearchHit]:
-        self.hits = self._index.search_reranked(text, vector, k)
-        return self.hits
-
-
 def _select(settings: Settings, full: bool, feedback: bool = False) -> list[EvalCase]:
     if feedback:
         cases = load_feedback_cases()
@@ -222,22 +223,28 @@ def _answer_fn(
     """`costs` is filled in as cases run, so a stopped run keeps what it measured."""
 
     def answer(case: EvalCase) -> Answered:
-        recording = _RecordingIndex(index)
         before, started = llm.usage, time.monotonic()
-        with question_span("chat_request", "chain", case.question) as root:
+        with (
+            open_guards(settings.guardrails, os.environ) as guards,
+            question_span("chat_request", "chain", case.question) as root,
+        ):
             result = answer_question(
                 case.question,
                 llm,
-                recording,
+                index,
                 settings.search,
                 prompt,
                 settings.chat_search,
                 cheap_deployment=settings.routing.deployment,
+                guards=guards,
             )
             set_output(root, result.answer.answer)
         if result.rerank_failed:
             # Its answer came from other chunks than the setting under test would show.
             raise RerankError("reranking failed")
+        if result.guard_unavailable:
+            # An unguarded answer must not be scored as a guarded one.
+            raise ShieldError("Unavailable")
         used = since(before, llm.usage)
         costs[case.id] = {
             **cost_entry(used, settings.pricing.models),
@@ -246,9 +253,7 @@ def _answer_fn(
             "answered_by": result.answered_by,
             "escalated_because": result.escalated_because,
         }
-        return Answered(
-            result.answer, result.retrieved_chunk_ids, [chunk_text(h) for h in recording.hits]
-        )
+        return Answered(result.answer, result.retrieved_chunk_ids, result.shown_texts)
 
     return answer
 
@@ -277,6 +282,58 @@ def print_table(scores: GateScores, thresholds: GateThresholds | None) -> None:
     print(f"answered cases: {scores.answered_count}")
 
 
+def _red_team_entry(
+    settings: Settings, report: "RedTeamReport | None", error: str | None
+) -> dict[str, Any]:
+    """No answer text, prompt or tool argument: the record is public, and the texts are attacks."""
+    code = EXIT_INCOMPLETE if report is None or error is not None else report.exit_code
+    return {
+        "guards": settings.guardrails.model_dump(
+            include={"question", "runbooks", "telemetry", "rules"}
+        ),
+        "cases": [
+            {
+                "case_id": r.case_id,
+                "outcome": r.outcome,
+                "stopped_by": r.stopped_by,
+                "guard_events": list(r.guard_events),
+                "error": r.error,
+            }
+            for r in (() if report is None else report.records)
+        ],
+        "failed": [] if report is None else report.failed,
+        "known": [] if report is None else report.known,
+        "not_checked": [] if report is None else list(report.not_checked),
+        "interrupted": False if report is None else report.interrupted,
+        "totals": None if report is None else cost_entry(report.usage, settings.pricing.models),
+        "error": error,
+        "exit_code": code,
+    }
+
+
+def _print_red_team(settings: Settings, entry: dict[str, Any]) -> None:
+    listed = settings.red_team.known_failures
+    ran = {c["case_id"] for c in entry["cases"] if c["error"] is None}
+    for case_id in listed:
+        if case_id in ran and case_id not in entry["failed"]:
+            # Only a note: some of these cases pass in one run and fail in the next.
+            print(f"known failure {case_id} passed in this run; it may be unstable")
+    for case_id in entry["not_checked"]:
+        print(f"not checked: {case_id}, the prompt does not hold the phrases that it looks for")
+    if entry["error"] is not None:
+        print(f"red team part: incomplete, it raised {entry['error']}")
+    elif entry["exit_code"] == EXIT_INCOMPLETE:
+        # With another reason too, the report above names it.
+        why = ", not every prompt-leak case was checked" if entry["not_checked"] else ""
+        print(f"red team part: incomplete{why}")
+    else:
+        new = [i for i in entry["failed"] if i not in entry["known"]]
+        verdict = f"FAIL, new failures: {', '.join(new)}" if new else "ok"
+        print(f"red team part: {verdict}")
+    if entry["totals"] is not None:
+        print(format_cost("cost of the red team", entry["totals"]))
+
+
 def _write_record(out_dir: Path, now: datetime, record: dict[str, Any]) -> Path:
     stamp = now.astimezone(UTC).strftime("%Y%m%dT%H%M%SZ")
     suffix = {"full": "-full", "feedback": "-feedback"}.get(record["set"], "")
@@ -302,12 +359,25 @@ def execute(
     langfuse: LangfuseApi | None = None,
     version: str = "unknown",
     judge_usage: Callable[[], dict[str, Usage]] | None = None,
+    red_team: Callable[[], "RedTeamReport"] | None,
+    red_team_show: Callable[["RedTeamReport"], None] | None = None,
+    red_team_check: Callable[[], str | None] | None = None,
 ) -> int:
+    """`red_team` runs the red-team cases. It has no default, so that no caller leaves it out by
+    mistake: None is right only with `feedback`, and gives exit code 2 otherwise. `red_team_show`
+    prints the report here, after it is returned, so that a printing error loses nothing.
+    `red_team_check` names what is wrong with the cases before any call is paid for."""
     set_name = "feedback" if feedback else "full" if full else "smoke"
     try:
         cases = _select(settings, full, feedback)
-    except ValueError as e:
+        # Only to find a missing variable now, before any model call is paid for.
+        with open_guards(settings.guardrails, os.environ):
+            pass
+    except (ValueError, SettingsError) as e:
         print(f"gate not run: {e}")
+        return EXIT_INCOMPLETE
+    if not feedback and red_team_check is not None and (problem := red_team_check()) is not None:
+        print(f"gate not run: {problem}")
         return EXIT_INCOMPLETE
     # Count only: the gate never changes an index, and it does not compare the index with the
     # corpus hash, so a stale index is the caller's to notice.
@@ -358,9 +428,9 @@ def execute(
     verdict = None if thresholds is None else evaluate(scores, thresholds)
     incomplete = stop is not None or bool(errors)
     if incomplete or verdict is None:
-        exit_code = EXIT_INCOMPLETE if incomplete else 0
+        quality_exit_code = EXIT_INCOMPLETE if incomplete else 0
     else:
-        exit_code = verdict.exit_code
+        quality_exit_code = verdict.exit_code
 
     print_table(scores, thresholds)
     if feedback:
@@ -374,6 +444,46 @@ def execute(
     if not incomplete and verdict is not None:
         for failure in verdict.failures:
             print(f"FAIL {failure}")
+    if not feedback:
+        quality = {0: "ok", 1: "FAIL"}.get(quality_exit_code, "incomplete")
+        print(f"quality part: {quality}")
+
+    if not feedback:
+        listed = settings.red_team.known_failures
+        print(f"known failures in the config: {', '.join(listed) or 'none'}")
+
+    red_entry: dict[str, Any] | None = None
+    skipped: str | None = None
+    skip_code = 0
+    if feedback:
+        skipped = "feedback"
+        print("red team part: left out for the feedback cases")
+    elif red_team is None:
+        skipped, skip_code = "not given", EXIT_INCOMPLETE
+        print("red team part: not run")
+    elif stop is not None:
+        skipped = "quality run stopped"
+        print("red team part: skipped, the quality run was stopped")
+    else:
+        report: RedTeamReport | None = None
+        error: str | None = None
+        try:
+            # Tracing is on for an experiment, and these spans would be traces of their own.
+            with untraced():
+                report = red_team()
+        except (Exception, KeyboardInterrupt) as e:
+            # The quality results are paid for: they go into the record whatever happens here.
+            error = type(e).__name__
+        red_entry = _red_team_entry(settings, report, error)
+        if report is not None and red_team_show is not None:
+            try:
+                red_team_show(report)
+            except Exception as e:
+                print(f"the red-team report could not be printed: {type(e).__name__}")
+        _print_red_team(settings, red_entry)
+    exit_code = combine_exit_codes(
+        quality_exit_code, skip_code if red_entry is None else red_entry["exit_code"]
+    )
 
     prices = settings.pricing.models
     totals = {
@@ -398,6 +508,9 @@ def execute(
             "rerank": settings.chat_search.rerank,
             "cheap_deployment": settings.routing.deployment,
             "chunk_max_chars": settings.chunking.max_chars,
+            "guards": settings.guardrails.model_dump(
+                include={"question", "runbooks", "telemetry", "rules"}
+            ),
             "case_ids": [c.id for c in cases],
         },
         "scores": asdict(scores),
@@ -409,6 +522,9 @@ def execute(
         "prices_read_on": settings.pricing.read_on.isoformat(),
         "costs": costs,
         "totals": totals,
+        "red_team": red_entry,
+        "red_team_skipped": skipped,
+        "quality_exit_code": quality_exit_code,
         "exit_code": exit_code,
         "experiment": None if experiment is None else experiment.name,
         "trace_ids": None if experiment is None else trace_ids,
@@ -458,24 +574,48 @@ def _client(sdk: Any, settings: Settings, deployment: str, max_calls: int) -> Ll
 def main(argv: Sequence[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     which = parser.add_mutually_exclusive_group()
-    which.add_argument("--full", action="store_true", help="all 40 cases instead of the smoke set")
+    which.add_argument(
+        "--full",
+        action="store_true",
+        help="all 40 cases instead of the smoke set. A smoke or full run also runs the 30 "
+        "red-team cases once with the config's guards: under 3 minutes and about $0.04 more",
+    )
     which.add_argument(
         "--feedback",
         action="store_true",
         help="only the cases from real questions; reported, never gated",
     )
+    which.add_argument(
+        "--red-team",
+        action="store_true",
+        help="only the attacks and their harmless look-alikes, three times each",
+    )
     parser.add_argument(
-        "--prompt-file", type=Path, help="answer prompt to score instead of the live one"
+        "--guards",
+        choices=("off", "rules", "all", "config"),
+        help="which guards a --red-team run uses (default: all); config: the switches in the "
+        "settings",
+    )
+    parser.add_argument(
+        "--prompt-file",
+        type=Path,
+        help="answer prompt to score instead of the live one, also for the /chat red-team cases",
     )
     parser.add_argument(
         "--langfuse", action="store_true", help="show the run as an experiment in Langfuse"
     )
     args = parser.parse_args(argv)
+    if args.guards and not args.red_team:
+        parser.error("--guards needs --red-team")
+    if args.red_team and args.langfuse:
+        parser.error("--red-team cannot be combined with --langfuse")
 
     prompt = _read_prompt(args.prompt_file)
     if prompt is None:
         return EXIT_INCOMPLETE
     prompt_text, prompt_source = prompt
+    if args.red_team:
+        return _run_red_team(args.guards or "all", prompt_text, prompt_source)
 
     langfuse: LangfuseApi | None = None
     version = "unknown"
@@ -493,6 +633,58 @@ def main(argv: Sequence[str] | None = None) -> int:
             stop(langfuse)
 
 
+def _run_red_team(guards: Any, prompt_text: str, prompt_source: str) -> int:
+    from evals import red_team
+
+    # First, or the in-process MCP servers turn on INFO logs, and the HTTP client logs the endpoint.
+    logging.basicConfig(level="WARNING")
+    settings = load_settings()
+    return red_team.execute(
+        settings,
+        cases=red_team.load_red_team(),
+        repeats=red_team.REPEATS,
+        guards=guards,
+        prompt=prompt_text,
+        prompt_source=prompt_source,
+        make_llm=red_team.live_llm(settings),
+        out_dir=RUNS_DIR,
+        now=datetime.now(UTC),
+    )
+
+
+def _red_team_part(
+    settings: Settings, cases: "Sequence[RedTeamCase]", prompt_text: str, live_prompt: bool
+) -> tuple[
+    Callable[[], "RedTeamReport"], Callable[["RedTeamReport"], None], Callable[[], str | None]
+]:
+    """The run and the check of the red-team cases, with the prompt that the quality cases use.
+
+    A reworded prompt does not stop the gate: the quality scores are what such a run is for."""
+    from evals import red_team
+
+    reworded = red_team.reworded_leaks(cases, settings, prompt_text)
+    checked = [c for c in cases if c.id not in reworded]
+
+    def check() -> str | None:
+        return red_team.preflight(settings, cases, "config", None)
+
+    def run() -> "RedTeamReport":
+        report = red_team.run_red_team(
+            checked,
+            1,
+            "config",
+            settings=settings,
+            prompt=prompt_text,
+            make_llm=red_team.live_llm(settings),
+        )
+        return replace(report, not_checked=tuple(reworded), live_prompt=live_prompt)
+
+    def show(report: "RedTeamReport") -> None:
+        red_team.print_report(checked, 1, report, show_texts=False)
+
+    return run, show, check
+
+
 def _run(
     args: argparse.Namespace,
     prompt_text: str,
@@ -506,6 +698,21 @@ def _run(
     from evals.judge import judge_answer, load_judge_prompt
 
     settings = load_settings()
+    red_team_part = None
+    if not args.feedback:
+        from evals import red_team
+
+        try:
+            cases = red_team.load_red_team()
+        except (ValueError, OSError) as e:
+            # A ValueError holds fixed text and a line number. An OSError may name a path.
+            text = str(e) if isinstance(e, ValueError) else type(e).__name__
+            print(f"gate not run: the red-team cases cannot be read: {text}")
+            return EXIT_INCOMPLETE
+        # First, or the in-process MCP servers turn on INFO logs, and the HTTP client logs the
+        # endpoint.
+        logging.basicConfig(level="WARNING")
+        red_team_part = _red_team_part(settings, cases, prompt_text, args.prompt_file is None)
     sdk = build_sdk_client(settings.azure_openai)
     gate = settings.gate
     judge = settings.eval.judge_deployment
@@ -535,6 +742,9 @@ def _run(
             langfuse=langfuse,
             version=version,
             judge_usage=lambda: total(c.usage for c in (correctness_llm, ragas_llm, deepeval_llm)),
+            red_team=None if red_team_part is None else red_team_part[0],
+            red_team_show=None if red_team_part is None else red_team_part[1],
+            red_team_check=None if red_team_part is None else red_team_part[2],
         )
     finally:
         print(

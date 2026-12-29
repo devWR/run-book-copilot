@@ -29,6 +29,7 @@ from evals.runner import (
     IndexNotReady,
     grid_chunking,
     run_grid,
+    unguarded_note,
 )
 from evals.scoring import SettingKey, SettingResult, choose_winner
 from rag.answering import load_prompt
@@ -186,7 +187,10 @@ def main() -> None:
     )
     args = parser.parse_args()
 
-    wiring = wire(load_settings(), args.retrieval_only)
+    settings = load_settings()
+    wiring = wire(settings, args.retrieval_only)
+    if note := unguarded_note(settings.guardrails):
+        print(f"note: {note}")
     llm, judge_llm = wiring.llm, wiring.judge_llm
     code = 1
     try:

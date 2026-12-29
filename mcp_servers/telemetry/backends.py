@@ -1,9 +1,18 @@
 import re
-from collections.abc import Mapping
+from collections.abc import Callable, Iterator, Mapping
+from itertools import count
 from typing import Any, Literal
 
 import httpx
 
+from core.redact import (
+    SECRET_MARK,
+    is_key_line,
+    is_secret_key,
+    opens_private_key,
+    redact_field,
+    redact_secrets,
+)
 from core.tracing import span
 from mcp_servers.telemetry.summarise import one_line
 
@@ -93,11 +102,16 @@ class ReadOnlyClient:
         backend: str,
         path: str,
         params: Mapping[str, str | int | float] | None = None,
+        *,
+        redact: bool = True,
     ) -> Any:
+        """The answer without the secrets in its texts. A caller has to ask for them to stay."""
         response = self.send("GET", backend, path, params)
         status = response.status_code
         if status == 400:
-            raise BackendError(f"the backend rejected the query: {_backend_message(response)}")
+            raise BackendError(
+                f"the backend rejected the query: {_backend_message(response, redact)}"
+            )
         if 300 <= status < 400:
             raise BackendError("the backend answered with a redirect, which is not followed")
         if status == 404 and path.startswith("/api/traces/"):
@@ -105,12 +119,66 @@ class ReadOnlyClient:
         if status >= 400:
             raise BackendError(f"the backend returned status {status}")
         try:
-            return response.json()
+            body = response.json()
         except ValueError:
             raise BackendError("the backend returned a body that is not JSON") from None
+        # Here and not in the summary: a cut or a replaced digit hides a secret from the patterns.
+        return _without_secrets(body) if redact else body
 
 
-def _backend_message(response: httpx.Response) -> str:
+def _without_secrets(body: Any) -> Any:
+    if not any(opens_private_key(text) for text in _texts(body)):
+        return _map_texts(body, redact_secrets)
+    # A log collector may store a printed key as one entry per line, and in any order, so no
+    # single text shows that it belongs to a key.
+    return _map_texts(body, lambda t: SECRET_MARK if is_key_line(t) else redact_secrets(t))
+
+
+def _texts(value: Any) -> Iterator[str]:
+    if isinstance(value, str):
+        yield value
+    elif isinstance(value, list):
+        for item in value:
+            yield from _texts(item)
+    elif isinstance(value, dict):
+        yield from value
+        for item in value.values():
+            yield from _texts(item)
+
+
+def _map_texts(value: Any, clean: Callable[[str], str]) -> Any:
+    if isinstance(value, str):
+        return clean(value)
+    if isinstance(value, list):
+        return [_map_texts(v, clean) for v in value]
+    if not isinstance(value, dict):
+        return value
+    out: dict[str, Any] = {}
+    numbers = count(2)
+    # A trace holds an attribute as {"key": "db.password", "value": {"stringValue": "..."}}.
+    attribute = value.get("key")
+    for key, item in value.items():
+        name = clean(key)
+        # Two keys can be equal once their secrets are gone. A number keeps both entries.
+        while name in out:
+            name = f"{name} ({next(numbers)})"
+        # The value alone does not look like a secret, so its name has to decide.
+        field = attribute if key == "value" and isinstance(attribute, str) else key
+        secret = is_secret_key(field)
+        out[name] = _hide_values(field, item, clean) if secret else _map_texts(item, clean)
+    return out
+
+
+def _hide_values(field: str, value: Any, clean: Callable[[str], str]) -> Any:
+    if isinstance(value, list):
+        return [_hide_values(field, v, clean) for v in value]
+    if isinstance(value, dict):
+        # The keys stay, because the shape of the answer is what the summary reads.
+        return {clean(k): _hide_values(field, v, clean) for k, v in value.items()}
+    return value if value is None else redact_field(field, value)
+
+
+def _backend_message(response: httpx.Response, redact: bool) -> str:
     # Prometheus puts the reason in {"error": ...}; Loki and Tempo answer with plain text.
     try:
         body = response.json()
@@ -119,4 +187,6 @@ def _backend_message(response: httpx.Response) -> str:
     text = body.get("error") if isinstance(body, dict) else None
     if not isinstance(text, str):
         text = response.text
+    if redact:
+        text = redact_secrets(text)
     return one_line(text.strip(), _BACKEND_MESSAGE_CHARS) or "no detail given"

@@ -10,6 +10,8 @@ _REFUSAL_TEXT: dict[RefusalReason, str] = {
     ),
     "no_documents": "I can't answer this: no documents were retrieved for the question.",
     "invalid_model_output": "I can't answer this: the model returned an invalid response twice.",
+    "blocked_question": "I can't answer this: the question was blocked before reaching the model.",
+    "blocked_content": "I can't answer this: a safety check blocked the content.",
 }
 
 _SMART_QUOTES = str.maketrans({"‘": "'", "’": "'", "“": '"', "”": '"'})

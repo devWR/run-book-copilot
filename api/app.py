@@ -1,7 +1,7 @@
 import logging
 import os
 import sys
-from collections.abc import AsyncIterator
+from collections.abc import AsyncIterator, Iterator
 from contextlib import asynccontextmanager
 from functools import lru_cache
 from typing import Annotated, Any
@@ -24,6 +24,7 @@ from core.settings import Settings, load_settings
 from core.tracing import configure_tracing, flush_tracing, question_span, set_answer
 from rag.answering import answer_question, load_prompt
 from rag.cache import AnswerCache
+from rag.guardrails import Guardrails, open_guards
 from rag.models import Citation, RefusalReason
 
 logging.basicConfig(level=logging.INFO, stream=sys.stderr)
@@ -109,6 +110,12 @@ def get_cache(settings: Annotated[Settings, Depends(get_settings)]) -> AnswerCac
     return _cache() if settings.answer_cache.enabled else None
 
 
+def get_guards(settings: Annotated[Settings, Depends(get_settings)]) -> Iterator[Guardrails | None]:
+    # Built for each request: the call limit of the shield is per question.
+    with open_guards(settings.guardrails, os.environ) as guards:
+        yield guards
+
+
 @lru_cache(maxsize=1)
 def get_prompt() -> str:
     return load_prompt()
@@ -127,6 +134,7 @@ def chat(
     index: Annotated[VectorIndex, Depends(get_index)],
     prompt: Annotated[str, Depends(get_prompt)],
     cache: Annotated[AnswerCache | None, Depends(get_cache)],
+    guards: Annotated[Guardrails | None, Depends(get_guards)],
 ) -> ChatResponse:
     try:
         with question_span("chat_request", "chain", request.question) as root:
@@ -139,6 +147,7 @@ def chat(
                 settings.chat_search,
                 cache,
                 settings.routing.deployment,
+                guards,
             )
             answer = result.answer
             set_answer(

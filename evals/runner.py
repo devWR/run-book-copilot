@@ -10,7 +10,7 @@ from azure.core.exceptions import AzureError, HttpResponseError
 from adapters.azure.llm_client import ModelOutputError
 from core.index import VectorIndex
 from core.models import Chunk, SearchMode
-from core.settings import ChunkingSettings, SearchSettings
+from core.settings import ChunkingSettings, GuardrailSettings, SearchSettings
 from evals.cases import EvalCase
 from evals.judge import judge_answer
 from evals.scoring import (
@@ -75,6 +75,14 @@ def wait_until_ready(
         if clock() >= deadline:
             raise IndexNotReady(f"index did not reach {len(expected)} chunks in {timeout_s}s")
         sleep(poll_s)
+
+
+def unguarded_note(guardrails: GuardrailSettings) -> str | None:
+    """These runs call `answer_question` without guards, so a switch that is on would mislead."""
+    on = [n for n in ("question", "runbooks", "telemetry", "rules") if getattr(guardrails, n)]
+    if not on:
+        return None
+    return f"guard switches are on ({', '.join(on)}), and this run does not use the guards"
 
 
 def grid_chunking(max_chars: int) -> ChunkingSettings:
