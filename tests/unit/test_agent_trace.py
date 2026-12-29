@@ -621,3 +621,46 @@ def test_arguments_on_the_span_are_the_raw_text_of_the_model(settings, monkeypat
     [span] = named(spans, "execute_tool query_metrics")
     assert span.attributes["gen_ai.tool.call.arguments"] == raw
     assert json.loads(raw) and "copilot.tool.malformed" not in span.attributes
+
+
+def test_answered_root_has_the_checked_citations_and_no_refusal_reason(
+    settings, monkeypatch, spans
+):
+    use_box(monkeypatch, Box())
+    ask(settings, real_llm(tool_reply(metric()), answer_reply(CITED)))
+    root = root_of(spans).attributes
+    assert json.loads(root["copilot.citations"]) == [
+        {"chunk_id": "query_metrics#1", "quote": "rose from 0.2 s"}
+    ]
+    assert "copilot.refusal_reason" not in root
+
+
+@pytest.mark.parametrize(
+    ("reply", "reason"),
+    [
+        (answer_reply(REFUSED), "model_refused"),
+        (answer_reply(CITED), "no_valid_citation"),
+        (ModelOutputError("bad"), "invalid_model_output"),
+    ],
+)
+def test_refused_root_has_the_reason_and_no_citations(settings, monkeypatch, spans, reply, reason):
+    use_box(monkeypatch, Box())
+    ask(settings, FakeLlm(8, [reply]))
+    root = root_of(spans).attributes
+    assert root["copilot.refusal_reason"] == reason
+    assert root["copilot.citations"] == "[]"
+
+
+def test_rejected_citation_is_not_on_the_agent_root(settings, monkeypatch, spans):
+    use_box(monkeypatch, Box())
+    mixed = ModelAnswer(
+        answerable=True,
+        answer="Latency is up.",
+        citations=[
+            Citation(chunk_id="query_metrics#1", quote="rose from 0.2 s"),
+            Citation(chunk_id="query_metrics#1", quote="never said"),
+        ],
+    )
+    ask(settings, real_llm(tool_reply(metric()), answer_reply(mixed)))
+    cited = json.loads(root_of(spans).attributes["copilot.citations"])
+    assert cited == [{"chunk_id": "query_metrics#1", "quote": "rose from 0.2 s"}]
