@@ -24,16 +24,27 @@ _JWT = re.compile(r"(?<![A-Za-z0-9_-])eyJ[A-Za-z0-9_-]{5,}\.[A-Za-z0-9_-]{5,}\.[
 # The digit lookahead keeps prose such as "Bearer authentication" readable.
 _BEARER = re.compile(r"(\bBearer[ \t]+)(?=[A-Za-z0-9._~+/=-]*\d)[A-Za-z0-9._~+/=-]{8,}", re.I)
 
-# "Basic" alone is an ordinary word, so the header name is required.
+# "Basic" alone is an ordinary word, so the header name is required. A plain lower-case word
+# after it ("Basic authentication") is prose; base64 has capitals, digits or symbols.
 _BASIC_AUTH = re.compile(
-    r"(\bAuthorization[\"']?[ \t]*[:=][ \t]*[\"']?Basic[ \t]+)[A-Za-z0-9+/]{8,}={0,2}", re.I
+    r"(\bAuthorization(?:\\?[\"'])?[ \t]*[:=][ \t]*(?:\\?[\"'])?Basic[ \t]+)"
+    r"(?P<value>[A-Za-z0-9+/]{8,}={0,2})",
+    re.I,
 )
+_PLAIN_WORD = re.compile(r"[A-Z]?[a-z]+")
+
+
+def _basic_auth(match: re.Match[str]) -> str:
+    if _PLAIN_WORD.fullmatch(match["value"]):
+        return match[0]
+    return match[1] + SECRET_MARK
+
 
 # The password runs to the last "@" of the authority, because a password may hold an "@".
 # "?" and "#" end the authority, so "http://host:8080?x=a@b" is not a password.
 _URL_PASSWORD = re.compile(
     r"(\b[A-Za-z][A-Za-z0-9+.-]{0,19}://[^\s:/@\"'<>]{0,100}:)"
-    r"(?![$<{\[]|%[A-Za-z_]+%|%s)[^\s/?#\"'<>]+(?=@)"
+    r"(?P<password>[^\s/?#\"'<>]+)(?=@)"
 )
 
 _TOKEN_PREFIXES = re.compile(
@@ -68,65 +79,130 @@ _NAMED_VALUE = re.compile(
     r"|(?P<raw>[^\s,;\"'`&)}\]]+))"
 )
 _QUOTES = (("edq", '\\"'), ("dq", '"'), ("sq", "'"), ("bt", "`"))
-_NOT_A_VALUE_START = "$<{%[=("
 _NOT_A_VALUE = {"null", "none", "nil", "true", "false"}
-_TYPE_NAMES = {"str", "string", "int", "integer", "bool", "boolean", "bytes", "float", "number"}
-_DOTTED_NAME = re.compile(r"[A-Za-z_]\w*(?:\.[A-Za-z_]\w*)+")
+# Words that stand for "no value yet" after "password:" in a schema or a table.
+_PLACEHOLDER_WORDS = {
+    "str", "string", "int", "integer", "bool", "boolean", "bytes", "float", "number",
+    "required", "optional",
+}  # fmt: skip
+_PLACEHOLDER_SHAPES = re.compile(
+    r"\$\{.*|\$\(.*|\{\{.*|%\(.*"  # ${X}, $(cmd), {{ template }}, %(name)s
+    r"|%[A-Za-z_]+%|%[sd]"  # %NAME%, %s
+    r"|<[A-Za-z_ -]+>?"  # <password>
+    r"|\[removed.*"  # our own mark, so that a second run changes nothing
+)
+_ENV_VARIABLE = re.compile(r"\$[A-Za-z_]\w*")
+# Names written as the value ("password: ORDERS_DB_PASSWORD") say where a secret is kept.
+_SECRET_NAME = re.compile(r"[A-Z]+(?:_[A-Z]+)+")
+_SECRET_WORDS = ("PASSWORD", "PASSWD", "PWD", "TOKEN", "SECRET", "KEY", "CREDENTIAL", "CREDENTIALS")
+# Code, not a value: a dotted name without digits ("settings.azure_api_key") or a call or an
+# index that ends the value ("os.getenv(", "settings["). A digit makes it a token.
+_DOTTED_NAME = re.compile(r"[A-Za-z_]+(?:\.[A-Za-z_]+)+")
+_CALL_OR_INDEX = re.compile(r"[A-Za-z_][A-Za-z_.]*[(\[]")
 _AT_LINE_END = re.compile(r"[ \t]*,?[ \t]*(?:#|\r|\n|$)")
+_LABEL_START = re.compile(r"[{,][ \t]*\w*$")
 
 
-def _is_literal(value: str) -> bool:
-    return value[0] not in _NOT_A_VALUE_START and value.lower() not in _NOT_A_VALUE
+def _has_digit(value: str) -> bool:
+    return any(c.isdigit() for c in value)
 
 
-def _in_label_selector(text: str, start: int) -> bool:
-    # A Prometheus selector such as kube_secret_info{secret="orders-db"} names an object.
-    # The window is short so that many matches on one long line stay linear.
-    line = text[max(0, start - 200) : start].rsplit("\n", 1)[-1]
-    return line.rfind("{") > line.rfind("}")
+def _is_placeholder(value: str) -> bool:
+    if value.lower() in _NOT_A_VALUE or _PLACEHOLDER_SHAPES.fullmatch(value):
+        return True
+    # "$PGPASSWORD" is a variable, "$tr0ng99x" is a password that starts with a dollar sign.
+    return bool(_ENV_VARIABLE.fullmatch(value)) and (not _has_digit(value) or value.isupper())
+
+
+def _is_secret_name(value: str) -> bool:
+    return bool(_SECRET_NAME.fullmatch(value)) and value.endswith(_SECRET_WORDS)
+
+
+def _in_label_selector(match: re.Match[str], value: str) -> bool:
+    # kube_secret_info{secret="orders-db"} names an object. Only this narrow shape is kept:
+    # a weak name, a plain quoted value without digits, directly after "{" or ",". Anything
+    # else in a JSON log line is cleaned. The window is short so a long line stays linear.
+    start = match.start()
+    line = match.string[max(0, start - 200) : start].rsplit("\n", 1)[-1]
+    return (
+        match["sep"] == "="
+        and not _has_digit(value)
+        and line.rfind("{") > line.rfind("}")
+        and bool(_LABEL_START.search(line))
+    )
+
+
+def _full_name(match: re.Match[str]) -> str:
+    # POSTGRES_PASSWORD, not just the secret word in it.
+    start = match.start()
+    first = start
+    while (
+        first > 0
+        and start - first < 100
+        and (match.string[first - 1] in "_-" or match.string[first - 1].isalnum())
+    ):
+        first -= 1
+    return (match.string[first:start] + match["name"]).lower().replace("-", "_")
+
+
+def _repeats_name(match: re.Match[str], value: str) -> bool:
+    folded = value.lower().replace("-", "_")
+    return folded.endswith(match["name"].lower().replace("-", "_")) and folded == _full_name(match)
 
 
 def _keeps_plain_value(match: re.Match[str], value: str, weak: bool) -> bool:
-    name = match["name"].lower().replace("-", "_")
-    if len(value) < 4 or not _is_literal(value):
+    if len(value) < 4 or _is_placeholder(value) or _is_secret_name(value):
         return True
-    if "(" in value or "[" in value or _DOTTED_NAME.fullmatch(value):
+    if _CALL_OR_INDEX.fullmatch(value) or _DOTTED_NAME.fullmatch(value):
         return True
-    if value.lower().replace("-", "_") == name:
-        return True
-    if weak and value.isdigit():
+    if _repeats_name(match, value) or (weak and value.isdigit()):
         return True
     if match["sep"] == ":" and match["post"]:
         if weak or not _AT_LINE_END.match(match.string, match.end()):
             # Prose such as "from Key Vault" has no digit; a secret usually has one.
-            return not any(c.isdigit() for c in value)
-        return value.lower() in _TYPE_NAMES
+            return not _has_digit(value)
+        return value.lower() in _PLACEHOLDER_WORDS
     return False
 
 
+def _keeps_quoted_value(match: re.Match[str], group: str, value: str, weak: bool) -> bool:
+    if _is_placeholder(value) or _is_secret_name(value):
+        return True
+    if weak and value.isdigit():
+        return True
+    if group == "bt":
+        # `orders-db-credentials` is a name in code font; a secret in backticks has a digit.
+        return weak and not _has_digit(value)
+    return group == "dq" and weak and _in_label_selector(match, value)
+
+
 def _named_value(match: re.Match[str]) -> str:
-    if match["sep"] == "=" and _in_label_selector(match.string, match.start()):
-        return match[0]
     weak = match["name"].lower() in _WEAK_NAMES
     for group, quote in _QUOTES:
         value = match[group]
         if value is not None:
-            if not _is_literal(value) or (weak and value.isdigit()):
+            if _keeps_quoted_value(match, group, value, weak):
                 return match[0]
             return f"{match['head']}{quote}{SECRET_MARK}{quote}"
     raw = match["raw"]
-    value = raw.rstrip(".:!?")
+    value = raw.rstrip(".:")
     if _keeps_plain_value(match, value, weak):
         return match[0]
     return f"{match['head']}{SECRET_MARK}{raw[len(value) :]}"
+
+
+def _url_password(match: re.Match[str]) -> str:
+    if _is_placeholder(match["password"]):
+        return match[0]
+    return match[1] + SECRET_MARK
 
 
 def redact_secrets(text: str) -> str:
     text = _PRIVATE_KEY.sub(SECRET_MARK, text)
     text = _JWT.sub(SECRET_MARK, text)
     text = _BEARER.sub(lambda m: m[1] + SECRET_MARK, text)
-    text = _BASIC_AUTH.sub(lambda m: m[1] + SECRET_MARK, text)
-    text = _URL_PASSWORD.sub(lambda m: m[1] + SECRET_MARK, text)
+    text = _BASIC_AUTH.sub(_basic_auth, text)
+    text = _URL_PASSWORD.sub(_url_password, text)
     text = _TOKEN_PREFIXES.sub(SECRET_MARK, text)
     return _NAMED_VALUE.sub(_named_value, text)
 
