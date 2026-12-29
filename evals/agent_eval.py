@@ -449,6 +449,8 @@ def _run(
     except EvalCleanupError as exc:
         print(str(exc), file=sys.stderr)
         code = 1
+        if experiment is not None and len(records) < len(cases) * args.repeats:
+            experiment.mark_incomplete("the run was stopped early")
     except BaseException:
         if experiment is not None:
             experiment.mark_incomplete("the run was stopped early")

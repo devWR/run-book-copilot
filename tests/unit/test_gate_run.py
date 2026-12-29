@@ -525,6 +525,7 @@ def test_the_case_that_hits_the_call_limit_sends_call_limit_exceeded(full_env, t
         for s in json.loads(r.content)
     ]
     assert values == ["CallLimitExceeded"]
+    assert _record(tmp_path)["experiment_complete"] is False
 
 
 def test_a_rejected_access_check_exits_2_before_any_model_call(full_env, tmp_path, capsys):

@@ -300,6 +300,8 @@ def execute(
         )
     except RunStopped as e:
         stop, outcomes, errors = str(e), e.outcomes, e.errors
+        if experiment is not None:
+            experiment.mark_incomplete("the run was stopped early")
 
     thresholds = _thresholds(settings.gate.full if full else settings.gate.smoke)
     scores = summarize(outcomes)

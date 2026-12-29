@@ -699,6 +699,19 @@ def test_an_interrupted_eval_is_recorded_as_incomplete(main_run, monkeypatch):
     assert run.record()["experiment_complete"] is False
 
 
+@pytest.mark.parametrize(("faults", "complete"), [("1,2", False), ("1", True)])
+def test_a_failed_cleanup_is_incomplete_only_if_cases_were_left_out(
+    main_run, spans, monkeypatch, faults, complete
+):
+    import evals.agent_eval as agent_eval
+
+    monkeypatch.setattr(agent_eval, "_clear", lambda *args: ["the fault did not clear"])
+    run = main_run(langfuse=Langfuse())
+    assert agent_eval.main(["--faults", faults, "--repeats", "1", "--langfuse"]) == 1
+    assert len(run.record()["records"]) == 3
+    assert run.record()["experiment_complete"] is complete
+
+
 SERVERS = (
     types.SimpleNamespace(name="telemetry", transport="http"),
     types.SimpleNamespace(name="runbook_search", transport="stdio"),
