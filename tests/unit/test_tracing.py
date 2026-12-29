@@ -474,10 +474,13 @@ def test_item_reaches_a_question_inside_anyio_run(spans: InMemorySpanExporter) -
         with question_span("root", "agent", "why?"):
             pass
 
-    with experiment_item(ITEM):
+    # Not the shared ITEM, which keeps the ids that other tests gave it.
+    item = ExperimentItem("exp-1", "gate run", "ds-1", "item-1")
+    with experiment_item(item):
         anyio.run(scenario)
-    assert finished(spans)["root"].attributes["langfuse.experiment.item.id"] == "item-1"
-    assert ITEM.trace_id is not None
+    root = finished(spans)["root"]
+    assert root.attributes["langfuse.experiment.item.id"] == "item-1"
+    assert item.trace_id == f"{root.context.trace_id:032x}"
 
 
 def test_question_after_the_item_has_no_experiment_values(spans: InMemorySpanExporter) -> None:

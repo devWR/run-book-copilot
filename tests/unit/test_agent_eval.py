@@ -9,7 +9,7 @@ from opentelemetry import trace
 
 from adapters.azure.llm_client import CallLimitExceeded
 from agent.models import AgentResult, Step
-from core.tracing import question_span
+from core.tracing import question_span, tracing_enabled
 from demo_system.ground_truth import load_faults
 from evals.agent_cases import AgentCase, load_agent_cases
 from evals.agent_eval import EvalCleanupError, corpus_version, run_eval
@@ -564,6 +564,8 @@ class Main:
             main.model_calls += 1
             return object()
 
+        for name, value in LANGFUSE_ENV.items():
+            monkeypatch.setenv(name, value)
         monkeypatch.setenv("FAULT_ADMIN_TOKEN", "token")
         monkeypatch.setattr(agent_eval, "RUNS_DIR", tmp_path / "runs")
         monkeypatch.setattr(core.settings, "load_settings", lambda: settings)
@@ -612,7 +614,9 @@ def main_run(monkeypatch, tmp_path):
 def test_without_the_flag_run_question_gets_the_unchanged_environment(main_run, capsys):
     run = main_run()
     assert run() == 0
-    assert run.run_envs == [os.environ]
+    [env] = run.run_envs
+    assert env is os.environ
+    assert not tracing_enabled()
     assert run.record()["experiment"] is None
     assert run.record()["records"][0]["trace_id"] is None
 

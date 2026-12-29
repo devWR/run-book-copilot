@@ -1,3 +1,4 @@
+import os
 import subprocess
 import threading
 from collections.abc import Iterator
@@ -10,6 +11,17 @@ from opentelemetry.util._once import Once
 from otlp_collector import Collector
 
 from core import tracing
+
+# Importing deepeval would load the developer's .env, with real keys, into the test process.
+os.environ["DEEPEVAL_DISABLE_DOTENV"] = "1"
+
+
+@pytest.fixture(autouse=True)
+def no_tracing_variables(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The shell that runs the tests may have them set. A test sets the ones it needs."""
+    for name in list(os.environ):
+        if name.startswith("OTEL_") or name in ("DEPLOYMENT_ENVIRONMENT", "SERVICE_VERSION"):
+            monkeypatch.delenv(name)
 
 
 @pytest.fixture

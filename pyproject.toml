@@ -55,7 +55,8 @@ packages = ["core", "adapters", "ingestion", "rag", "api", "mcp_servers", "agent
 [tool.pytest.ini_options]
 testpaths = ["tests/unit"]
 pythonpath = ["tests/unit", "."]
-addopts = "--import-mode=importlib"
+# deepeval's own pytest plugin imports deepeval before any conftest runs, which loads .env.
+addopts = "--import-mode=importlib -p no:deepeval"
 
 [tool.ruff]
 line-length = 100

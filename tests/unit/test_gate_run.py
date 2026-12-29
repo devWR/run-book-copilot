@@ -374,17 +374,16 @@ def _run_with(full_env, tmp_path, langfuse=None, **kwargs):
     )
 
 
+def _assert_no_leak(captured):
+    for text in (captured.out, captured.err):
+        assert "cloud.example.com" not in text and "c2VjcmV0" not in text
+
+
 def _record(tmp_path):
     return json.loads(next(tmp_path.glob("gate-*.json")).read_text())
 
 
-def test_without_the_flag_the_experiment_fields_are_null_and_tracing_is_untouched(
-    full_env, tmp_path, monkeypatch
-):
-    def never(*args, **kwargs):
-        raise AssertionError("tracing must stay off")
-
-    monkeypatch.setattr(tracing, "configure_tracing", never)
+def test_without_an_experiment_its_record_fields_are_null(full_env, tmp_path):
     assert _run_with(full_env, tmp_path) == 0
     record = _record(tmp_path)
     assert record["experiment"] is None
@@ -498,13 +497,16 @@ def test_the_case_that_hits_the_call_limit_sends_call_limit_exceeded(full_env, t
 def test_a_rejected_access_check_exits_2_before_any_model_call(full_env, tmp_path, capsys):
     llm = _llm_that_answers()
     assert _run_with(full_env, tmp_path, Langfuse(check=401).api(), llm=llm) == 2
-    out = capsys.readouterr().out
-    assert out.startswith("gate not run: ") and "401" in out
+    captured = capsys.readouterr()
+    assert captured.out.startswith("gate not run: ") and "401" in captured.out
+    _assert_no_leak(captured)
     assert llm.calls == 0 and not list(tmp_path.glob("gate-*.json"))
 
 
 @pytest.mark.parametrize(
-    "after", [httpx.ConnectError("down"), 401, 429, 500], ids=["down", "401", "429", "500"]
+    "after",
+    [httpx.ConnectError("down at cloud.example.com"), 401, 429, 500],
+    ids=["down", "401", "429", "500"],
 )
 def test_langfuse_failing_after_the_access_check_changes_no_score_and_no_exit_code(
     full_env, tmp_path, spans, capsys, after
@@ -515,9 +517,10 @@ def test_langfuse_failing_after_the_access_check_changes_no_score_and_no_exit_co
     assert code == 0
     assert _record(tmp_path)["scores"] == _record(plain_dir)["scores"]
     assert _record(tmp_path)["experiment_complete"] is False
-    out = capsys.readouterr().out
-    assert "experiment is incomplete" in out
-    assert "cloud.example.com" not in out and "c2VjcmV0" not in out
+    captured = capsys.readouterr()
+    assert "experiment is incomplete" in captured.out
+    assert "warning: langfuse: " in captured.err
+    _assert_no_leak(captured)
 
 
 def test_the_first_record_is_on_disk_as_incomplete_if_finish_is_interrupted(
@@ -555,21 +558,97 @@ def test_an_interrupted_second_write_keeps_the_first_record_whole(
     assert len(list(tmp_path.iterdir())) == 1
 
 
-def test_main_with_a_client_that_fails_to_close_warns_and_keeps_the_exit_code(monkeypatch, capsys):
-    from evals import experiment, gate
+class GateMain:
+    """Runs `main` with the clients and `execute` replaced. `events` has the order of the calls."""
 
-    class Api:
-        def close(self):
-            raise RuntimeError("https://cloud.example.com")
+    def __init__(self, monkeypatch, settings, outcome=0):
+        import adapters.azure.llm_client as llm_client
+        import adapters.azure.vector_index as vector_index
+        from evals import experiment, gate
 
-    flushed = []
-    monkeypatch.setattr(gate, "start", lambda name, env: (Api(), {"SERVICE_VERSION": "v1"}))
-    monkeypatch.setattr(gate, "_run", lambda *args: 1)
-    monkeypatch.setattr(experiment, "flush_tracing", lambda t: flushed.append(t) or True)
+        self.events, self.passed, self.api = [], {}, self
+
+        def execute(settings, **kwargs):
+            self.events.append("execute")
+            self.passed = kwargs
+            if isinstance(outcome, BaseException):
+                raise outcome
+            return outcome
+
+        def flush(timeout_s):
+            self.events.append("flush")
+            return True
+
+        monkeypatch.setattr(gate, "execute", execute)
+        monkeypatch.setattr(gate, "load_settings", lambda: settings)
+        monkeypatch.setattr(llm_client, "build_sdk_client", lambda *args: object())
+        monkeypatch.setattr(vector_index, "AzureVectorIndex", lambda *args: object())
+        monkeypatch.setattr(experiment, "flush_tracing", flush)
+        monkeypatch.setattr(gate, "start", self.start)
+
+    def start(self, service_name, env):
+        self.events.append("start")
+        return self.api, {**env, "SERVICE_VERSION": "v-test"}
+
+    def close(self):
+        self.events.append("close")
+
+
+def test_main_without_the_flag_never_starts_langfuse_or_tracing(
+    full_env, tmp_path, monkeypatch, fresh_tracing
+):
+    from evals import gate
+
+    def never(*args, **kwargs):
+        raise AssertionError("Langfuse must not be started")
+
+    # The variables are set, as in a real .env. Only the flag may turn tracing on.
+    for name, value in LANGFUSE_ENV.items():
+        monkeypatch.setenv(name, value)
+    run = GateMain(monkeypatch, _settings(full_env, tmp_path), outcome=1)
+    monkeypatch.setattr(gate, "start", never)
+    assert gate.main([]) == 1
+    assert run.events == ["execute"]
+    assert run.passed["langfuse"] is None and run.passed["version"] == "unknown"
+    assert not tracing.tracing_enabled()
+
+
+# 2 is what `execute` returns early, for an empty index or a failed access check.
+@pytest.mark.parametrize("code", [0, 1, 2])
+def test_main_with_the_flag_passes_langfuse_on_and_ends_it(full_env, tmp_path, monkeypatch, code):
+    from evals import gate
+
+    run = GateMain(monkeypatch, _settings(full_env, tmp_path), outcome=code)
+    assert gate.main(["--langfuse"]) == code
+    assert run.events == ["start", "execute", "close", "flush"]
+    assert run.passed["langfuse"] is run.api
+    assert run.passed["version"] == "v-test"
+
+
+@pytest.mark.parametrize("error", [RuntimeError("boom"), KeyboardInterrupt()])
+def test_main_ends_langfuse_when_the_run_raises(full_env, tmp_path, monkeypatch, error):
+    from evals import gate
+
+    run = GateMain(monkeypatch, _settings(full_env, tmp_path), outcome=error)
+    with pytest.raises(type(error)):
+        gate.main(["--langfuse"])
+    assert run.events == ["start", "execute", "close", "flush"]
+
+
+def test_main_with_a_client_that_fails_to_close_warns_and_keeps_the_exit_code(
+    full_env, tmp_path, monkeypatch, capsys
+):
+    from evals import gate
+
+    def broken():
+        raise RuntimeError("https://cloud.example.com")
+
+    run = GateMain(monkeypatch, _settings(full_env, tmp_path), outcome=1)
+    run.close = broken
     assert gate.main(["--langfuse"]) == 1
     err = capsys.readouterr().err
     assert "RuntimeError" in err and "cloud.example.com" not in err
-    assert flushed == [5.0]
+    assert run.events == ["start", "execute", "flush"]
 
 
 def test_main_without_the_endpoint_exits_2_and_builds_no_client(monkeypatch, capsys):
@@ -580,7 +659,6 @@ def test_main_without_the_endpoint_exits_2_and_builds_no_client(monkeypatch, cap
         raise AssertionError("the SDK client must not be built")
 
     monkeypatch.setattr(llm_client, "build_sdk_client", never)
-    monkeypatch.delenv("OTEL_EXPORTER_OTLP_TRACES_ENDPOINT", raising=False)
     assert main(["--langfuse"]) == 2
     out = capsys.readouterr().out
     assert out.startswith("gate not run: ") and "Traceback" not in out
