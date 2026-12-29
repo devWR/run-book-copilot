@@ -120,6 +120,33 @@ def test_malformed_headers_turn_tracing_off_without_showing_the_value(
     assert SECRET not in caplog.text
 
 
+def test_template_placeholder_in_a_header_leaves_tracing_off(
+    fresh_tracing: None, caplog: pytest.LogCaptureFixture
+) -> None:
+    headers = "Authorization=Bearer%20<secret-key>,langfuse-project-id=<project-id>"
+
+    assert configure_tracing("svc", {**CLOSED_PORT, HEADERS: headers}) is False
+
+    assert HEADERS in caplog.text
+    assert "placeholder" in caplog.text
+
+
+def test_failed_export_does_not_log_the_url(
+    fresh_tracing: None, caplog: pytest.LogCaptureFixture, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("NO_PROXY", "127.0.0.1")
+    env = {**CLOSED_PORT, ENDPOINT: f"{CLOSED_PORT[ENDPOINT]}?key={SECRET}"}
+    assert configure_tracing("svc", env) is True
+    with span("child", "tool"):
+        pass
+
+    flush_tracing(0.5)
+
+    logged = [r for r in caplog.records if r.name.startswith("opentelemetry.exporter")]
+    assert any("ConnectionError" in r.getMessage() for r in logged)
+    assert SECRET not in caplog.text
+
+
 @pytest.mark.parametrize("authorization", ["Bearer%20key", "Bearer key"])
 def test_header_value_may_be_percent_encoded(
     fresh_tracing: None, collector: Collector, authorization: str
@@ -379,6 +406,22 @@ def test_spans_of_the_mcp_package_are_captured(spans: InMemorySpanExporter) -> N
     assert "MCP send tools/call t" in finished(spans)
 
 
+def test_error_text_of_other_packages_is_not_exported(spans: InMemorySpanExporter) -> None:
+    tracer = trace.get_tracer("mcp-python-sdk")
+    with pytest.raises(RuntimeError), tracer.start_as_current_span("raised"):
+        raise RuntimeError(SECRET)
+    with tracer.start_as_current_span("returned") as current:
+        current.set_attribute("error.type", "-32603")
+        current.set_status(StatusCode.ERROR, SECRET)
+
+    raised, returned = finished(spans)["raised"], finished(spans)["returned"]
+    assert raised.status.status_code is returned.status.status_code is StatusCode.ERROR
+    assert raised.status.description == "RuntimeError"
+    assert returned.status.description == "-32603"
+    assert raised.events[0].attributes["exception.type"] == "RuntimeError"
+    assert SECRET not in raised.to_json() + returned.to_json()
+
+
 def test_span_keeps_the_given_attributes(spans: InMemorySpanExporter) -> None:
     with span("s", "tool", {"gen_ai.tool.name": "query_logs"}) as s:
         s.set_attribute("copilot.size", 3)
@@ -561,7 +604,8 @@ def test_text_with_a_lone_surrogate_exports(
         with span(f"tool {bad}", "tool", {"text": bad, "list": [bad, "ok"]}) as s:
             s.set_attribute("later", bad)
             s.add_event("event", {"text": bad})
-            s.set_status(StatusCode.ERROR, bad)
+            s.set_attribute("error.type", bad)
+            s.set_status(StatusCode.ERROR)
     assert flush_tracing(5) is True
 
     [(_, _, message)] = collector.requests

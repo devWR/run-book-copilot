@@ -67,7 +67,7 @@ If something is missing, explain what it is and what it costs. Create it with th
 The resource group must already exist. The Bicep does not create it.
 Model deployments cost money per use. Recommend the budget alert before the developer creates them. The Search Free tier costs nothing, but Azure can delete an idle Free service. If it is gone, redeploy and re-run ingestion.
 
-Langfuse is not used yet. Do not ask for its keys until the tracing milestone.
+Langfuse is optional and not needed for the first run. If they want traces, point them to "Tracing" in the README. The placeholder values in the template leave tracing off.
 
 ### 5. Create the local `.env`
 

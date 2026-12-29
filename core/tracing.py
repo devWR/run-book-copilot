@@ -286,11 +286,25 @@ def _parse_headers(text: str) -> dict[str, str]:
             r"[\x21-\x7e]([\x20-\x7e]*[\x21-\x7e])?", value
         ):
             raise _ConfigError(f"{_HEADERS} is not a list of name=value pairs")
+        # A copied .env template must not start sending questions with a made-up key.
+        if re.search(r"<[^<>]*>", value):
+            raise _ConfigError(f"{_HEADERS} still has a <placeholder> from the template")
         headers[name] = value
     return headers
 
 
+def _log_only_exception_types(record: logging.LogRecord) -> bool:
+    # The message of a connection error holds the full URL, and some backends take a key there.
+    if isinstance(record.args, tuple):
+        record.args = tuple(
+            type(a).__name__ if isinstance(a, BaseException) else a for a in record.args
+        )
+    record.exc_info = record.exc_text = None
+    return True
+
+
 def _otlp_exporter(endpoint: str, headers: dict[str, str]) -> OTLPSpanExporter:
+    logging.getLogger(OTLPSpanExporter.__module__).addFilter(_log_only_exception_types)
     # Even with explicit headers, the exporter reads these variables. It would log bad entries in
     # full and add the generic headers, which belong to another system, to our requests.
     hidden = {k: os.environ.pop(k) for k in (_HEADERS, _GENERIC_HEADERS) if k in os.environ}
@@ -342,9 +356,11 @@ class _CommonAttributes(SpanProcessor):
 
 
 class _CleanTextExporter(SpanExporter):
-    """Replaces lone surrogates, which a model can produce and protobuf cannot encode.
+    """Makes every span safe to export, also those of other packages.
 
-    One of them in a span name would lose the whole batch.
+    Replaces lone surrogates, which a model can produce and protobuf cannot encode. One of them in
+    a span name would lose the whole batch. Reduces errors to their type, because the mcp package
+    records full exception messages and those can hold a URL.
     """
 
     def __init__(self, exporter: SpanExporter) -> None:
@@ -360,6 +376,20 @@ class _CleanTextExporter(SpanExporter):
         return self._exporter.force_flush(timeout_millis)
 
 
+def _error_type(span: ReadableSpan) -> str | None:
+    if span.status.status_code is not StatusCode.ERROR:
+        return None
+    sources = [span.attributes or {}, *(e.attributes or {} for e in span.events)]
+    types = (s.get("error.type") or s.get("exception.type") for s in sources)
+    return next((str(t) for t in types if t), None)
+
+
+def _clean_event(event: Event) -> Event:
+    hidden = ("exception.message", "exception.stacktrace")
+    attributes = {k: v for k, v in (event.attributes or {}).items() if k not in hidden}
+    return Event(event.name, _clean(attributes), event.timestamp)
+
+
 def _clean_span(span: ReadableSpan) -> ReadableSpan:
     return ReadableSpan(
         name=_clean(span.name),
@@ -367,10 +397,10 @@ def _clean_span(span: ReadableSpan) -> ReadableSpan:
         parent=span.parent,
         resource=span.resource,
         attributes=_clean(span.attributes),
-        events=[Event(e.name, _clean(e.attributes), e.timestamp) for e in span.events],
+        events=[_clean_event(e) for e in span.events],
         links=span.links,
         kind=span.kind,
-        status=Status(span.status.status_code, _clean(span.status.description)),
+        status=Status(span.status.status_code, _clean(_error_type(span))),
         start_time=span.start_time,
         end_time=span.end_time,
         instrumentation_scope=span.instrumentation_scope,
