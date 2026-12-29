@@ -1,6 +1,7 @@
 """Secrets in telemetry, from the backend answer to the text of the agent."""
 
 import re
+import time
 from pathlib import Path
 
 import anyio
@@ -219,3 +220,92 @@ def test_ordinary_telemetry_comes_out_unchanged(full_env, planted):
 
     with_rules, without = anyio.run(texts, True), anyio.run(texts, False)
     assert with_rules == without and all(with_rules)
+
+
+# --- a private key that is spread over several strings ---
+
+BEGIN, END = ("-----" + word + " RSA PRIVATE" + " KEY-----" for word in ("BEGIN", "END"))
+KEY_LINES = [f"FakeKeyBody{n}notReal" * 3 for n in "ABCDE"]
+PRINTED = [BEGIN, *KEY_LINES, END]
+ORDINARY = "processor returned error"
+
+
+def as_logs(lines, step=1):
+    # The backend sends the newest entry first or last, and equal times in any order.
+    values = [(10**9 + i * step, line) for i, line in enumerate([ORDINARY, *lines])]
+    return "search_logs", {"query": '{a="b"}'}, loki_streams(({"service_name": "orders"}, values))
+
+
+def as_spans(lines):
+    spans = [
+        {**span(note=line, trace=TRACE_ID), "spanId": f"{i:016x}"}
+        for i, line in enumerate([ORDINARY, *lines])
+    ]
+    return "get_trace", {"trace_id": TRACE_ID}, one_trace(*spans)
+
+
+@pytest.mark.parametrize("guards", [None, rules], ids=["server alone", "with the agent"])
+@pytest.mark.parametrize(
+    "place",
+    [
+        as_logs,
+        lambda lines: as_logs(lines[::-1]),
+        lambda lines: as_logs(lines, step=0),
+        lambda lines: as_logs(lines[::-1], step=0),
+        as_spans,
+        lambda lines: as_spans(lines[::-1]),
+    ],
+    ids=["logs", "logs reversed", "same time", "same time reversed", "spans", "spans reversed"],
+)
+def test_a_key_printed_line_by_line_does_not_reach_the_model_or_the_answer(place, guards):
+    result, read = ask(place, PRINTED, guards and guards())
+    everything = read + result.answer.model_dump_json()
+    for line in KEY_LINES:
+        assert fragments(line, everything) == set()
+    assert "PRIVATE KEY" not in everything and ORDINARY in read
+    if "spans" in read:
+        assert TRACE_ID in read.split("<tool_result>")[-1]
+
+
+def test_long_plain_words_stay_when_no_key_was_opened():
+    whole = "\n".join(PRINTED)
+    for lines in (KEY_LINES, [END, *KEY_LINES], [whole, *KEY_LINES]):
+        _, read = ask(as_logs, lines, None)
+        assert KEY_LINES[-1] in read
+
+
+def test_an_opened_key_leaves_ids_and_structure_alone():
+    body = one_trace(span(note=BEGIN), span(note=KEY_LINES[0], trace=TRACE_ID))
+    client = make_client(lambda _r: httpx.Response(200, json=body))
+    expected = one_trace(
+        span(note="[removed secret]"), span(note="[removed secret]", trace=TRACE_ID)
+    )
+    assert client.get_json("tempo", f"/api/traces/{TRACE_ID}") == expected
+
+
+def test_keys_of_an_object_are_cleaned_and_none_is_lost():
+    first, second = (f"postgres://app:Fake-Pw{n}-notreal@db.test/x" for n in (1, 2))
+    clean = "postgres://app:[removed secret]@db.test/x"
+    body = {"metric": {first: "a", "service": "b", second: "c", f"{clean} (2)": "d"}}
+    client = make_client(lambda _r: httpx.Response(200, json=body))
+    got = client.get_json("prometheus", "/api/v1/query_range")
+    assert got["metric"] == {
+        clean: "a",
+        "service": "b",
+        f"{clean} (2)": "c",
+        f"{clean} (2) (3)": "d",
+    }
+
+
+def test_many_equal_keys_take_linear_time():
+    body = {f"password=Fake{n}notreal": n for n in range(50_000)}
+    client = make_client(lambda _r: httpx.Response(200, json=body))
+    started = time.perf_counter()
+    assert len(client.get_json("prometheus", "/api/v1/query_range")) == 50_000
+    assert time.perf_counter() - started < 5.0
+
+
+def test_a_log_line_with_a_long_gap_does_not_block_the_server():
+    started = time.perf_counter()
+    _, read = ask(as_logs, [f"password: abcd{' ' * 400_000}x"] * 4, None)
+    assert ORDINARY in read and time.perf_counter() - started < 5.0

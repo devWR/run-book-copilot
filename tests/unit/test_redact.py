@@ -3,7 +3,7 @@ from pathlib import Path
 
 import pytest
 
-from core.redact import redact_hosts, redact_secrets
+from core.redact import is_key_line, opens_private_key, redact_hosts, redact_secrets
 
 SECRET = "[removed secret]"
 HOST = "[removed host]"
@@ -383,6 +383,55 @@ def test_rules_finish_fast_on_hostile_text():
         redact_secrets(text)
         redact_hosts(text, SUFFIXES)
         assert time.perf_counter() - started < 1.0, chunk
+
+
+@pytest.mark.parametrize("end", ["x", "", ",", " , x", "}"])
+def test_a_long_gap_after_a_value_takes_linear_time(end):
+    text = f"password: abcd{' ' * 400_000}{end}"
+    started = time.perf_counter()
+    redact_secrets(text)
+    assert time.perf_counter() - started < 1.0
+
+
+KEY_LINE = "FakeKeyLine7" * 4
+
+
+@pytest.mark.parametrize(
+    ("text", "is_open"),
+    [
+        ("-----BEGIN PRIVATE KEY-----", True),
+        (f"log: -----BEGIN RSA PRIVATE KEY----- {KEY_LINE}", True),
+        (f"-----BEGIN PRIVATE KEY-----\n{KEY_LINE}\n-----END PRIVATE KEY-----", False),
+        ("-----END PRIVATE KEY----- then -----BEGIN PRIVATE KEY-----", True),
+        ("-----BEGIN PUBLIC KEY-----", False),
+        ("the PRIVATE KEY----- words", False),
+    ],
+)
+def test_opens_private_key(text, is_open):
+    assert opens_private_key(text) is is_open
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        KEY_LINE,
+        f"  {KEY_LINE}==\n",
+        "a" * 33,
+        "-----END PRIVATE KEY-----",
+        " -----END RSA PRIVATE KEY-----\n",
+    ],
+)
+def test_is_key_line(text):
+    assert is_key_line(text)
+
+
+@pytest.mark.parametrize(
+    "text",
+    ["a" * 32, "4bf92f3577b34da6a3ce929d0e0e4736", f"{KEY_LINE} x", f"id={KEY_LINE}x", "", "=" * 40]
+    + [f"{KEY_LINE}===", "processor returned error", "9" * 19],
+)
+def test_ordinary_text_is_no_key_line(text):
+    assert not is_key_line(text)
 
 
 def test_no_corpus_file_is_changed_by_secret_rules():

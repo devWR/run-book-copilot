@@ -17,6 +17,10 @@ _PRIVATE_KEY = re.compile(
     r"(?:[^-]|-(?!----END))*"
     r"(?:-----END [A-Z ]{0,20}PRIVATE KEY-----)?"
 )
+_KEY_BEGIN = re.compile(r"-----BEGIN [A-Z ]{0,20}PRIVATE KEY-----")
+_KEY_END = re.compile(r"-----END [A-Z ]{0,20}PRIVATE KEY-----")
+# 33, so that an id of 32 hexadecimal characters is not a line of a key.
+_KEY_LINE = re.compile(r"[A-Za-z0-9+/]{33,}={0,2}")
 
 # Before the Bearer rule, so that "Bearer <jwt>" is removed whole.
 _JWT = re.compile(r"(?<![A-Za-z0-9_-])eyJ[A-Za-z0-9_-]{5,}\.[A-Za-z0-9_-]{5,}\.[A-Za-z0-9_-]*")
@@ -108,7 +112,7 @@ _CALL_OR_INDEX = re.compile(r"[A-Za-z_][A-Za-z_.]*[(\[]")
 _CALL_WITH_NAME = re.compile(
     r"[A-Za-z_][\w.]*(?:\((?:[A-Za-z_][A-Za-z_.]*)?(?=[),])|\[[A-Za-z_][A-Za-z_.]*(?=\]))"
 )
-_AT_LINE_END = re.compile(r"\}*[ \t]*,?[ \t]*(?:#|\r|\n|$)")
+_AT_LINE_END = re.compile(r"\}*[ \t]*(?:,[ \t]*)?(?:#|\r|\n|$)")
 _LABEL_START = re.compile(r"[{,][ \t]*\w*$")
 
 
@@ -217,6 +221,19 @@ def redact_secrets(text: str) -> str:
     text = _URL_PASSWORD.sub(_url_password, text)
     text = _TOKEN_PREFIXES.sub(SECRET_MARK, text)
     return _NAMED_VALUE.sub(_named_value, text)
+
+
+def opens_private_key(text: str) -> bool:
+    """Whether a private key starts in this text and does not end in it."""
+    begins = [match.end() for match in _KEY_BEGIN.finditer(text)]
+    return bool(begins) and _KEY_END.search(text, begins[-1]) is None
+
+
+def is_key_line(text: str) -> bool:
+    """Whether a text could be one line of a printed private key. Many other long words could be
+    one too, so ask only next to a text that opens a key."""
+    line = text.strip()
+    return bool(_KEY_LINE.fullmatch(line) or _KEY_END.fullmatch(line))
 
 
 _OCTET = r"(?:25[0-5]|2[0-4]\d|1\d\d|[1-9]?\d)"

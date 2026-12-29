@@ -1,10 +1,11 @@
 import re
-from collections.abc import Mapping
+from collections.abc import Callable, Iterator, Mapping
+from itertools import count
 from typing import Any, Literal
 
 import httpx
 
-from core.redact import redact_secrets
+from core.redact import SECRET_MARK, is_key_line, opens_private_key, redact_secrets
 from core.tracing import span
 from mcp_servers.telemetry.summarise import one_line
 
@@ -118,14 +119,42 @@ class ReadOnlyClient:
         return _without_secrets(body) if redact else body
 
 
-def _without_secrets(value: Any) -> Any:
+def _without_secrets(body: Any) -> Any:
+    if not any(opens_private_key(text) for text in _texts(body)):
+        return _map_texts(body, redact_secrets)
+    # A log collector may store a printed key as one entry per line, and in any order, so no
+    # single text shows that it belongs to a key.
+    return _map_texts(body, lambda t: SECRET_MARK if is_key_line(t) else redact_secrets(t))
+
+
+def _texts(value: Any) -> Iterator[str]:
     if isinstance(value, str):
-        return redact_secrets(value)
+        yield value
+    elif isinstance(value, list):
+        for item in value:
+            yield from _texts(item)
+    elif isinstance(value, dict):
+        yield from value
+        for item in value.values():
+            yield from _texts(item)
+
+
+def _map_texts(value: Any, clean: Callable[[str], str]) -> Any:
+    if isinstance(value, str):
+        return clean(value)
     if isinstance(value, list):
-        return [_without_secrets(v) for v in value]
-    if isinstance(value, dict):
-        return {k: _without_secrets(v) for k, v in value.items()}
-    return value
+        return [_map_texts(v, clean) for v in value]
+    if not isinstance(value, dict):
+        return value
+    out: dict[str, Any] = {}
+    numbers = count(2)
+    for key, item in value.items():
+        name = clean(key)
+        # Two keys can be equal once their secrets are gone. A number keeps both entries.
+        while name in out:
+            name = f"{name} ({next(numbers)})"
+        out[name] = _map_texts(item, clean)
+    return out
 
 
 def _backend_message(response: httpx.Response, redact: bool) -> str:

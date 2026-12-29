@@ -50,8 +50,9 @@ def test_telemetry_image_gets_only_the_two_modules_of_core_it_needs() -> None:
     ]
 
 
-def test_the_telemetry_server_starts_with_the_files_of_its_image(tmp_path) -> None:
-    """The image leaves most of core out, so one more import there would break it."""
+def test_the_telemetry_server_loads_no_project_module_that_its_image_lacks(tmp_path) -> None:
+    """An editable install puts the repository on the path, so a missing file is still found there.
+    Only the place that each module was loaded from shows that the image would not have it."""
     for line in _text("mcp_servers/telemetry/Dockerfile").splitlines():
         if not line.startswith("COPY ") or "--from" in line or "pyproject" in line:
             continue
@@ -62,10 +63,17 @@ def test_the_telemetry_server_starts_with_the_files_of_its_image(tmp_path) -> No
             else:
                 (tmp_path / target).mkdir(parents=True, exist_ok=True)
                 shutil.copy(ROOT / source, tmp_path / target)
-    code = "import core.redact, mcp_servers.telemetry.__main__ as m; print(m.__file__)"
+    code = (
+        "import sys, mcp_servers.telemetry.__main__\n"
+        "for m in list(sys.modules.values()): print(getattr(m, '__file__', None) or '')"
+    )
     env = {"PATH": os.environ["PATH"], "PYTHONPATH": str(tmp_path)}
     done = subprocess.run(
         [sys.executable, "-c", code], cwd=tmp_path, env=env, capture_output=True, text=True
     )
     assert done.returncode == 0, done.stderr
-    assert str(tmp_path.resolve()) in str(Path(done.stdout.strip()).resolve())
+    loaded = {Path(line).resolve() for line in done.stdout.splitlines() if line}
+    copied = {p.relative_to(tmp_path.resolve()) for p in loaded if tmp_path.resolve() in p.parents}
+    assert {Path("core/redact.py"), Path("mcp_servers/telemetry/server.py")} <= copied
+    ours = [p.relative_to(ROOT) for p in loaded if ROOT in p.parents]
+    assert [p for p in ours if p.parts[0] != ".venv"] == []
