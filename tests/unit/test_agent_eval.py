@@ -1,16 +1,25 @@
 import json
+import os
+import types
+from datetime import UTC, datetime
 
+import httpx
 import pytest
+from opentelemetry import trace
 
 from adapters.azure.llm_client import CallLimitExceeded
 from agent.models import AgentResult, Step
+from core.tracing import question_span
 from demo_system.ground_truth import load_faults
 from evals.agent_cases import AgentCase, load_agent_cases
 from evals.agent_eval import EvalCleanupError, corpus_version, run_eval
+from evals.experiment import AGENT_DATASET, CaseItem, Experiment
 from evals.judge import Verdict
+from evals.langfuse_api import LangfuseApi
 from rag.models import CheckedAnswer, Citation
 
 FAULTS = {f.switch: f for f in load_faults()}
+NOW = datetime(2026, 12, 29, 10, 0, 0, tzinfo=UTC)
 
 
 def cases_for(*switches, per=3):
@@ -83,7 +92,7 @@ class Env:
         self.log.append(("judge", case.id))
         return Verdict(reason="r", correct=self._verdict)
 
-    def run(self, cases, repeats=2, sink=None, baseline=False):
+    def run(self, cases, repeats=2, sink=None, baseline=False, experiment=None):
         return run_eval(
             cases,
             repeats,
@@ -96,6 +105,7 @@ class Env:
             clear_wait=self.clear_wait,
             sink=sink,
             baseline=baseline,
+            experiment=experiment,
         )
 
 
@@ -224,14 +234,14 @@ def test_run_record_file_has_metadata_and_no_endpoint_or_key(tmp_path, full_env)
     from evals.agent_eval import write_record
 
     records = Env().run(cases_for("slow_query", per=1), repeats=1)
-    path = write_record(records, {"prompt_version": "abcd1234", "repeats": 1}, False, tmp_path)
+    path = write_record(records, {"prompt_version": "abcd1234", "repeats": 1}, False, tmp_path, NOW)
     text = path.read_text()
     data = json.loads(text)
     assert data["prompt_version"] == "abcd1234" and len(data["records"]) == 1
     assert path.name.startswith("agent-") and "baseline" not in path.name
     for value in full_env.values():
         assert value not in text
-    baseline = write_record(records, {}, True, tmp_path)
+    baseline = write_record(records, {}, True, tmp_path, NOW)
     assert baseline.name.endswith("-baseline.json")
 
 
@@ -336,3 +346,354 @@ def test_run_meta_records_judge_prompt_version():
     )
     assert meta["judge_prompt_version"] == prompt_version("judge prompt")
     assert meta["prompt_version"] == prompt_version("agent prompt")
+
+
+# --- --langfuse: the run as an experiment -------------------------------------------------
+
+HOST = "cloud.example.com"
+KEY = "c2VjcmV0LWtleQ=="
+LANGFUSE_ENV = {
+    "OTEL_EXPORTER_OTLP_TRACES_ENDPOINT": f"https://{HOST}/api/public/otel/v1/traces",
+    "OTEL_EXPORTER_OTLP_TRACES_HEADERS": f"authorization=Basic {KEY}",
+}
+
+
+class Langfuse:
+    """Answers the access check with `check` and every later request with `after`."""
+
+    def __init__(self, check=200, after=202):
+        self.check, self.after, self.requests, self.closed = check, after, [], 0
+
+    def __call__(self, request):
+        self.requests.append(request)
+        status = self.check if len(self.requests) == 1 else self.after
+        if isinstance(status, Exception):
+            raise status
+        return httpx.Response(status, json={})
+
+    def api(self):
+        return LangfuseApi.from_env(LANGFUSE_ENV, httpx.MockTransport(self))
+
+    def scores(self):
+        return [
+            s
+            for r in self.requests
+            if r.url.path.endswith("/scores")
+            for s in json.loads(r.content)
+        ]
+
+
+def open_experiment(cases, server=None):
+    server = server or Langfuse()
+    items = [CaseItem(c.id, c.question, c.expect_diagnosis, {"fault": c.fault}) for c in cases]
+    exp = Experiment.open(server.api(), "agent-all-v1-20261229T100000Z", AGENT_DATASET, items)
+    server.requests.clear()
+    return exp, server
+
+
+def traced_answer(case):
+    with question_span("invoke_agent", "agent", case.question):
+        return good_result()
+
+
+def roots(spans):
+    return [s for s in spans.get_finished_spans() if s.parent is None]
+
+
+def test_each_repeat_has_its_own_trace_id_and_both_name_the_same_item(spans):
+    cases = cases_for("slow_query", per=1)
+    exp, server = open_experiment(cases)
+    records = Env(run_one=traced_answer).run(cases, repeats=2, experiment=exp)
+    found = roots(spans)
+    assert [r.trace_id for r in records] == [format(s.context.trace_id, "032x") for s in found]
+    assert records[0].trace_id != records[1].trace_id
+    assert {s.attributes["langfuse.experiment.item.id"] for s in found} == {"slow_query-0"}
+    assert [s.attributes["langfuse.experiment.item.metadata.repeat"] for s in found] == ["0", "1"]
+    assert {s["traceId"] for s in server.scores()} == {r.trace_id for r in records}
+
+
+def test_the_four_scores_of_a_run_are_sent_after_its_record_is_kept(spans):
+    cases = cases_for("slow_query", per=1)
+    exp, server = open_experiment(cases)
+    sink: list = []
+    seen: list = []
+    original = exp.score
+    exp.score = lambda item, scores: (seen.append(len(sink)), original(item, scores))[1]
+    Env(run_one=traced_answer).run(cases, repeats=1, experiment=exp, sink=sink)
+    assert seen == [1]
+    assert [s["name"] for s in server.scores()] == [
+        "passed",
+        "diagnosis_ok",
+        "tool_fraction",
+        "evidence_fraction",
+    ]
+
+
+def test_a_refused_run_is_a_normal_record_with_the_four_scores(spans):
+    def refuse(case):
+        with question_span("invoke_agent", "agent", case.question):
+            r = good_result()
+            r.answer = CheckedAnswer(
+                answerable=False, answer="n", citations=[], refusal_reason="model_refused"
+            )
+            r.stop_reason = "refused"
+            return r
+
+    cases = cases_for("slow_query", per=1)
+    exp, server = open_experiment(cases)
+    Env(run_one=refuse).run(cases, repeats=1, experiment=exp)
+    assert len(server.scores()) == 4
+
+
+def test_a_run_that_raises_after_its_root_span_started_keeps_the_trace_id(spans):
+    def boom(case):
+        with question_span("invoke_agent", "agent", case.question):
+            raise RuntimeError("secret detail")
+
+    cases = cases_for("slow_query", per=1)
+    exp, server = open_experiment(cases)
+    records = Env(run_one=boom).run(cases, repeats=1, experiment=exp)
+    assert records[0].trace_id == format(roots(spans)[0].context.trace_id, "032x")
+    assert records[0].error == "RuntimeError"
+    assert [(s["name"], s["value"]) for s in server.scores()] == [("case_error", "RuntimeError")]
+
+
+def test_an_unsettled_fault_has_no_trace_id_and_sends_no_score(spans):
+    cases = cases_for("slow_query", per=1)
+    exp, server = open_experiment(cases)
+    records = Env(settled=False).run(cases, repeats=2, experiment=exp)
+    assert [r.trace_id for r in records] == [None, None]
+    assert not server.requests
+
+
+def test_judge_calls_make_no_spans(spans):
+    env = Env(run_one=traced_answer)
+
+    def judge(case, text):
+        with trace.get_tracer("judge-test").start_as_current_span("judge call"):
+            return Verdict(reason="r", correct=True)
+
+    env.judge = judge
+    cases = cases_for("slow_query", per=1)
+    exp, _ = open_experiment(cases)
+    env.run(cases, repeats=1, experiment=exp)
+    assert [s.name for s in spans.get_finished_spans()] == ["invoke_agent"]
+
+
+def test_an_interrupt_while_sending_scores_still_clears_the_fault(spans):
+    cases = cases_for("slow_query", per=1)
+    exp, _ = open_experiment(cases)
+
+    def interrupted(item, scores):
+        raise KeyboardInterrupt
+
+    exp.score = interrupted
+    env = Env(run_one=traced_answer)
+    with pytest.raises(KeyboardInterrupt):
+        env.run(cases, repeats=1, experiment=exp)
+    assert ("fault", "orders", None) in env.log
+
+
+def test_a_record_file_is_named_from_the_given_time_and_a_second_write_replaces_it(tmp_path):
+    from evals.agent_eval import write_record
+
+    records = Env().run(cases_for("slow_query", per=1), repeats=1)
+    first = write_record(records, {"experiment_complete": False}, False, tmp_path, NOW)
+    second = write_record(records, {"experiment_complete": True}, False, tmp_path, NOW)
+    assert first == second and first.name == "agent-20261229T100000Z.json"
+    assert json.loads(first.read_text())["experiment_complete"] is True
+    assert list(tmp_path.iterdir()) == [first]
+
+
+def test_a_failed_write_keeps_the_first_record_and_leaves_no_temporary_file(tmp_path):
+    from evals.agent_eval import write_record
+
+    records = Env().run(cases_for("slow_query", per=1), repeats=1)
+    path = write_record(records, {"experiment_complete": False}, False, tmp_path, NOW)
+    before = path.read_text()
+    with pytest.raises(TypeError):
+        write_record(records, {"bad": object()}, False, tmp_path, NOW)
+    assert path.read_text() == before and list(tmp_path.iterdir()) == [path]
+
+
+class Main:
+    """Runs `main` with the stack, the settings and the model replaced."""
+
+    def __init__(self, monkeypatch, tmp_path, langfuse=None, quiet=True):
+        import agent.run
+        import core.settings
+        import demo_system.stack as stack_module
+        import demo_system.verify as verify
+        import evals.agent_eval as agent_eval
+        import evals.experiment as experiment
+        import evals.judge as judge
+
+        self.langfuse, self.stack, self.run_envs, self.model_calls = langfuse, None, [], 0
+        main = self
+        settings = types.SimpleNamespace(
+            azure_openai=types.SimpleNamespace(
+                chat_deployment="c", embedding_deployment="e", embedding_dimensions=3
+            ),
+            eval=types.SimpleNamespace(judge_deployment="j", agent_judge_max_calls=5),
+            ingestion=types.SimpleNamespace(corpus_dir=tmp_path),
+            agent=types.SimpleNamespace(model_dump=dict),
+        )
+
+        class Stack:
+            closed = 0
+
+            def __init__(self, *args):
+                main.stack = self
+                self.log = []
+
+            def set_fault(self, service, name):
+                self.log.append(name)
+
+            def close(self):
+                self.closed += 1
+
+        async def run_question(question, settings, *, servers=None, env=None, **kwargs):
+            main.run_envs.append(env)
+            with question_span("invoke_agent", "agent", question):
+                return good_result()
+
+        def sdk(*args, **kwargs):
+            main.model_calls += 1
+            return object()
+
+        monkeypatch.setenv("FAULT_ADMIN_TOKEN", "token")
+        monkeypatch.setattr(agent_eval, "RUNS_DIR", tmp_path / "runs")
+        monkeypatch.setattr(core.settings, "load_settings", lambda: settings)
+        monkeypatch.setattr(stack_module, "StackClient", Stack)
+        monkeypatch.setattr(stack_module, "StackUrls", types.SimpleNamespace(from_env=dict))
+        monkeypatch.setattr(stack_module, "set_load_profile", lambda profile: None)
+        monkeypatch.setattr(stack_module, "wait_for", lambda *a, **k: quiet)
+        monkeypatch.setattr(verify, "measure", lambda stack, fault: None)
+        monkeypatch.setattr(verify, "failures", lambda measured, checks: [])
+        monkeypatch.setattr(agent.run, "run_question", run_question)
+        monkeypatch.setattr("adapters.azure.llm_client.build_sdk_client", sdk)
+        monkeypatch.setattr(judge, "judge_text", lambda *a, **k: Verdict(reason="r", correct=True))
+        if langfuse is not None:
+            self.closed = 0
+            real_close = LangfuseApi.close
+
+            def close(api):
+                self.closed += 1
+                real_close(api)
+
+            monkeypatch.setattr(LangfuseApi, "close", close)
+            real_from_env = LangfuseApi.from_env
+            monkeypatch.setattr(
+                LangfuseApi,
+                "from_env",
+                lambda env, transport=None: real_from_env(env, httpx.MockTransport(langfuse)),
+            )
+            monkeypatch.setattr(experiment, "configure_tracing", lambda *a, **k: True)
+        self.runs = tmp_path / "runs"
+
+    def __call__(self, *argv):
+        from evals.agent_eval import main
+
+        case = next(c.id for c in load_agent_cases() if c.fault == "slow_query")
+        return main(["--cases", case, "--repeats", "1", *argv])
+
+    def record(self):
+        return json.loads(next(self.runs.glob("agent-*.json")).read_text())
+
+
+@pytest.fixture
+def main_run(monkeypatch, tmp_path):
+    return lambda **kwargs: Main(monkeypatch, tmp_path, **kwargs)
+
+
+def test_without_the_flag_run_question_gets_the_unchanged_environment(main_run, capsys):
+    run = main_run()
+    assert run() == 0
+    assert run.run_envs == [os.environ]
+    assert run.record()["experiment"] is None
+    assert run.record()["records"][0]["trace_id"] is None
+
+
+def test_with_the_flag_run_question_gets_the_eval_environment_and_os_environ_is_untouched(
+    main_run, monkeypatch, capsys
+):
+    monkeypatch.setenv("DEPLOYMENT_ENVIRONMENT", "dev")
+    run = main_run(langfuse=Langfuse())
+    assert run("--langfuse") == 0
+    assert run.run_envs[0]["DEPLOYMENT_ENVIRONMENT"] == "eval"
+    assert os.environ["DEPLOYMENT_ENVIRONMENT"] == "dev"
+    record = run.record()
+    assert record["experiment"].startswith("agent-subset-") and record["experiment_complete"]
+    assert run.closed == 1 and run.stack.closed == 1
+
+
+def test_main_without_the_endpoint_exits_2_before_any_stack_or_model_call(
+    main_run, monkeypatch, capsys
+):
+    run = main_run()
+    monkeypatch.delenv("OTEL_EXPORTER_OTLP_TRACES_ENDPOINT", raising=False)
+    assert run("--langfuse") == 2
+    captured = capsys.readouterr()
+    assert captured.err and "Traceback" not in captured.err + captured.out
+    assert run.stack is None and run.model_calls == 0 and not run.run_envs
+
+
+def test_a_failed_access_check_exits_2_safely_closes_the_api_and_starts_nothing(main_run, capsys):
+    server = Langfuse(check=401)
+    run = main_run(langfuse=server)
+    assert run("--langfuse") == 2
+    captured = capsys.readouterr()
+    assert "401" in captured.err
+    for text in (captured.out, captured.err):
+        assert HOST not in text and KEY not in text and "Traceback" not in text
+    assert run.closed == 1 and run.stack is None and run.model_calls == 0
+
+
+def test_a_stack_that_is_not_quiet_returns_1_and_closes_the_api(main_run):
+    run = main_run(langfuse=Langfuse(), quiet=False)
+    assert run("--langfuse") == 1
+    assert run.closed == 1 and not run.run_envs
+
+
+def test_the_record_is_on_disk_as_incomplete_if_finish_is_interrupted(main_run, monkeypatch):
+    def interrupted(self, *args, **kwargs):
+        raise KeyboardInterrupt
+
+    monkeypatch.setattr(Experiment, "finish", interrupted)
+    run = main_run(langfuse=Langfuse())
+    with pytest.raises(KeyboardInterrupt):
+        run("--langfuse")
+    assert run.record()["experiment_complete"] is False
+    assert run.closed == 1
+
+
+def test_a_closing_api_that_raises_does_not_skip_the_flush(main_run, monkeypatch):
+    import evals.agent_eval as agent_eval
+
+    flushed = []
+    monkeypatch.setattr(agent_eval, "flush_tracing", lambda timeout: flushed.append(timeout))
+    run = main_run(langfuse=Langfuse())
+
+    def broken(api):
+        raise RuntimeError("close failed")
+
+    monkeypatch.setattr(LangfuseApi, "close", broken)
+    with pytest.raises(RuntimeError):
+        run("--langfuse")
+    assert flushed
+
+
+@pytest.mark.parametrize(
+    "after", [httpx.ConnectError("down"), 401, 500], ids=["down", "401", "500"]
+)
+def test_langfuse_failing_after_the_access_check_changes_no_exit_code_and_leaks_nothing(
+    main_run, spans, capsys, after
+):
+    run = main_run(langfuse=Langfuse(after=after))
+    assert run("--langfuse") == 0
+    captured = capsys.readouterr()
+    assert "incomplete in Langfuse" in captured.out
+    assert run.record()["experiment_complete"] is False
+    for text in (captured.out, captured.err):
+        assert HOST not in text and KEY not in text
+    assert HOST not in json.dumps(run.record()) and KEY not in json.dumps(run.record())

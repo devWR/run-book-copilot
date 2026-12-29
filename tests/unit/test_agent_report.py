@@ -1,3 +1,5 @@
+import json
+
 from evals.agent_eval import RunRecord
 from evals.agent_report import format_comparison, format_report
 
@@ -82,3 +84,16 @@ def test_one_repeat_never_counts_as_the_milestone():
     one = [r for r in passing_faults() if r.repeat == 0]
     text = format_report(one, repeats=1).lower()
     assert "milestone not met" in text and "2 repeats" in text
+
+
+def test_load_records_reads_a_record_file_without_trace_id(tmp_path):
+    from dataclasses import asdict
+
+    from evals.agent_report import load_records
+
+    row = asdict(rec("f1-1", "f1", 0, True))
+    del row["trace_id"]
+    path = tmp_path / "agent-old.json"
+    path.write_text(json.dumps({"repeats": 1, "records": [row]}))
+    records, repeats = load_records(path)
+    assert repeats == 1 and records[0].trace_id is None

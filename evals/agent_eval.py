@@ -1,6 +1,7 @@
 """Agent eval: switch a fault on, ask the agent each case, score the run, switch it off.
 
 uv run --env-file .env python -m evals.agent_eval [--faults 1,3] [--cases id,id] [--repeats 2]
+    [--langfuse]
 """
 
 import argparse
@@ -9,6 +10,7 @@ import os
 import sys
 from collections import defaultdict
 from collections.abc import Callable, Mapping, Sequence
+from contextlib import AbstractContextManager, nullcontext
 from dataclasses import asdict, dataclass
 from datetime import UTC, datetime
 from pathlib import Path
@@ -18,11 +20,22 @@ import anyio
 
 from adapters.azure.llm_client import CallLimitExceeded
 from agent.models import AgentResult
+from core.tracing import ExperimentItem, flush_tracing, service_version, untraced
 from demo_system.ground_truth import Fault, load_faults
 from evals.agent_cases import AgentCase, load_agent_cases
 from evals.agent_scoring import case_passes, evidence_found, tool_choice
 from evals.corpus import corpus_version
+from evals.experiment import (
+    AGENT_DATASET,
+    CaseItem,
+    Experiment,
+    ExperimentSetupError,
+    agent_scores,
+    experiment_name,
+    start,
+)
 from evals.judge import Verdict
+from evals.langfuse_api import LangfuseApi
 
 RUNS_DIR = Path(__file__).parent / "runs"
 
@@ -57,6 +70,7 @@ class RunRecord:
     judge_reason: str
     passed: bool
     error: str | None
+    trace_id: str | None = None
 
 
 def _failed(case: AgentCase, repeat: int, baseline: bool, error: str) -> RunRecord:
@@ -161,6 +175,7 @@ def run_eval(
     clear_wait: Callable[[Fault], object],
     baseline: bool = False,
     sink: list[RunRecord] | None = None,
+    experiment: Experiment | None = None,
 ) -> list[RunRecord]:
     # `sink` receives each record as it is made, so an interrupt does not lose finished runs.
     records = sink if sink is not None else []
@@ -185,17 +200,32 @@ def run_eval(
                     if not settled:
                         records.append(_failed(case, repeat, baseline, setup_error))
                         continue
+                    item: ExperimentItem | None = None
+                    # The item is open only around the question: its trace is the one the
+                    # scores belong to.
+                    opened: AbstractContextManager[ExperimentItem | None] = (
+                        nullcontext() if experiment is None else experiment.item(case.id, repeat)
+                    )
                     try:
                         # The fault 4 switch lives in process memory and is lost when payments
                         # restarts, which that fault causes. Setting it again is harmless.
                         stack.set_fault(fault.service, fault.switch)
-                        result = run_one(case)
-                        records.append(_score(case, repeat, baseline, result, judge))
+                        with opened as item:
+                            result = run_one(case)
+                        # The judge would otherwise make a root span of its own in the experiment.
+                        with untraced():
+                            record = _score(case, repeat, baseline, result, judge)
                     except CallLimitExceeded:
-                        records.append(_failed(case, repeat, baseline, "call limit"))
+                        record = _failed(case, repeat, baseline, "call limit")
                     except Exception as exc:
                         # Type only: the text of a provider error can carry endpoints or keys.
-                        records.append(_failed(case, repeat, baseline, type(exc).__name__))
+                        record = _failed(case, repeat, baseline, type(exc).__name__)
+                    if item is not None:
+                        record.trace_id = item.trace_id
+                    records.append(record)
+                    # The record is kept first: an interrupt while sending must not lose it.
+                    if experiment is not None and item is not None:
+                        experiment.score(item, agent_scores(record))
         finally:
             problems = _clear(fault, stack, set_load, clear_wait)
         if problems:
@@ -205,15 +235,27 @@ def run_eval(
 
 
 def write_record(
-    records: list[RunRecord], meta: Mapping[str, Any], baseline: bool, out_dir: Path
+    records: list[RunRecord],
+    meta: Mapping[str, Any],
+    baseline: bool,
+    out_dir: Path,
+    now: datetime,
 ) -> Path:
     out_dir.mkdir(parents=True, exist_ok=True)
-    stamp = datetime.now(UTC).strftime("%Y%m%dT%H%M%SZ")
+    stamp = now.astimezone(UTC).strftime("%Y%m%dT%H%M%SZ")
     path = out_dir / f"agent-{stamp}{'-baseline' if baseline else ''}.json"
-    path.write_text(
-        json.dumps({**meta, "records": [asdict(r) for r in records]}, indent=2) + "\n",
-        encoding="utf-8",
-    )
+    # The record is written twice with the same name. Replacing the file whole means an
+    # interrupted second write cannot damage the first.
+    temporary = path.with_name(path.name + ".tmp")
+    try:
+        temporary.write_text(
+            json.dumps({**meta, "records": [asdict(r) for r in records]}, indent=2) + "\n",
+            encoding="utf-8",
+        )
+        os.replace(temporary, path)
+    except BaseException:
+        temporary.unlink(missing_ok=True)
+        raise
     return path
 
 
@@ -227,6 +269,8 @@ def run_meta(
     agent_settings: Mapping[str, Any],
     repeats: int,
     baseline: bool,
+    experiment: str | None = None,
+    experiment_complete: bool | None = None,
 ) -> dict[str, Any]:
     from agent.loop import prompt_version
 
@@ -239,6 +283,8 @@ def run_meta(
         "agent_settings": dict(agent_settings),
         "repeats": repeats,
         "baseline": baseline,
+        "experiment": experiment,
+        "experiment_complete": experiment_complete,
     }
 
 
@@ -258,6 +304,58 @@ def _ids(raw: str) -> list[str]:
 
 
 def main(argv: Sequence[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(prog="python -m evals.agent_eval")
+    parser.add_argument("--faults", type=lambda r: [int(i) for i in _ids(r)])
+    parser.add_argument("--cases", type=_ids)
+    parser.add_argument("--repeats", type=int, default=2)
+    parser.add_argument("--baseline", action="store_true", help="runbook search only")
+    parser.add_argument("--settle-timeout", type=float, default=300)
+    parser.add_argument("--clear-timeout", type=float, default=420)
+    parser.add_argument(
+        "--langfuse", action="store_true", help="show the run as an experiment in Langfuse"
+    )
+    args = parser.parse_args(argv)
+    if args.repeats < 1:
+        parser.error("--repeats must be at least 1")
+    now = datetime.now(UTC)
+
+    token = os.environ.get("FAULT_ADMIN_TOKEN", "")
+    if not token:
+        print("FAULT_ADMIN_TOKEN must be set", file=sys.stderr)
+        return 2
+    faults = load_faults()
+    cases = _select(load_agent_cases(), args, faults)
+    if not cases:
+        print("no cases selected", file=sys.stderr)
+        return 2
+
+    langfuse: LangfuseApi | None = None
+    env: Mapping[str, str] = os.environ
+    if args.langfuse:
+        try:
+            langfuse, env = start("runbook-copilot-eval", os.environ)
+        except ExperimentSetupError as exc:
+            print(f"agent eval not run: {exc}", file=sys.stderr)
+            return 2
+    try:
+        return _run(args, token, faults, cases, langfuse, env, now)
+    finally:
+        if langfuse is not None:
+            try:
+                langfuse.close()
+            finally:
+                flush_tracing(5.0)
+
+
+def _run(
+    args: argparse.Namespace,
+    token: str,
+    faults: list[Fault],
+    cases: list[AgentCase],
+    langfuse: LangfuseApi | None,
+    env: Mapping[str, str],
+    now: datetime,
+) -> int:
     from adapters.azure.llm_client import LlmClient, build_sdk_client
     from agent.loop import load_agent_prompt
     from agent.run import run_question
@@ -267,28 +365,24 @@ def main(argv: Sequence[str] | None = None) -> int:
     from evals.agent_report import format_report
     from evals.judge import judge_text, load_agent_judge_prompt
 
-    parser = argparse.ArgumentParser(prog="python -m evals.agent_eval")
-    parser.add_argument("--faults", type=lambda r: [int(i) for i in _ids(r)])
-    parser.add_argument("--cases", type=_ids)
-    parser.add_argument("--repeats", type=int, default=2)
-    parser.add_argument("--baseline", action="store_true", help="runbook search only")
-    parser.add_argument("--settle-timeout", type=float, default=300)
-    parser.add_argument("--clear-timeout", type=float, default=420)
-    args = parser.parse_args(argv)
-    if args.repeats < 1:
-        parser.error("--repeats must be at least 1")
+    experiment: Experiment | None = None
+    if langfuse is not None:
+        set_name = "baseline" if args.baseline else "subset" if args.faults or args.cases else "all"
+        items = [CaseItem(c.id, c.question, c.expect_diagnosis, {"fault": c.fault}) for c in cases]
+        try:
+            # Before the stack is touched: a bad key must not cost a settle and a clear.
+            experiment = Experiment.open(
+                langfuse,
+                experiment_name("agent", set_name, service_version(env), now),
+                AGENT_DATASET,
+                items,
+            )
+        except ExperimentSetupError as exc:
+            print(f"agent eval not run: {exc}", file=sys.stderr)
+            return 2
+        print(f"experiment: {experiment.name}")
 
-    token = os.environ.get("FAULT_ADMIN_TOKEN", "")
-    if not token:
-        print("FAULT_ADMIN_TOKEN must be set", file=sys.stderr)
-        return 2
     settings = load_settings()
-    faults = load_faults()
-    cases = _select(load_agent_cases(), args, faults)
-    if not cases:
-        print("no cases selected", file=sys.stderr)
-        return 2
-
     faults_by_switch = {f.switch: f for f in faults}
     stack = StackClient(StackUrls.from_env(os.environ), token)
     oai = settings.azure_openai
@@ -316,9 +410,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         )
 
     def run_one(case: AgentCase) -> AgentResult:
-        return anyio.run(
-            lambda: run_question(case.question, settings, servers=servers, env=os.environ)
-        )
+        return anyio.run(lambda: run_question(case.question, settings, servers=servers, env=env))
 
     def judge(case: AgentCase, text: str) -> Verdict:
         return judge_text(
@@ -349,15 +441,16 @@ def main(argv: Sequence[str] | None = None) -> int:
             clear_wait=clear_wait,
             baseline=args.baseline,
             sink=records,
+            experiment=experiment,
         )
     except EvalCleanupError as exc:
         print(str(exc), file=sys.stderr)
         code = 1
     finally:
-        stack.close()
-        path = write_record(
-            records,
-            run_meta(
+        try:
+            stack.close()
+        finally:
+            meta = run_meta(
                 chat_deployment=oai.chat_deployment,
                 judge_deployment=settings.eval.judge_deployment,
                 prompt=prompt,
@@ -366,11 +459,20 @@ def main(argv: Sequence[str] | None = None) -> int:
                 agent_settings=settings.agent.model_dump(),
                 repeats=args.repeats,
                 baseline=args.baseline,
-            ),
-            args.baseline,
-            RUNS_DIR,
-        )
-        print(f"run record: {path}")
+                experiment=None if experiment is None else experiment.name,
+                experiment_complete=None if experiment is None else False,
+            )
+            path = write_record(records, meta, args.baseline, RUNS_DIR, now)
+            print(f"run record: {path}")
+            if experiment is not None:
+                # The first record says incomplete: an interrupt while finishing must not
+                # leave a record that claims more than is known.
+                complete = experiment.finish()
+                write_record(
+                    records, {**meta, "experiment_complete": complete}, args.baseline, RUNS_DIR, now
+                )
+                if not complete:
+                    print("the experiment is incomplete in Langfuse; the scores are not affected")
     print(format_report(records, args.repeats))
     return code
 
