@@ -6,12 +6,9 @@ from collections.abc import Set
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
-import openai
-
 from adapters.azure.llm_client import (
     CallLimitExceeded,
     LlmClient,
-    ModelOutputError,
     build_sdk_client,
 )
 from agent.loop import prompt_version
@@ -45,14 +42,17 @@ def collect(
     out_dir: Path,
     now: datetime,
 ) -> tuple[Batch, bool]:
-    """Returns the batch, and False if the call limit stopped it. An empty batch is not saved."""
+    """Returns the batch, and False if the call limit stopped it. An empty batch is not saved.
+
+    An interrupt is raised again after the batch is saved.
+    """
     start = now - timedelta(days=days)
     spans = [s for name in ROOT_NAMES for s in api.list_spans(start=start, end=now, name=name)]
     listed = [t for t in roots(spans) if t.environment != EVAL_ENVIRONMENT]
     kept = candidates(listed, reviewed=reviewed, known_questions=known_questions)
     by_id = {t.trace_id: t for t in kept}
     items: list[BatchItem] = []
-    finished = True
+    finished, interrupted = True, False
     for picked in pick(
         listed,
         reviewed=reviewed,
@@ -71,9 +71,13 @@ def collect(
         except CallLimitExceeded:
             finished = False
             break
+        except KeyboardInterrupt:
+            interrupted = True
+            break
         except LangfuseError as exc:
             error = str(exc)
-        except (openai.APIError, ModelOutputError) as exc:
+        except Exception as exc:
+            # Whatever one trace does, the verdicts before it are already paid for.
             error = type(exc).__name__
         items.append(BatchItem(trace=trace, picked=picked, triage=verdict, triage_error=error))
     batch = Batch(
@@ -88,6 +92,8 @@ def collect(
     if items:
         # `review` opens the newest file. An empty one would hide a batch that still waits.
         save(batch, out_dir)
+    if interrupted:
+        raise KeyboardInterrupt
     return batch, finished
 
 
@@ -132,9 +138,15 @@ def main(days: int) -> int:
         return 2
     try:
         settings = load_settings()
+        try:
+            judge = _judge(settings)
+        except Exception as exc:
+            # The text can hold part of the endpoint.
+            print(f"collect not run: judge setup failed with {type(exc).__name__}")
+            return 2
         batch, finished = collect(
             api,
-            _judge(settings),
+            judge,
             load_triage_prompt(),
             settings.feedback,
             days=days,
@@ -146,6 +158,9 @@ def main(days: int) -> int:
         )
     except (SettingsError, LangfuseError) as exc:
         print(f"collect not run: {exc}")
+        return 2
+    except KeyboardInterrupt:
+        print(f"interrupted: anything judged before is saved in {OUTPUT_DIR}")
         return 2
     finally:
         api.close()

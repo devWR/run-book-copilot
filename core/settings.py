@@ -131,6 +131,13 @@ class FeedbackSettings(_Strict):
     random_size: int = Field(ge=0)
     judge_max_calls: int = Field(gt=0)
 
+    @model_validator(mode="after")
+    def _limit_covers_both_groups(self) -> "FeedbackSettings":
+        # Random traces are judged last, so a cut-off would drop them and bias the failure rate.
+        if self.judge_max_calls < self.flagged_max + self.random_size:
+            raise ValueError("judge_max_calls must be at least flagged_max + random_size")
+        return self
+
 
 class AgentSettings(_Strict):
     max_model_calls: int = Field(ge=2)  # one call is kept for the final answer without tools

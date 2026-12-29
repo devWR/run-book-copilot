@@ -40,34 +40,38 @@ class FeedbackTrace(BaseModel):
 
 
 def roots(spans: Sequence[Mapping[str, Any]]) -> list[FeedbackTrace]:
-    found = []
+    """One per trace: a second root would make one answer count twice."""
+    found: dict[str, FeedbackTrace] = {}
     for span in spans:
         source = ROOT_NAMES.get(span.get("name") or "")
-        if source is None or span.get("isRootObservation") is not True:
+        if (
+            source is None
+            or span.get("isRootObservation") is not True
+            or span.get("traceId") in found
+        ):
             continue
         try:
-            found.append(
-                FeedbackTrace(
-                    trace_id=span.get("traceId"),
-                    root_span_id=span.get("id"),
-                    source=source,
-                    environment=span.get("environment") or "default",
-                    started_at=span.get("startTime"),
-                    question=_text(span.get("input"), "user"),
-                    answer=_text(span.get("output"), "assistant") or None,
-                    refusal_reason=_attribute(span, "copilot.refusal_reason"),
-                    citations=_citations(_attribute(span, "copilot.citations")),
-                    stop_reason=_attribute(span, "copilot.stop_reason"),
-                    error=_error(span),
-                    evidence="",
-                    tool_calls=(),
-                    documents=(),
-                )
+            root = FeedbackTrace(
+                trace_id=span.get("traceId"),
+                root_span_id=span.get("id"),
+                source=source,
+                environment=span.get("environment") or "default",
+                started_at=span.get("startTime"),
+                question=_text(span.get("input"), "user"),
+                answer=_text(span.get("output"), "assistant") or None,
+                refusal_reason=_attribute(span, "copilot.refusal_reason"),
+                citations=_citations(_metadata(span, "copilot.citations")),
+                stop_reason=_attribute(span, "copilot.stop_reason"),
+                error=_error(span),
+                evidence="",
+                tool_calls=(),
+                documents=(),
             )
         except ValidationError:
             # Without an id or a start time nothing else of the trace can be read.
             continue
-    return found
+        found[root.trace_id] = root
+    return list(found.values())
 
 
 def rebuild(root: FeedbackTrace, spans: Sequence[Mapping[str, Any]]) -> FeedbackTrace:
@@ -118,9 +122,11 @@ def _documents(spans: Sequence[Mapping[str, Any]]) -> tuple[str, ...]:
     return tuple(paths)
 
 
-def _citations(text: str | None) -> tuple[Citation, ...]:
+def _citations(value: Any) -> tuple[Citation, ...]:
     try:
-        return _CITATIONS.validate_json(text or "[]")
+        if isinstance(value, str):
+            return _CITATIONS.validate_json(value)
+        return _CITATIONS.validate_python(value) if isinstance(value, list) else ()
     except ValidationError:
         return ()
 
@@ -133,9 +139,13 @@ def _error(span: Mapping[str, Any]) -> str | None:
     return message if _TYPE_NAME.fullmatch(message) else "unknown"
 
 
-def _attribute(span: Mapping[str, Any], name: str) -> str | None:
+def _metadata(span: Mapping[str, Any], name: str) -> Any:
     metadata = span.get("metadata")
-    value = metadata.get(f"attributes.{name}") if isinstance(metadata, Mapping) else None
+    return metadata.get(f"attributes.{name}") if isinstance(metadata, Mapping) else None
+
+
+def _attribute(span: Mapping[str, Any], name: str) -> str | None:
+    value = _metadata(span, name)
     return value if isinstance(value, str) else None
 
 
