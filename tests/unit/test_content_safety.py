@@ -477,3 +477,23 @@ def test_build_shield_rejects_a_key_that_is_not_plain_ascii(key):
         build_shield(_on(), {**ENV, "CONTENT_SAFETY_API_KEY": key})
     assert "CONTENT_SAFETY_API_KEY" in str(info.value)
     assert key not in str(info.value)
+
+
+@pytest.mark.parametrize("bad", ["x", [1], True])
+def test_a_non_dict_question_result_keeps_the_document_flags(bad):
+    def handler(request):
+        return httpx.Response(
+            200,
+            json={"userPromptAnalysis": bad, "documentsAnalysis": [{"attackDetected": True}]},
+        )
+
+    with pytest.raises(ShieldError) as info:
+        _shield(Recorder(handler)).check("q", ["d"])
+    assert info.value.kind == "MalformedResponse"
+    assert info.value.partial.flagged == (True,)
+
+
+@pytest.mark.parametrize("suffix", ["/?", "?", "/#", "#"])
+def test_build_shield_rejects_an_empty_query_or_fragment(suffix):
+    with pytest.raises(SettingsError, match="CONTENT_SAFETY_ENDPOINT"):
+        build_shield(_on(), {**ENV, "CONTENT_SAFETY_ENDPOINT": ENDPOINT + suffix})

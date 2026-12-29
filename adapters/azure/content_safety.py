@@ -87,10 +87,9 @@ class AzureShield:
                 answered = True
                 malformed = False
                 if prompt:
-                    value = (result.get("userPromptAnalysis") or {}).get("attackDetected")
-                    if isinstance(value, bool):
-                        question_flagged |= value
-                    else:
+                    try:
+                        question_flagged |= _attack(result.get("userPromptAnalysis"))
+                    except ShieldError:
                         malformed = True
                 analysis = result.get("documentsAnalysis")
                 if not batch and analysis is None:
@@ -179,6 +178,8 @@ def _is_plain_https_endpoint(endpoint: str) -> bool:
         parts.scheme == "https"
         and bool(parts.hostname)
         and parts.path in ("", "/")
-        and not (parts.query or parts.fragment or parts.username is not None)
+        and "?" not in endpoint
+        and "#" not in endpoint
+        and parts.username is None
         and parts.password is None
     )
