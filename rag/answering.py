@@ -10,7 +10,7 @@ from core.models import SearchHit
 from core.settings import ChatSearchSettings, SearchSettings
 from rag.cache import AnswerCache
 from rag.citations import check_answer_traced, refusal
-from rag.models import ChatResult, CheckedAnswer, ModelAnswer
+from rag.models import ChatResult, CheckedAnswer, ModelAnswer, RefusalReason
 
 logger = logging.getLogger(__name__)
 
@@ -37,8 +37,12 @@ def answer_question(
     prompt: str,
     chat_search: ChatSearchSettings | None = None,
     cache: AnswerCache | None = None,
+    cheap_deployment: str | None = None,
 ) -> ChatResult:
-    """Without `chat_search` the plain `search` settings decide which chunks the model sees."""
+    """Without `chat_search` the plain `search` settings decide which chunks the model sees.
+
+    With `cheap_deployment` that model answers first, and the normal one only when it has to.
+    """
     if cache is not None and (known := cache.get_exact(question)) is not None:
         return _from_cache(known, "exact", 1.0)
     [vector] = llm.embed([question])
@@ -48,6 +52,8 @@ def answer_question(
     top_score = hits[0].score if hits else None
 
     checked: CheckedAnswer
+    answered_by: str | None = None
+    escalated_because: RefusalReason | None = None
     if not hits:
         checked = refusal("no_documents")
     else:
@@ -57,7 +63,10 @@ def answer_question(
             {"role": "user", "content": asked + chunks},
         ]
         prompt_chars = {"system": len(prompt), "runbook": len(chunks), "question": len(asked)}
-        checked = _ask(llm, messages, {h.chunk_id: chunk_text(h) for h in hits}, prompt_chars)
+        retrieved = {h.chunk_id: chunk_text(h) for h in hits}
+        checked, answered_by, escalated_because = _route(
+            llm, messages, retrieved, prompt_chars, cheap_deployment
+        )
 
     # No question text in logs: it is free text written by a user.
     logger.info(
@@ -72,6 +81,8 @@ def answer_question(
         retrieved_chunk_ids=[h.chunk_id for h in hits],
         top_score=top_score,
         rerank_failed=rerank_failed,
+        answered_by=answered_by,
+        escalated_because=escalated_because,
     )
     # A fallback answer would outlive the short failure that caused it.
     if cache is not None and not rerank_failed:
@@ -110,15 +121,39 @@ def _retrieve(
         return index.search(question, vector, search.top_k, search.mode), True
 
 
+def _route(
+    llm: LlmClient,
+    messages: list[dict[str, str]],
+    retrieved: dict[str, str],
+    prompt_chars: dict[str, int],
+    cheap_deployment: str | None,
+) -> tuple[CheckedAnswer, str, RefusalReason | None]:
+    """The answer, the deployment that gave it, and why the cheap model's was not used."""
+    if cheap_deployment is None:
+        return _ask(llm, messages, retrieved, prompt_chars), llm.chat_deployment, None
+    root = trace.get_current_span()
+    # One attempt only: a retry costs about as much as asking the better model.
+    checked = _ask(llm, messages, retrieved, prompt_chars, cheap_deployment, attempts=1)
+    answered_by, reason = cheap_deployment, checked.refusal_reason
+    if reason is not None:
+        root.set_attribute("copilot.routing.escalated_because", reason)
+        checked = _ask(llm, messages, retrieved, prompt_chars)
+        answered_by = llm.chat_deployment
+    root.set_attribute("copilot.routing.answered_by", answered_by)
+    return checked, answered_by, reason
+
+
 def _ask(
     llm: LlmClient,
     messages: list[dict[str, str]],
     retrieved: dict[str, str],
     prompt_chars: dict[str, int],
+    deployment: str | None = None,
+    attempts: int = 2,
 ) -> CheckedAnswer:
-    for _attempt in range(2):
+    for _attempt in range(attempts):
         try:
-            answer = llm.chat_structured(messages, ModelAnswer, prompt_chars)
+            answer = llm.chat_structured(messages, ModelAnswer, prompt_chars, deployment)
             return check_answer_traced(answer, retrieved)
         except ModelOutputError:
             continue

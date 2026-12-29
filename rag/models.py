@@ -35,3 +35,7 @@ class ChatResult(BaseModel):
     rerank_failed: bool = False
     # Set when the answer came from the cache: the same question, or a similar one.
     cached: Literal["exact", "similar"] | None = None
+    # The deployment whose answer this is. None when no model was asked.
+    answered_by: str | None = None
+    # Why the cheap model's answer was not used. None without routing, or when it was used.
+    escalated_because: RefusalReason | None = None

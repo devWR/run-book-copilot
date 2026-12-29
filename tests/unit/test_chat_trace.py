@@ -253,7 +253,7 @@ def test_no_documents_makes_no_model_call_and_no_citation_span(chat, spans):
 
 def test_prompt_chars_add_up_to_the_messages_sent(chat, spans):
     class Recording(LlmClient):
-        def chat_structured(self, messages, response_model, prompt_chars=None):
+        def chat_structured(self, messages, response_model, prompt_chars=None, deployment=None):
             self.seen = (messages, prompt_chars)
             return super().chat_structured(messages, response_model, prompt_chars)
 

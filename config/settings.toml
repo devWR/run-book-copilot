@@ -26,7 +26,7 @@ max_chars = 2000
 overlap_chars = 200
 
 [limits]
-chat_max_calls = 3          # 1 embedding + 1 answer + 1 retry
+chat_max_calls = 4          # 1 embedding + 1 answer + 1 retry, + 1 cheap answer with routing
 ingestion_max_calls = 60    # ~450 chunks / batch 16 = ~29 calls, with headroom
 
 [ingestion]
@@ -46,6 +46,13 @@ max_entries = 500
 ttl_s = 3600
 names = ["frontend", "orders", "payments", "inventory", "postgres", "kubernetes", "prometheus"]
 
+# /chat only. The model in `cheap_deployment` answers first; chat_deployment answers again when the
+# first one refuses, returns invalid output or has no valid citation. Built and tested without
+# Azure, never measured: no cheaper model could be deployed (2026-12-29). Run evals.gate --full
+# before turning it on, and add the model to [pricing].
+[routing]
+enabled = false
+
 [eval]
 judge_deployment = "gpt-4o"
 index_name = "runbooks-eval"   # separate from the live index so a grid run never touches it
@@ -63,7 +70,7 @@ smoke_case_ids = [
     "q23", "q26", "q29", "q32", "q35",                 # ambiguous
     "q09", "q37", "q39",                               # unanswerable
 ]
-answer_max_calls = 120              # full set used 80 (40 cases x embedding + answer)
+answer_max_calls = 160              # full set used 80 (40 cases x embedding + answer); 120 if routing always escalates
 correctness_judge_max_calls = 60    # full set used 33
 ragas_judge_max_calls = 120         # full set used 66
 deepeval_judge_max_calls = 180      # full set used 99

@@ -138,6 +138,7 @@ def chat(
                 prompt,
                 settings.chat_search,
                 cache,
+                settings.routing.deployment,
             )
             answer = result.answer
             set_answer(

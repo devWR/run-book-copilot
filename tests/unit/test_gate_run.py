@@ -933,3 +933,29 @@ def test_a_ranker_fallback_is_a_case_error_and_not_a_score(full_env, tmp_path):
     record = _record(tmp_path)
     assert code == 2 and record["outcomes"] == []
     assert "reranking failed" in record["errors"][0]["message"]
+
+
+def test_the_record_says_which_model_answered_and_why(full_env, tmp_path):
+    settings = _settings(full_env, tmp_path)
+    routing = settings.routing.model_copy(update={"enabled": True, "cheap_deployment": "cheap"})
+    refusal = ModelAnswer(answerable=False, answer="", citations=[])
+    llm = FakeLlm(50, chat=[_good(), refusal, refusal])
+    execute(
+        settings.model_copy(update={"routing": routing}),
+        full=False,
+        prompt_text="PROMPT",
+        prompt_source="p",
+        index=_Index(),
+        answer_llm=llm,
+        correctness=lambda c, t: Verdict(reason="r", correct=True),
+        ragas=lambda q, a, ctx: 0.9,
+        deepeval=lambda q, a, ctx: 0.9,
+        out_dir=tmp_path,
+        now=NOW,
+    )
+    record = _record(tmp_path)
+    assert record["config"]["cheap_deployment"] == "cheap"
+    assert {(c["answered_by"], c["escalated_because"]) for c in record["costs"].values()} == {
+        ("cheap", None),
+        ("strong", "model_refused"),
+    }

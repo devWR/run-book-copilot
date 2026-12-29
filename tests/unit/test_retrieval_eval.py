@@ -72,6 +72,7 @@ def make_settings(eval_index="runbooks-eval", sizes=(300, 800, 2000), live="runb
             "feedback": {"flagged_max": 10, "random_size": 10, "judge_max_calls": 25},
             "answer_cache": {"enabled": False, "max_entries": 1, "ttl_s": 1, "names": []},
             "chat_search": {"top_k": 5, "rerank": False},
+            "routing": {"enabled": False},
             "pricing": {"read_on": "2026-12-29", "models": {}},
         }
     )
