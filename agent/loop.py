@@ -17,7 +17,7 @@ from agent.models import AgentResult, Step, StopReason
 from agent.tools import ToolBox
 from core.models import ToolCall, ToolReply
 from core.settings import AgentSettings
-from core.tracing import span, tracing_enabled
+from core.tracing import span
 from rag.citations import refusal
 from rag.models import CheckedAnswer, ModelAnswer
 
@@ -103,9 +103,6 @@ def _record_result(
 
 
 def _log_step(**fields: object) -> None:
-    # With tracing on, the spans say the same and more.
-    if tracing_enabled():
-        return
     # Argument values are free text from the model and may echo tool data, so only a hash is logged.
     _steps_log.info(json.dumps(fields))
 

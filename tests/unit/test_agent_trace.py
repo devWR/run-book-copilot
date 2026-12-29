@@ -426,7 +426,7 @@ def test_prompt_chars_count_every_message_once(settings, monkeypatch):
 # --- the step log
 
 
-def test_step_log_appears_only_when_tracing_is_off(settings, monkeypatch, fresh_tracing, caplog):
+def test_step_log_does_not_depend_on_tracing(settings, monkeypatch, fresh_tracing, caplog):
     use_box(monkeypatch, Box())
     replies = [tool_reply(metric()), answer_reply(REFUSED)]
     with caplog.at_level(logging.INFO, logger="agent.steps"):
@@ -435,7 +435,7 @@ def test_step_log_appears_only_when_tracing_is_off(settings, monkeypatch, fresh_
         caplog.clear()
         assert tracing.configure_tracing("t", {}, exporter=InMemorySpanExporter())
         ask(settings, FakeLlm(8, replies))
-        assert "agent.steps" not in [r.name for r in caplog.records]
+        assert [r.name for r in caplog.records].count("agent.steps") == 2
 
 
 # --- failures, through the real MCP client
