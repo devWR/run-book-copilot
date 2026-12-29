@@ -10,6 +10,8 @@ param imageTag = 'v1'
 param allowedIpRanges = ['203.0.113.0/24']
 param openAiEndpoint = 'https://oai-example.openai.azure.com'
 param searchEndpoint = 'https://search-example.search.windows.net'
+// Leave empty until the content-safety-api-key secret exists in the vault.
+param contentSafetyEndpoint = 'https://cs-example.cognitiveservices.azure.com/'
 param demoMinReplicas = 0
 param stateMinReplicas = 1
 param loadgenProfile = 'normal'

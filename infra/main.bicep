@@ -16,6 +16,12 @@ param searchName string
 
 param searchLocation string
 
+@description('Content Safety account for Prompt Shields. Its name becomes the endpoint host, so it must be unique across Azure.')
+param contentSafetyName string
+
+@description('Region of the Content Safety account.')
+param contentSafetyLocation string = 'swedencentral'
+
 @description('Monthly budget in the subscription currency. A budget only alerts; it never stops spending.')
 param budgetAmount int = 50
 
@@ -98,6 +104,23 @@ resource search 'Microsoft.Search/searchServices@2023-11-01' = {
   }
 }
 
+// AWS: Amazon Bedrock Guardrails
+resource contentSafety 'Microsoft.CognitiveServices/accounts@2025-06-01' = {
+  name: contentSafetyName
+  location: contentSafetyLocation
+  kind: 'ContentSafety'
+  sku: {
+    name: 'F0'
+  }
+  properties: {
+    customSubDomainName: contentSafetyName
+    publicNetworkAccess: 'Enabled'
+    networkAcls: {
+      defaultAction: 'Allow'
+    }
+  }
+}
+
 // AWS: AWS Budgets
 resource budget 'Microsoft.Consumption/budgets@2023-05-01' = {
   name: 'budget-runbook-copilot'
@@ -137,3 +160,4 @@ resource budget 'Microsoft.Consumption/budgets@2023-05-01' = {
 
 output searchEndpoint string = 'https://${search.name}.search.windows.net'
 output openAiEndpoint string = openAi.properties.endpoint
+output contentSafetyEndpoint string = contentSafety.properties.endpoint

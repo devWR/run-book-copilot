@@ -24,6 +24,9 @@ param openAiEndpoint string
 @description('Azure AI Search endpoint (a URL, not a key).')
 param searchEndpoint string
 
+@description('Content Safety endpoint (a URL, not a key). Empty leaves the API without it, so the vault needs no content-safety-api-key secret yet.')
+param contentSafetyEndpoint string = ''
+
 @description('Replicas kept warm for payments, orders and frontend during a test session. Set it back to 0 afterwards.')
 @minValue(0)
 @maxValue(1)
@@ -75,6 +78,19 @@ var azureSettings = [
   { name: 'AZURE_SEARCH_ENDPOINT', value: searchEndpoint }
   { name: 'AZURE_SEARCH_API_KEY', secretRef: 'search-api-key' }
 ]
+
+// Only the API calls Content Safety. The secret is added only when an endpoint is set, because a
+// Key Vault reference to a secret that does not exist stops the app from starting.
+var contentSafetyOn = !empty(contentSafetyEndpoint)
+var contentSafetySecrets = contentSafetyOn
+  ? [secretRef(vault.properties.vaultUri, 'content-safety-api-key')]
+  : []
+var contentSafetyEnv = contentSafetyOn
+  ? [
+      { name: 'CONTENT_SAFETY_ENDPOINT', value: contentSafetyEndpoint }
+      { name: 'CONTENT_SAFETY_API_KEY', secretRef: 'content-safety-api-key' }
+    ]
+  : []
 
 var demoEnv = [
   { name: 'DEPLOYMENT_ENVIRONMENT', value: 'prod' }
@@ -228,8 +244,8 @@ module api 'modules/containerapp.bicep' = {
     targetPort: 8000
     ingress: 'external'
     allowedIpRanges: allowedIpRanges
-    secrets: [openAiKey, searchKey]
-    env: azureSettings
+    secrets: concat([openAiKey, searchKey], contentSafetySecrets)
+    env: concat(azureSettings, contentSafetyEnv)
   }
 }
 
