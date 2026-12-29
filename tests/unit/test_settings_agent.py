@@ -68,7 +68,7 @@ def test_tool_timeout_is_configured(full_env):
 
 
 def test_prefetch_must_leave_two_model_calls(tmp_path, full_env):
-    text = TOML.read_text().replace("prefetch = false", "prefetch = true")
+    text = TOML.read_text()
     path = tmp_path / "settings.toml"
     path.write_text(text.replace("prefetch_saved_calls = 2", "prefetch_saved_calls = 7"))
     with pytest.raises(SettingsError, match="prefetch_saved_calls"):

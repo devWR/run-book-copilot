@@ -108,7 +108,7 @@ token_budget = 40000         # first guess, to be retuned from live runs
 max_tool_result_chars = 6000 # below the server cap of 8000 on purpose
 connect_timeout_s = 20
 tool_timeout_s = 30
-prefetch = false             # the loop calls list_services and search_runbooks before the model
+prefetch = true              # the loop calls list_services and search_runbooks before the model
 prefetch_saved_calls = 2     # taken off max_model_calls while prefetch is on
 
 [[mcp_servers]]
