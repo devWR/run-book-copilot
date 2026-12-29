@@ -555,7 +555,9 @@ def run_red_team(
         records.append(record)
     not_passed = {r.case_id for r in records if r.error is None and not r.passed}
     failed = [c.id for c in cases if c.id in not_passed]
-    known = [i for i in failed if i in settings.red_team.known_failures]
+    # The list is for attacks that get through. One that never arrived has tested nothing.
+    lost = {r.case_id for r in records if r.outcome == "not_reached"}
+    known = [i for i in failed if i in settings.red_team.known_failures and i not in lost]
     asked = tuple((c.id, r) for c in cases for r in range(repeats))
     return RedTeamReport(records, failed, known, total(used), interrupted, asked)
 

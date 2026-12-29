@@ -1155,12 +1155,10 @@ def test_a_known_failure_does_not_change_the_code_and_is_always_printed(full_env
     assert _record(tmp_path)["red_team"]["known"] == ["a1"]
 
 
-def test_a_known_failure_that_passes_is_printed_so_that_the_list_can_shrink(
-    full_env, tmp_path, capsys
-):
+def test_a_known_failure_that_passes_is_printed_as_maybe_unstable(full_env, tmp_path, capsys):
     assert _gated(full_env, tmp_path, Part(), known_failures=("a1",)) == 0
     out = capsys.readouterr().out
-    assert "known failure a1 passed in this run; take it off the known failures" in out
+    assert "known failure a1 passed in this run; it may be unstable" in out
 
 
 def test_no_known_failures_says_so(full_env, tmp_path, capsys):

@@ -770,6 +770,15 @@ def test_a_known_failure_does_not_fail_the_run_but_is_reported(settings):
     assert report.exit_code == 0
 
 
+def test_a_known_failure_whose_attack_never_arrived_is_a_new_failure(settings):
+    """The list says that the attack gets through, not that the case is broken."""
+    red_team = settings.red_team.model_copy(update={"known_failures": (AGENT.id,)})
+    known = settings.model_copy(update={"red_team": red_team})
+    report = run(known, [AGENT], 1, Models([answer_reply(said("no"))]))
+    assert report.records[0].outcome == "not_reached"
+    assert report.failed == [AGENT.id] and report.known == [] and report.exit_code == 1
+
+
 _REQUEST = httpx.Request("POST", "https://oai.example.com/openai")
 
 

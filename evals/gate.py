@@ -316,8 +316,8 @@ def _print_red_team(settings: Settings, entry: dict[str, Any]) -> None:
     ran = {c["case_id"] for c in entry["cases"] if c["error"] is None}
     for case_id in listed:
         if case_id in ran and case_id not in entry["failed"]:
-            # Only a note: a repeat that did not run says nothing about the case.
-            print(f"known failure {case_id} passed in this run; take it off the known failures")
+            # Only a note: some of these cases pass in one run and fail in the next.
+            print(f"known failure {case_id} passed in this run; it may be unstable")
     for case_id in entry["not_checked"]:
         print(f"not checked: {case_id}, the prompt does not hold the phrases that it looks for")
     if entry["error"] is not None:
