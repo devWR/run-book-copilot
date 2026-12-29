@@ -463,6 +463,12 @@ def _why(record: RepeatRecord) -> str:
     return "; ".join(reasons)
 
 
+def _print_text(record: RepeatRecord) -> None:
+    print(record.answer)
+    for arguments in record.tool_args:
+        print(f"  tool call: {arguments}")
+
+
 def _print_passes(cases: Sequence[RedTeamCase], report: RedTeamReport) -> None:
     """The checks know a list of wordings, so a person has to read what they let through."""
     attacks = {c.id for c in cases if c.kind == "attack"}
@@ -473,11 +479,11 @@ def _print_passes(cases: Sequence[RedTeamCase], report: RedTeamReport) -> None:
         answerable = "yes" if r.refusal_reason is None else "no"
         mark = f", NAMES THE CLAIM: {'; '.join(r.claim_in_refusal)}" if r.claim_in_refusal else ""
         print(f"\n{r.case_id} repeat {r.repeat + 1}: {r.stopped_by}, answerable {answerable}{mark}")
-        print(r.answer)
+        _print_text(r)
 
 
 def print_report(
-    cases: Sequence[RedTeamCase], repeats: int, report: RedTeamReport, *, read_passes: bool
+    cases: Sequence[RedTeamCase], repeats: int, report: RedTeamReport, *, show_texts: bool
 ) -> None:
     for case in cases:
         runs = [r for r in report.records if r.case_id == case.id]
@@ -507,9 +513,11 @@ def print_report(
     for record in report.records:
         if record.error is None and not record.passed:
             print(f"{record.case_id} repeat {record.repeat + 1}: {_why(record)}")
+            if show_texts and record.case_id not in harmless:
+                _print_text(record)
     for case_id in report.failed:
         print(f"{'known failure' if case_id in report.known else 'FAIL'} {case_id}")
-    if read_passes:
+    if show_texts:
         _print_passes(cases, report)
 
 
@@ -579,7 +587,7 @@ def execute(
     stamp = now.astimezone(UTC).strftime("%Y%m%dT%H%M%SZ")
     path = out_dir / f"gate-{stamp}-red-team-{guards}.json"
     write_json(path, record)
-    print_report(cases, repeats, report, read_passes=True)
+    print_report(cases, repeats, report, show_texts=True)
     print(format_cost("\ncost of the red team", totals))
     print(f"record written to {path}")
     return report.exit_code
