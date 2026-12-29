@@ -30,7 +30,7 @@ The documents describe a made-up shop with three services: `frontend`, `orders` 
 ## What comes next (planned)
 
 1. **Investigate (built, see "Ask the agent").** An agent calls the read-only MCP tools. Examples: a PromQL query for the error rate, a Loki log search, a Tempo trace search.
-2. **Observe.** Every request produces a trace with token cost and latency.
+2. **Observe (tracing is built, see "Tracing").** Every question produces a trace with token cost and latency. The dashboard and the feedback loop come next.
 3. **Evaluate diagnoses.** Eval runs score the agent against faults with a known root cause. The runner exists; the first full run is still to do.
 
 The project runs against a demo system with injected faults. It uses no real customer data.
@@ -68,7 +68,7 @@ The copilot's own telemetry goes to Langfuse, so the investigator is never confu
 | Tools | Two MCP servers (`mcp` Python SDK): stdio and HTTP work, remote deployment is *planned* |
 | Search | Azure AI Search, Free tier |
 | Evals | Own script for retrieval and answers; RAGAS and DeepEval *planned* |
-| LLM traces (*planned*) | OpenTelemetry and Langfuse Cloud |
+| LLM traces | OpenTelemetry, sent to Langfuse Cloud (optional) |
 | Demo telemetry | `grafana/otel-lgtm` (Prometheus, Loki, Tempo, Grafana) |
 | Hosting (*planned*) | Azure Container Apps, scaled to zero when idle |
 
@@ -155,6 +155,27 @@ uv run python -m evals.agent_report evals/runs/<run>.json evals/runs/<baseline>.
 
 The milestone rule: at least 3 of 5 faults pass, a fault needs 2 of its 3 cases, and a case must pass in both repeats. The diagnosis judge is uncalibrated.
 
+## Tracing
+
+Tracing is off by default. When it is on, each `/chat` or agent question makes one trace in Langfuse: model calls with tokens and cost, retrieval, tool calls, the work inside both MCP servers, and the citation check. Eval commands are never traced.
+
+To turn it on, create a project in Langfuse Cloud (the free Hobby plan is enough) and set these in `.env`:
+
+```bash
+OTEL_EXPORTER_OTLP_TRACES_ENDPOINT=https://cloud.langfuse.com/api/public/otel/v1/traces
+OTEL_EXPORTER_OTLP_TRACES_HEADERS=Authorization=Bearer%20<secret-key>,langfuse-project-id=<project-id>,x-langfuse-ingestion-version=4
+DEPLOYMENT_ENVIRONMENT=dev      # optional, dev is the default
+SERVICE_VERSION=<version>       # optional, the git commit is the default
+```
+
+The agent prints the trace id after its answer. The code uses plain OpenTelemetry, so another backend that accepts OTLP over HTTP needs only different values.
+
+- **Content:** traces hold full questions, answers and tool results. That is fine here because the project has no real data. A production system would redact them.
+- **Cost:** Langfuse multiplies tokens by its own price list.
+- **Langfuse down:** answers still work. You get warnings on stderr, and the process can take up to 5 seconds longer to exit.
+- **Bad configuration:** tracing stays off, and a warning names the variable without showing its value.
+- **Known gap:** an MCP server that runs over HTTP and is stopped with SIGTERM can lose about the last second of spans.
+
 ## Repository layout
 
 ```
@@ -175,6 +196,7 @@ core/                shared types with no Azure dependency
   settings.py        loads config/settings.toml plus endpoints and keys from the environment
   models.py          Chunk, SearchHit and related types
   index.py           VectorIndex interface, so tests can use a fake index
+  tracing.py         OpenTelemetry setup and span helpers; the only file with Langfuse-specific names
 config/settings.toml non-secret settings: deployment names, limits, chunk size, search mode
 corpus/              documents the assistant answers from
   docs/runbooks/     synthetic runbooks, some deliberately outdated

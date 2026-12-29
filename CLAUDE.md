@@ -18,7 +18,8 @@ The README describes the design. This file lists the rules for working on the co
 - Limits on time range, result size and query cost live in the MCP server code. A prompt is not a limit.
 - Never read, print or commit secrets. Keys come from environment variables or Key Vault. `.env` is ignored by git.
 - Keep deployment names, endpoints and thresholds in config, not in code.
-- Every model call goes through `LlmClient`, once it exists. It counts calls and stops a run that exceeds its limit.
+- Every model call goes through `LlmClient`. It counts calls and stops a run that exceeds its limit.
+- Only entry points (`api`, `agent`, the MCP servers) turn tracing on, with `core/tracing.py`. Eval commands never do. Spans, logs and errors hold the exception type, never its message, and never a key or header.
 - Answers use the pydantic schema with `answerable`, `answer` and `citations`. An answer with no valid citation becomes a refusal.
 - Each MCP server is its own package. It reads only its own environment variables, keeps no session state and logs to stderr. The transport is a startup option.
 - The repository is public. Never add real customer data or internal company information.
@@ -61,6 +62,7 @@ The `superpowers` plugin is enabled for this project. Use these skills:
 - MCP servers: `uv run python -m mcp_servers.telemetry --transport stdio|http` and `uv run --env-file .env python -m mcp_servers.runbook_search --transport stdio|http` (telemetry needs the three `TELEMETRY_*_URL` variables)
 - MCP live check: `uv run --env-file .env python -m mcp_servers.live_check --fault <1-5>` (clear faults between runs with `run_fault --clear`; `--no-runbooks` skips the search)
 - Agent: `uv run --env-file .env python -m agent "<question>"` (add `--servers runbook_search` to skip telemetry)
+- Tracing: set the `OTEL_EXPORTER_OTLP_TRACES_*` variables in `.env` (see "Tracing" in the README). Without them tracing is off.
 - Agent eval: `uv run --env-file .env python -m evals.agent_eval` (flags `--faults`, `--cases`, `--repeats`, `--baseline`; needs the demo system and `FAULT_ADMIN_TOKEN`; about an hour)
 - Eval gate: `uv run --env-file .env python -m evals.gate` (smoke set; `--full` for all 40 cases, `--prompt-file <path>` to score another answer prompt). Exit 0 pass, 1 score below threshold, 2 run did not finish. Needs the live index ingested.
 - Retrieval eval: `uv run --env-file .env python -m evals.retrieval_eval` (add `--retrieval-only` to skip answers and the judge)
