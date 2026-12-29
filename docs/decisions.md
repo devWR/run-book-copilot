@@ -718,6 +718,8 @@ The rule in D32 still keeps 2000 hybrid. Counting the 2 borderline fails as corr
 - **Not tried live.** The dashboard widget "Confirmed failures" was written from the Langfuse 4.106.0 source and not imported yet.
 - **Status.** Decided and built. Not yet used on real traces.
 
+## Milestone 7: cost and latency
+
 ### D63. Count cost in code, and compare runs with it
 - **Decision.** `LlmClient` adds up tokens per deployment, and `core/usage.py` turns them into dollars with the prices in `[pricing]`. Both evals store usage, cost, latency and model calls per case. `evals.cost_report` compares two records.
 - **Alternatives.** Langfuse, which already shows cost. It needs tracing on, and a public record in git cannot depend on it.
@@ -751,7 +753,7 @@ The rule in D32 still keeps 2000 hybrid. Counting the 2 borderline fails as corr
 - **Keep in mind.**
   - Part of the billed saving is luck of timing: the runs came right after each other, so some input was cached, and none was in the baseline. The honest figure is 10% to 11%.
   - Latency did not change (median 2.4 s before, 2.5 s after).
-  - 17 against 18 correct answers is within the noise of the gate. It is not proof of equal quality.
+  - The total of 17 against 18 is within the noise of the gate, but single questions moved for good. `q03` was right in all 4 runs with 5 plain chunks and in none of the 5 runs with fewer. `q26` was lost and `q35` won in both runs with 4. `evals.m1_check` passes 9 of 10 now, because it asks `q03` too.
   - The ranker has a free monthly allowance on this tier. Its price is not in these costs.
 - **Status.** Decided and on.
 
