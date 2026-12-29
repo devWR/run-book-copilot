@@ -27,10 +27,13 @@ class ToolScore:
 
 
 def tool_choice(steps: Sequence[Step], expect_tools: Sequence[str]) -> ToolScore:
+    """Scores what the model chose. Calls the loop made by itself are neither wanted nor counted."""
     made = [s for s in steps if not s.skipped]
-    called = {s.tool for s in made}
-    servers = {s.server for s in made}
-    wanted = set(expect_tools)
+    chosen = [s for s in made if not s.prefetched]
+    called = {s.tool for s in chosen}
+    # A prefetched runbook search was still read. A prefetched service list is not telemetry use.
+    servers = {s.server for s in made if not s.prefetched or s.server == RUNBOOK_SERVER}
+    wanted = set(expect_tools) - {s.tool for s in made if s.prefetched}
     return ToolScore(
         fraction=len(wanted & called) / len(wanted) if wanted else 1.0,
         both_servers={RUNBOOK_SERVER, TELEMETRY_SERVER} <= servers,

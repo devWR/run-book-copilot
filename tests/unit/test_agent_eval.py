@@ -567,7 +567,7 @@ class Main:
             ),
             eval=types.SimpleNamespace(judge_deployment="j", agent_judge_max_calls=5),
             ingestion=types.SimpleNamespace(corpus_dir=tmp_path),
-            agent=types.SimpleNamespace(model_dump=dict),
+            agent=types.SimpleNamespace(model_dump=dict, prefetch=False),
             pricing=types.SimpleNamespace(models={}, read_on=NOW.date()),
             mcp_servers=servers,
         )

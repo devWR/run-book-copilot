@@ -360,3 +360,119 @@ def test_steps_say_which_model_call_asked_for_them():
         ],
     )
     assert [s.model_call for s in run(llm).steps] == [1, 1, 2]
+
+
+# --- prefetch ---
+
+
+def prefetch_settings(**changes):
+    return settings().model_copy(update={"prefetch": True, **changes})
+
+
+def full_box(outcomes=None):
+    names = {
+        "list_services": "telemetry",
+        "search_runbooks": "runbooks",
+        "query_metrics": "telemetry",
+    }
+    box = FakeToolBox(outcomes, names)
+    box.specs = [{"type": "function", "function": {"name": n}} for n in names]
+    return box
+
+
+def test_the_loop_makes_the_first_two_calls_before_the_model():
+    box = full_box()
+    llm = FakeLlm(8, [answer_reply(cited("list_services#1", "rose from 0.2 s"))])
+    result = run(llm, box, prefetch_settings())
+    assert box.calls == [
+        ("list_services", {}),
+        ("search_runbooks", {"query": "orders returns 503"}),
+    ]
+    # The results can be cited, and they are steps that no model call asked for.
+    assert result.answer.answerable and result.model_calls == 1
+    assert [(s.tool, s.model_call) for s in result.steps] == [
+        ("list_services", 0),
+        ("search_runbooks", 0),
+    ]
+    messages = llm.tool_calls_seen[0][0]
+    assert [m["role"] for m in messages] == ["system", "user", "assistant", "tool", "tool"]
+    asked = [c["id"] for c in messages[2]["tool_calls"]]
+    assert asked == [m["tool_call_id"] for m in messages[3:]]
+
+
+def test_the_saved_calls_come_off_the_limit():
+    script = [tool_reply(metric_call(i)) for i in range(1, 6)]
+    refusal = answer_reply(ModelAnswer(answerable=False, answer="x", citations=[]))
+    llm = FakeLlm(8, [*script, refusal])
+    result = run(llm, full_box(), prefetch_settings(prefetch_saved_calls=2))
+    assert result.stop_reason == "max_calls" and result.model_calls == 6
+
+
+def test_a_repeat_of_a_prefetched_call_is_skipped():
+    box = full_box()
+    llm = FakeLlm(
+        8,
+        [
+            tool_reply(("c1", "list_services", {})),
+            answer_reply(cited("list_services#1", "rose from 0.2 s")),
+        ],
+    )
+    assert run(llm, box, prefetch_settings()).steps[-1].skipped
+    assert len(box.calls) == 2
+
+
+def test_a_failed_prefetch_is_shown_and_may_be_called_again():
+    box = full_box({"list_services": ToolOutcome("the backend is down", True)})
+    llm = FakeLlm(
+        8,
+        [
+            tool_reply(("c1", "list_services", {})),
+            answer_reply(cited("search_runbooks#2", "rose from 0.2 s")),
+        ],
+    )
+    result = run(llm, box, prefetch_settings())
+    assert result.steps[0].error and not result.steps[-1].skipped
+    assert [c[0] for c in box.calls].count("list_services") == 2
+
+
+def test_without_both_tools_the_agent_starts_as_before():
+    box = FakeToolBox()
+    llm = FakeLlm(8, [answer_reply(ModelAnswer(answerable=False, answer="x", citations=[]))])
+    run(llm, box, prefetch_settings())
+    assert box.calls == [] and len(llm.tool_calls_seen[0][0]) == 2
+
+
+def test_a_long_question_is_cut_to_what_the_search_accepts():
+    box = full_box()
+    llm = FakeLlm(8, [answer_reply(ModelAnswer(answerable=False, answer="x", citations=[]))])
+
+    async def main():
+        return await run_agent("q" * 3000, llm, box, "PROMPT", prefetch_settings())
+
+    anyio.run(main)
+    assert len(box.calls[1][1]["query"]) == 1000
+
+
+def test_the_prefetch_prompt_keeps_every_rule_after_the_first_two_steps():
+    old, new = load_agent_prompt(), load_agent_prompt(prefetch=True)
+    # Evidence, untrusted data and refusal rules all sit below step 3 and must stay the same.
+    assert old[old.index("3. Prefer") :] == new[new.index("3. Prefer") :]
+    assert "only telemetry shows what is wrong now" in new
+    assert "Call `list_services`" not in new
+
+
+def test_the_prefetch_prompt_needs_both_tools():
+    both = ["list_services", "search_runbooks", "query_metrics"]
+    assert "already made for you" in load_agent_prompt(both, prefetch=True)
+    assert "already made for you" not in load_agent_prompt(both, prefetch=False)
+    assert load_agent_prompt(["query_metrics"], prefetch=True) == load_agent_prompt()
+    assert load_agent_prompt(["search_runbooks"], True) == load_agent_prompt(["search_runbooks"])
+
+
+def test_a_failed_prefetch_leaves_the_whole_limit():
+    box = full_box({"list_services": ToolOutcome("the backend is down", True)})
+    script = [tool_reply(metric_call(i)) for i in range(1, 8)]
+    refusal = answer_reply(ModelAnswer(answerable=False, answer="x", citations=[]))
+    result = run(FakeLlm(8, [*script, refusal]), box, prefetch_settings(prefetch_saved_calls=2))
+    assert result.model_calls == 8
+    assert [s.prefetched for s in result.steps[:3]] == [True, True, False]

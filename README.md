@@ -353,6 +353,7 @@ If something goes wrong:
 |---|---|
 | 422 | The question is empty or longer than 2000 characters |
 | 503 "Search index not found" | Run the ingestion (step 4) |
+| Log says "reranking failed" on every question | The index has no semantic configuration yet. Run the ingestion again (step 4), without `--recreate`. If the index has one, the free monthly allowance of the ranker may be used up; answers then come from the plain search |
 | 503 "An upstream service failed" | Azure OpenAI or Azure AI Search failed; the API log has the details |
 
 ### Check that it works

@@ -6,6 +6,7 @@ import sys
 from pathlib import Path
 
 import anyio
+import pytest
 from mcp_stubs import StubBackends
 
 from agent.run import run_question
@@ -17,18 +18,16 @@ STUB = str(ROOT / "tests" / "unit" / "stub_runbook_server.py")
 
 
 class ScriptedLlm:
-    def __init__(self):
+    def __init__(self, prefetched):
         self.calls = 0
+        self.prefetched = prefetched
 
     def chat_with_tools(self, messages, tools, response_model, prompt_chars=None):
         self.calls += 1
-        script = {
-            1: ("search_runbooks", {"query": "orders slow"}),
-            2: ("list_services", {}),
-            3: ("query_metrics", {"query": "up"}),
-        }
-        if self.calls in script:
-            name, args = script[self.calls]
+        first = [("search_runbooks", {"query": "orders slow"}), ("list_services", {})]
+        script = [*([] if self.prefetched else first), ("query_metrics", {"query": "up"})]
+        if self.calls <= len(script):
+            name, args = script[self.calls - 1]
             return tool_reply((f"c{self.calls}", name, args))
         body = re.search(r"<tool_result>\n(.*?)\n</tool_result>", messages[-1]["content"], re.S)
         quote = body.group(1).splitlines()[0][:40]
@@ -43,7 +42,8 @@ class ScriptedLlm:
         )
 
 
-def test_loop_uses_both_servers_and_cites_telemetry(full_env):
+@pytest.mark.parametrize("prefetch", [False, True])
+def test_loop_uses_both_servers_and_cites_telemetry(full_env, prefetch):
     stub = StubBackends()
     try:
         base = load_settings(Path("config/settings.toml"), full_env)
@@ -63,13 +63,20 @@ def test_loop_uses_both_servers_and_cites_telemetry(full_env):
                 env=stub.env(),
             ),
         )
-        settings = base.model_copy(update={"mcp_servers": servers})
+        settings = base.model_copy(
+            update={
+                "mcp_servers": servers,
+                "agent": base.agent.model_copy(update={"prefetch": prefetch}),
+            }
+        )
         env = {k: os.environ[k] for k in ("PATH", "SYSTEMROOT") if k in os.environ}
         env["PYTHONPATH"] = os.pathsep.join([str(ROOT), str(ROOT / "tests" / "unit")])
 
         async def scenario():
             with anyio.fail_after(60):
-                return await run_question("orders is slow", settings, env=env, llm=ScriptedLlm())
+                return await run_question(
+                    "orders is slow", settings, env=env, llm=ScriptedLlm(prefetch)
+                )
 
         result = anyio.run(scenario)
     finally:

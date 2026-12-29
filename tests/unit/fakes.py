@@ -15,6 +15,7 @@ class FakeIndex:
         self.chunks: dict[str, IndexedChunk] = {}
         self.recreated = False
         self.dropped = False
+        self.rerank_error: Exception | None = None
 
     def ensure_index(self, recreate: bool = False) -> None:
         if recreate:
@@ -51,6 +52,12 @@ class FakeIndex:
                 )
             )
         return hits
+
+    def search_reranked(self, text: str, vector: list[float], k: int) -> list[SearchHit]:
+        """The plain results in reverse, so a test can tell the two apart."""
+        if self.rerank_error is not None:
+            raise self.rerank_error
+        return self.search(text, vector, len(self.chunks), "hybrid")[::-1][:k]
 
     def stats(self) -> IndexStats:
         return IndexStats(len(self.chunks), 0, 0)

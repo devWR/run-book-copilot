@@ -15,7 +15,7 @@ from agent.evidence import RUNBOOK_TOOL, EvidenceStore, check_agent_answer
 from agent.limits import RunGuard, args_hash
 from agent.models import AgentResult, Step, StopReason
 from agent.tools import ToolBox
-from core.models import ToolCall, ToolReply
+from core.models import ToolCall, ToolReply, tool_call_message
 from core.settings import AgentSettings
 from core.tracing import span
 from rag.citations import refusal
@@ -37,15 +37,28 @@ class ToolLlm(Protocol):
     ) -> ToolReply[ModelAnswer]: ...
 
 
+LIST_TOOL = "list_services"
 TELEMETRY_TOOLS = frozenset(
     {"list_services", "query_metrics", "search_logs", "find_traces", "get_trace"}
 )
 
 
-def load_agent_prompt(tool_names: Collection[str] | None = None) -> str:
+# The search tool refuses a longer query.
+_MAX_PREFETCH_QUERY = 1000
+
+
+def _can_prefetch(tool_names: Collection[str]) -> bool:
+    return {LIST_TOOL, RUNBOOK_TOOL} <= set(tool_names)
+
+
+def load_agent_prompt(tool_names: Collection[str] | None = None, prefetch: bool = False) -> str:
     # A prompt that tells the model to call tools it does not have wastes calls on errors.
-    telemetry = tool_names is None or bool(TELEMETRY_TOOLS & set(tool_names))
-    name = "agent.md" if telemetry else "agent_runbooks.md"
+    if tool_names is not None and not TELEMETRY_TOOLS & set(tool_names):
+        name = "agent_runbooks.md"
+    elif prefetch and (tool_names is None or _can_prefetch(tool_names)):
+        name = "agent_prefetch.md"
+    else:
+        name = "agent.md"
     return files("agent").joinpath("prompts", name).read_text(encoding="utf-8")
 
 
@@ -70,6 +83,16 @@ def _message_chars(message: Mapping[str, Any]) -> int:
     return len(message.get("content") or "") + sum(
         len(f["name"]) + len(f["arguments"]) for f in functions
     )
+
+
+def _first_calls(question: str) -> ToolReply[ModelAnswer]:
+    calls = tuple(
+        ToolCall(id=f"prefetch_{i}", name=name, arguments=json.dumps(arguments))
+        for i, (name, arguments) in enumerate(
+            ((LIST_TOOL, {}), (RUNBOOK_TOOL, {"query": question[:_MAX_PREFETCH_QUERY]})), 1
+        )
+    )
+    return ToolReply(calls, None, 0, tool_call_message(None, calls))
 
 
 def _tool_span(call: ToolCall, server: str) -> AbstractContextManager[Span]:
@@ -115,6 +138,9 @@ async def run_agent(
     settings: AgentSettings,
 ) -> AgentResult:
     started = time.monotonic()
+    prefetch = settings.prefetch and _can_prefetch(
+        [spec["function"]["name"] for spec in toolbox.specs]
+    )
     guard = RunGuard(settings)
     store = EvidenceStore()
     steps: list[Step] = []
@@ -132,7 +158,7 @@ async def run_agent(
         category = "runbook" if call.name == RUNBOOK_TOOL else "telemetry"
         add_message(category, _tool_message(call.id, text, cite, error))
 
-    async def run_tools(reply: ToolReply[ModelAnswer]) -> bool:
+    async def run_tools(reply: ToolReply[ModelAnswer], prefetched: bool = False) -> bool:
         """Runs one assistant turn's calls. True when a repeat ended the run."""
         ended = False
         for call in reply.tool_calls:
@@ -185,6 +211,7 @@ async def run_agent(
                     skipped,
                     cite,
                     model_call=guard.calls,
+                    prefetched=prefetched,
                 )
                 _record_result(current, text, truncated=truncated, cite=cite, error=error)
             add_tool_message(call, text, cite, error or skipped)
@@ -205,6 +232,15 @@ async def run_agent(
 
     add_message("system", {"role": "system", "content": prompt})
     add_message("question", {"role": "user", "content": question})
+    if prefetch:
+        # They look like the model's own calls, so results, citations and repeats work the same.
+        # A failed one stays visible as an error, and the model may make that call again.
+        first = _first_calls(question)
+        add_message("assistant", first.message)
+        await run_tools(first, prefetched=True)
+        if not any(s.error for s in steps):
+            # After a failure the model may need the calls to fetch it again.
+            guard.lower_call_limit(settings.prefetch_saved_calls)
     answer: CheckedAnswer | None = None
     stop: StopReason = "max_calls"
     while guard.can_call_with_tools():

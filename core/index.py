@@ -12,6 +12,10 @@ class IndexStats:
     vector_bytes: int
 
 
+class RerankError(RuntimeError):
+    """The results could not be reranked. A plain search may still work."""
+
+
 class VectorIndex(Protocol):
     def ensure_index(self, recreate: bool = False) -> None: ...
 
@@ -24,5 +28,9 @@ class VectorIndex(Protocol):
     def search(
         self, text: str, vector: list[float], k: int, mode: SearchMode
     ) -> list[SearchHit]: ...
+
+    def search_reranked(self, text: str, vector: list[float], k: int) -> list[SearchHit]:
+        """Hybrid search, then a model orders the results. Raises RerankError if it cannot."""
+        ...
 
     def stats(self) -> IndexStats: ...

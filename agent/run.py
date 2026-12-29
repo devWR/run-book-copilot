@@ -56,7 +56,8 @@ async def run_question(
                     settings.agent.tool_timeout_s,
                 )
             )
-            prompt = load_agent_prompt([spec["function"]["name"] for spec in toolbox.specs])
+            names = [spec["function"]["name"] for spec in toolbox.specs]
+            prompt = load_agent_prompt(names, settings.agent.prefetch)
             root.set_attribute("copilot.prompt_version", prompt_version(prompt))
             model = llm if llm is not None else build_agent_llm(settings)
             before = getattr(model, "usage", None)

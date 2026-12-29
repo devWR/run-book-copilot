@@ -1,0 +1,3901 @@
+{
+  "chat_deployment": "gpt-4.1-mini",
+  "judge_deployment": "gpt-4o",
+  "prompt_version": "15d8aaed",
+  "judge_prompt_version": "ccb8c2ed",
+  "corpus_version": "3aec69fa1a65",
+  "agent_settings": {
+    "max_model_calls": 8,
+    "token_budget": 40000,
+    "max_tool_result_chars": 6000,
+    "connect_timeout_s": 20.0,
+    "tool_timeout_s": 30.0,
+    "prefetch": true,
+    "prefetch_saved_calls": 2
+  },
+  "repeats": 2,
+  "baseline": false,
+  "experiment": null,
+  "experiment_complete": null,
+  "prices_read_on": "2026-12-29",
+  "judge_totals": {
+    "usage": {
+      "gpt-4o": {
+        "calls": 14,
+        "input_tokens": 8660,
+        "cached_tokens": 0,
+        "output_tokens": 494,
+        "unmetered": 0
+      }
+    },
+    "cost": {
+      "billed_usd": 0.0321739,
+      "full_price_usd": 0.0321739
+    }
+  },
+  "cost_leaves_out": [
+    "embedding call of each runbook search"
+  ],
+  "records": [
+    {
+      "case_id": "slow_handler-1",
+      "fault": "slow_handler",
+      "repeat": 0,
+      "baseline": false,
+      "stop_reason": "answered",
+      "model_calls": 2,
+      "total_tokens": 8056,
+      "wall_seconds": 10.081317125004716,
+      "steps": [
+        {
+          "call_index": 1,
+          "tool": "list_services",
+          "server": "telemetry",
+          "args_hash": "10dba1cf",
+          "result_chars": 24,
+          "error": false,
+          "skipped": false,
+          "cite": "list_services#1",
+          "model_call": 0,
+          "prefetched": true
+        },
+        {
+          "call_index": 2,
+          "tool": "search_runbooks",
+          "server": "runbook_search",
+          "args_hash": "2ad68d70",
+          "result_chars": 2062,
+          "error": false,
+          "skipped": false,
+          "cite": null,
+          "model_call": 0,
+          "prefetched": true
+        },
+        {
+          "call_index": 3,
+          "tool": "query_metrics",
+          "server": "telemetry",
+          "args_hash": "956fe2e0",
+          "result_chars": 215,
+          "error": false,
+          "skipped": false,
+          "cite": "query_metrics#3",
+          "model_call": 1,
+          "prefetched": false
+        },
+        {
+          "call_index": 4,
+          "tool": "query_metrics",
+          "server": "telemetry",
+          "args_hash": "703de745",
+          "result_chars": 2893,
+          "error": false,
+          "skipped": false,
+          "cite": "query_metrics#4",
+          "model_call": 1,
+          "prefetched": false
+        },
+        {
+          "call_index": 5,
+          "tool": "query_metrics",
+          "server": "telemetry",
+          "args_hash": "a9728322",
+          "result_chars": 3045,
+          "error": false,
+          "skipped": false,
+          "cite": "query_metrics#5",
+          "model_call": 1,
+          "prefetched": false
+        }
+      ],
+      "answer": "The telemetry shows that the frontend service itself is not slow, with a 95th percentile request duration around 0.17 seconds, which is well below the 1.5 seconds threshold for slowness. However, the orders service, which the frontend depends on for data, has a very high 95th percentile request duration around 15.3 seconds, indicating it is very slow. The payments service latency is moderate at about 4.76 seconds. This suggests the sluggishness experienced by users in the storefront is caused by the slow response times in the orders service, which the frontend relies on to render pages. This aligns with the runbook note that \"a slow frontend was a slow dependency in more than nine cases out of ten\" and that the frontend \"holds no database and does almost no work of its own\" and to \"start downstream, not in the frontend.\"",
+      "citations": [
+        {
+          "chunk_id": "runbooks/frontend-slow.md#2#1ea5f37e3d9d",
+          "quote": "The frontend renders pages from data it fetches from `orders`. It holds no database and does almost no work of its own. In past incidents a slow frontend was a slow dependency in more than nine cases out of ten. Start downstream, not in the frontend."
+        },
+        {
+          "chunk_id": "runbooks/frontend-slow.md#1#d0b71ff2d04f",
+          "quote": "Page load p95 above 1.5 s on the frontend dashboard.\n- `http_server_request_duration_seconds` p95 for `service_name=\"frontend\"` rises, while its error rate stays flat."
+        },
+        {
+          "chunk_id": "query_metrics#3",
+          "quote": "{} n=61 first=0.790926 last=0.0736918 min=0.0559443 max=0.791083 avg=0.173592 samples=[0.790926, 0.790984, 0.0876046, 0.0689292, 0.0680377, 0.0632275, 0.0568652, 0.0564851, 0.063723, 0.0712158, 0.0683457, 0.0736918]"
+        },
+        {
+          "chunk_id": "query_metrics#4",
+          "quote": "{le=+Inf} n=61 first=13.5068 last=16.0035 min=13.4992 max=16.5067 avg=15.3034 samples=[13.5068, 13.5035, 14.3125, 15.4063, 15.505, 15.5544, 15.6014, 15.6069, 15.6293, 15.9577, 16.5047, 16.0035]"
+        }
+      ],
+      "refusal_reason": null,
+      "tool_score": {
+        "fraction": 0.3333333333333333,
+        "both_servers": true,
+        "errored": 0
+      },
+      "evidence_fraction": 0.0,
+      "diagnosis_ok": true,
+      "judge_reason": "The answer correctly identifies the orders service as the cause of the sluggishness and does not contradict the reference.",
+      "passed": true,
+      "error": null,
+      "trace_id": null,
+      "usage": {
+        "gpt-4.1-mini": {
+          "calls": 2,
+          "input_tokens": 7312,
+          "cached_tokens": 1792,
+          "output_tokens": 744,
+          "unmetered": 0
+        }
+      },
+      "cost": {
+        "billed_usd": 0.0035776,
+        "full_price_usd": 0.004115200000000001
+      }
+    },
+    {
+      "case_id": "slow_handler-1",
+      "fault": "slow_handler",
+      "repeat": 1,
+      "baseline": false,
+      "stop_reason": "answered",
+      "model_calls": 5,
+      "total_tokens": 25080,
+      "wall_seconds": 11.629674166993937,
+      "steps": [
+        {
+          "call_index": 1,
+          "tool": "list_services",
+          "server": "telemetry",
+          "args_hash": "10dba1cf",
+          "result_chars": 24,
+          "error": false,
+          "skipped": false,
+          "cite": "list_services#1",
+          "model_call": 0,
+          "prefetched": true
+        },
+        {
+          "call_index": 2,
+          "tool": "search_runbooks",
+          "server": "runbook_search",
+          "args_hash": "2ad68d70",
+          "result_chars": 2062,
+          "error": false,
+          "skipped": false,
+          "cite": null,
+          "model_call": 0,
+          "prefetched": true
+        },
+        {
+          "call_index": 3,
+          "tool": "query_metrics",
+          "server": "telemetry",
+          "args_hash": "956fe2e0",
+          "result_chars": 214,
+          "error": false,
+          "skipped": false,
+          "cite": "query_metrics#3",
+          "model_call": 1,
+          "prefetched": false
+        },
+        {
+          "call_index": 4,
+          "tool": "query_metrics",
+          "server": "telemetry",
+          "args_hash": "703de745",
+          "result_chars": 2889,
+          "error": false,
+          "skipped": false,
+          "cite": "query_metrics#4",
+          "model_call": 1,
+          "prefetched": false
+        },
+        {
+          "call_index": 5,
+          "tool": "query_metrics",
+          "server": "telemetry",
+          "args_hash": "a9728322",
+          "result_chars": 3048,
+          "error": false,
+          "skipped": false,
+          "cite": "query_metrics#5",
+          "model_call": 1,
+          "prefetched": false
+        },
+        {
+          "call_index": 6,
+          "tool": "search_logs",
+          "server": "telemetry",
+          "args_hash": "5b014f3b",
+          "result_chars": 30,
+          "error": false,
+          "skipped": false,
+          "cite": "search_logs#6",
+          "model_call": 2,
+          "prefetched": false
+        },
+        {
+          "call_index": 7,
+          "tool": "search_logs",
+          "server": "telemetry",
+          "args_hash": "e9fa92a5",
+          "result_chars": 30,
+          "error": false,
+          "skipped": false,
+          "cite": "search_logs#7",
+          "model_call": 3,
+          "prefetched": false
+        },
+        {
+          "call_index": 8,
+          "tool": "search_logs",
+          "server": "telemetry",
+          "args_hash": "a6cb4429",
+          "result_chars": 30,
+          "error": false,
+          "skipped": false,
+          "cite": "search_logs#8",
+          "model_call": 4,
+          "prefetched": false
+        }
+      ],
+      "answer": "The telemetry shows that the frontend service itself is not slow, with a 95th percentile request duration around 0.79 seconds, which is below the 1.5 seconds threshold for sluggishness. However, the orders service, which the frontend depends on for data, has a very high 95th percentile request duration around 15.3 seconds, indicating it is slow and likely causing the frontend to feel sluggish. The payments service latency is normal and low around 4.77 seconds. There are no timeout or error logs in the frontend or orders services. This matches the runbook guidance that a slow frontend is rarely the cause and usually a slow dependency like orders is the culprit.",
+      "citations": [
+        {
+          "chunk_id": "runbooks/frontend-slow.md#1#d0b71ff2d04f",
+          "quote": "Page load p95 above 1.5 s on the frontend dashboard.\n- `http_server_request_duration_seconds` p95 for `service_name=\"frontend\"` rises, while its error rate stays flat."
+        },
+        {
+          "chunk_id": "runbooks/frontend-slow.md#2#1ea5f37e3d9d",
+          "quote": "The frontend renders pages from data it fetches from `orders`. It holds no database and does almost no work of its own. In past incidents a slow frontend was a slow dependency in more than nine cases out of ten. Start downstream, not in the frontend."
+        },
+        {
+          "chunk_id": "query_metrics#3",
+          "quote": "{} n=61 first=0.790902 last=0.774747 min=0.0559417 max=0.791116 avg=0.173386 samples=[0.790902, 0.791013, 0.0824292, 0.0680636, 0.0681742, 0.0622787, 0.0570255, 0.0562616, 0.0658081, 0.0697819, 0.0682042, 0.774747]"
+        },
+        {
+          "chunk_id": "query_metrics#4",
+          "quote": "{le=+Inf} n=61 first=13.5075 last=15.7982 min=13.4986 max=16.5067 avg=15.3347 samples=[13.5075, 13.5043, 14.5034, 15.4902, 15.4923, 15.5485, 15.5896, 15.596, 15.6391, 16.1718, 16.5067, 15.7982]"
+        }
+      ],
+      "refusal_reason": null,
+      "tool_score": {
+        "fraction": 0.3333333333333333,
+        "both_servers": true,
+        "errored": 0
+      },
+      "evidence_fraction": 0.0,
+      "diagnosis_ok": true,
+      "judge_reason": "The answer correctly identifies the orders service as the cause of the sluggishness and confirms that the database and payments are fine, aligning with the reference.",
+      "passed": true,
+      "error": null,
+      "trace_id": null,
+      "usage": {
+        "gpt-4.1-mini": {
+          "calls": 5,
+          "input_tokens": 24276,
+          "cached_tokens": 20096,
+          "output_tokens": 804,
+          "unmetered": 0
+        }
+      },
+      "cost": {
+        "billed_usd": 0.004968,
+        "full_price_usd": 0.0109968
+      }
+    },
+    {
+      "case_id": "slow_handler-2",
+      "fault": "slow_handler",
+      "repeat": 0,
+      "baseline": false,
+      "stop_reason": "answered",
+      "model_calls": 3,
+      "total_tokens": 8113,
+      "wall_seconds": 10.877348333990085,
+      "steps": [
+        {
+          "call_index": 1,
+          "tool": "list_services",
+          "server": "telemetry",
+          "args_hash": "10dba1cf",
+          "result_chars": 24,
+          "error": false,
+          "skipped": false,
+          "cite": "list_services#1",
+          "model_call": 0,
+          "prefetched": true
+        },
+        {
+          "call_index": 2,
+          "tool": "search_runbooks",
+          "server": "runbook_search",
+          "args_hash": "41f34fec",
+          "result_chars": 2493,
+          "error": false,
+          "skipped": false,
+          "cite": null,
+          "model_call": 0,
+          "prefetched": true
+        },
+        {
+          "call_index": 3,
+          "tool": "query_metrics",
+          "server": "telemetry",
+          "args_hash": "d3c09823",
+          "result_chars": 450,
+          "error": false,
+          "skipped": false,
+          "cite": "query_metrics#3",
+          "model_call": 1,
+          "prefetched": false
+        },
+        {
+          "call_index": 4,
+          "tool": "find_traces",
+          "server": "telemetry",
+          "args_hash": "438278e7",
+          "result_chars": 326,
+          "error": false,
+          "skipped": false,
+          "cite": "find_traces#4",
+          "model_call": 1,
+          "prefetched": false
+        },
+        {
+          "call_index": 5,
+          "tool": "get_trace",
+          "server": "telemetry",
+          "args_hash": "df3c462a",
+          "result_chars": 1061,
+          "error": false,
+          "skipped": false,
+          "cite": "get_trace#5",
+          "model_call": 2,
+          "prefetched": false
+        }
+      ],
+      "answer": "The telemetry shows that the frontend page load latency is mostly due to slow responses from the orders service. The 95th percentile latency for orders is higher than frontend latency, indicating orders is the bottleneck. Traces of slow frontend requests reveal that the frontend is waiting on orders for several seconds, with a large part of the time spent in a PostgreSQL database connection within orders. The frontend also experiences a ReadTimeout error when calling orders, resulting in a 504 error response. This confirms the orders service is the main cause of the slow page loads when listing orders.",
+      "citations": [
+        {
+          "chunk_id": "runbooks/frontend-slow.md#2#1ea5f37e3d9d",
+          "quote": "The frontend renders pages from data it fetches from `orders`. It holds no database and does almost no work of its own. In past incidents a slow frontend was a slow dependency in more than nine cases out of ten. Start downstream, not in the frontend."
+        },
+        {
+          "chunk_id": "runbooks/frontend-slow.md#3#88afd248f53c",
+          "quote": "Compare frontend latency with orders latency over the same window:\n\n   ```promql\n   histogram_quantile(0.95, sum by (le, service_name) (\n     rate(http_server_request_duration_seconds_bucket{service_name=~\"frontend|orders\"}[5m])))\n   ```\n\n   If both curves rise together, the delay comes from `orders`. Continue with [Orders high latency](orders-high-latency.md)."
+        },
+        {
+          "chunk_id": "query_metrics#3",
+          "quote": "{service_name=frontend} n=61 first=0.0729577 last=3.94548 min=0.0489887 max=4.16136 avg=1.2643 samples=[0.0729577, 0.0580147, 0.0499431, 0.0532725, 0.0539995, 0.050502, 0.0494528, 0.0489887, 3.71431, 4.0671, 4.05671, 3.94548]\n{service_name=orders} n=61 first=0.0664803 last=4.49479 min=0.0465378 max=4.76899 avg=1.4177 samples=[0.0664803, 0.0486447, 0.0471408, 0.0474833, 0.0475836, 0.0471717, 0.0468324, 0.0465378, 4.07712, 4.62816, 4.6269, 4.49479]"
+        },
+        {
+          "chunk_id": "find_traces#4",
+          "quote": "trace c61734a854bb7637ad4f20e29b52d0 root=frontend GET /api/orders duration=4849 ms started=257 s before now"
+        }
+      ],
+      "refusal_reason": null,
+      "tool_score": {
+        "fraction": 1.0,
+        "both_servers": true,
+        "errored": 0
+      },
+      "evidence_fraction": 1.0,
+      "diagnosis_ok": false,
+      "judge_reason": "The answer correctly identifies the orders service as the cause of the latency, but it introduces additional details about database connections and errors that are not mentioned in the reference answer.",
+      "passed": false,
+      "error": null,
+      "trace_id": null,
+      "usage": {
+        "gpt-4.1-mini": {
+          "calls": 3,
+          "input_tokens": 7118,
+          "cached_tokens": 5248,
+          "output_tokens": 995,
+          "unmetered": 0
+        }
+      },
+      "cost": {
+        "billed_usd": 0.0028648000000000002,
+        "full_price_usd": 0.004439200000000001
+      }
+    },
+    {
+      "case_id": "slow_handler-2",
+      "fault": "slow_handler",
+      "repeat": 1,
+      "baseline": false,
+      "stop_reason": "answered",
+      "model_calls": 3,
+      "total_tokens": 8269,
+      "wall_seconds": 11.000329083995894,
+      "steps": [
+        {
+          "call_index": 1,
+          "tool": "list_services",
+          "server": "telemetry",
+          "args_hash": "10dba1cf",
+          "result_chars": 24,
+          "error": false,
+          "skipped": false,
+          "cite": "list_services#1",
+          "model_call": 0,
+          "prefetched": true
+        },
+        {
+          "call_index": 2,
+          "tool": "search_runbooks",
+          "server": "runbook_search",
+          "args_hash": "41f34fec",
+          "result_chars": 2493,
+          "error": false,
+          "skipped": false,
+          "cite": null,
+          "model_call": 0,
+          "prefetched": true
+        },
+        {
+          "call_index": 3,
+          "tool": "query_metrics",
+          "server": "telemetry",
+          "args_hash": "d3c09823",
+          "result_chars": 451,
+          "error": false,
+          "skipped": false,
+          "cite": "query_metrics#3",
+          "model_call": 1,
+          "prefetched": false
+        },
+        {
+          "call_index": 4,
+          "tool": "find_traces",
+          "server": "telemetry",
+          "args_hash": "6c8dbfcb",
+          "result_chars": 546,
+          "error": false,
+          "skipped": false,
+          "cite": "find_traces#4",
+          "model_call": 1,
+          "prefetched": false
+        },
+        {
+          "call_index": 5,
+          "tool": "get_trace",
+          "server": "telemetry",
+          "args_hash": "df3c462a",
+          "result_chars": 1061,
+          "error": false,
+          "skipped": false,
+          "cite": "get_trace#5",
+          "model_call": 2,
+          "prefetched": false
+        }
+      ],
+      "answer": "The telemetry shows that the frontend page load latency correlates with high latency in the orders service, specifically a slow database connection causing a ReadTimeout error in the frontend when calling orders. The 95th percentile latency for frontend and orders services both rise to around 3-4 seconds. A slow trace of a frontend GET /api/orders request shows a 4846 ms duration with a 3337 ms database connection span in orders and a 3008 ms ReadTimeout error in the frontend. This indicates the time is mostly spent waiting on the orders service and its database connection, causing the frontend delay.",
+      "citations": [
+        {
+          "chunk_id": "runbooks/frontend-slow.md#2#1ea5f37e3d9d",
+          "quote": "The frontend renders pages from data it fetches from `orders`. It holds no database and does almost no work of its own. In past incidents a slow frontend was a slow dependency in more than nine cases out of ten. Start downstream, not in the frontend."
+        },
+        {
+          "chunk_id": "runbooks/frontend-slow.md#3#88afd248f53c",
+          "quote": "Compare frontend latency with orders latency over the same window:\n\n   ```promql\n   histogram_quantile(0.95, sum by (le, service_name) (\n     rate(http_server_request_duration_seconds_bucket{service_name=~\"frontend|orders\"}[5m])))\n   ```\n\n   If both curves rise together, the delay comes from `orders`. Continue with [Orders high latency](orders-high-latency.md)."
+        },
+        {
+          "chunk_id": "query_metrics#3",
+          "quote": "{service_name=frontend} n=61 first=0.0691026 last=3.69254 min=0.0489887 max=4.16122 avg=1.32301 samples=[0.0691026, 0.0555349, 0.0501792, 0.0535607, 0.0538872, 0.0499856, 0.0493699, 0.0492162, 3.96529, 4.06504, 4.06913, 3.69254]\n{service_name=orders} n=61 first=0.0542663 last=4.18676 min=0.0465378 max=4.76899 avg=1.48343 samples=[0.0542663, 0.0482241, 0.0471753, 0.0475565, 0.047585, 0.0470778, 0.0468, 0.0468876, 4.45304, 4.62848, 4.64462, 4.18676]"
+        },
+        {
+          "chunk_id": "find_traces#4",
+          "quote": "trace c61734a854bb7637ad4f20e29b52d0 root=frontend GET /api/orders duration=4849 ms started=272 s before now"
+        }
+      ],
+      "refusal_reason": null,
+      "tool_score": {
+        "fraction": 1.0,
+        "both_servers": true,
+        "errored": 0
+      },
+      "evidence_fraction": 1.0,
+      "diagnosis_ok": false,
+      "judge_reason": "The answer incorrectly attributes the latency to a slow database connection in the orders service, which contradicts the reference answer stating the database is fine.",
+      "passed": false,
+      "error": null,
+      "trace_id": null,
+      "usage": {
+        "gpt-4.1-mini": {
+          "calls": 3,
+          "input_tokens": 7268,
+          "cached_tokens": 6144,
+          "output_tokens": 1001,
+          "unmetered": 0
+        }
+      },
+      "cost": {
+        "billed_usd": 0.0026656,
+        "full_price_usd": 0.0045088
+      }
+    },
+    {
+      "case_id": "slow_handler-3",
+      "fault": "slow_handler",
+      "repeat": 0,
+      "baseline": false,
+      "stop_reason": "answered",
+      "model_calls": 3,
+      "total_tokens": 7825,
+      "wall_seconds": 8.54384262500389,
+      "steps": [
+        {
+          "call_index": 1,
+          "tool": "list_services",
+          "server": "telemetry",
+          "args_hash": "10dba1cf",
+          "result_chars": 24,
+          "error": false,
+          "skipped": false,
+          "cite": "list_services#1",
+          "model_call": 0,
+          "prefetched": true
+        },
+        {
+          "call_index": 2,
+          "tool": "search_runbooks",
+          "server": "runbook_search",
+          "args_hash": "059b0ec6",
+          "result_chars": 2685,
+          "error": false,
+          "skipped": false,
+          "cite": null,
+          "model_call": 0,
+          "prefetched": true
+        },
+        {
+          "call_index": 3,
+          "tool": "query_metrics",
+          "server": "telemetry",
+          "args_hash": "82bfad52",
+          "result_chars": 457,
+          "error": false,
+          "skipped": false,
+          "cite": "query_metrics#3",
+          "model_call": 1,
+          "prefetched": false
+        },
+        {
+          "call_index": 4,
+          "tool": "find_traces",
+          "server": "telemetry",
+          "args_hash": "54cebfda",
+          "result_chars": 326,
+          "error": false,
+          "skipped": false,
+          "cite": "find_traces#4",
+          "model_call": 1,
+          "prefetched": false
+        },
+        {
+          "call_index": 5,
+          "tool": "get_trace",
+          "server": "telemetry",
+          "args_hash": "40b61330",
+          "result_chars": 1062,
+          "error": false,
+          "skipped": false,
+          "cite": "get_trace#5",
+          "model_call": 2,
+          "prefetched": false
+        }
+      ],
+      "answer": "I can't answer this from the retrieved documents: the answer had no valid citation.",
+      "citations": [],
+      "refusal_reason": "no_valid_citation",
+      "tool_score": {
+        "fraction": 1.0,
+        "both_servers": true,
+        "errored": 0
+      },
+      "evidence_fraction": 0.0,
+      "diagnosis_ok": false,
+      "judge_reason": "",
+      "passed": false,
+      "error": null,
+      "trace_id": null,
+      "usage": {
+        "gpt-4.1-mini": {
+          "calls": 3,
+          "input_tokens": 7376,
+          "cached_tokens": 5504,
+          "output_tokens": 449,
+          "unmetered": 0
+        }
+      },
+      "cost": {
+        "billed_usd": 0.0020176,
+        "full_price_usd": 0.0036688000000000003
+      }
+    },
+    {
+      "case_id": "slow_handler-3",
+      "fault": "slow_handler",
+      "repeat": 1,
+      "baseline": false,
+      "stop_reason": "answered",
+      "model_calls": 3,
+      "total_tokens": 8227,
+      "wall_seconds": 9.579581124999095,
+      "steps": [
+        {
+          "call_index": 1,
+          "tool": "list_services",
+          "server": "telemetry",
+          "args_hash": "10dba1cf",
+          "result_chars": 24,
+          "error": false,
+          "skipped": false,
+          "cite": "list_services#1",
+          "model_call": 0,
+          "prefetched": true
+        },
+        {
+          "call_index": 2,
+          "tool": "search_runbooks",
+          "server": "runbook_search",
+          "args_hash": "059b0ec6",
+          "result_chars": 2685,
+          "error": false,
+          "skipped": false,
+          "cite": null,
+          "model_call": 0,
+          "prefetched": true
+        },
+        {
+          "call_index": 3,
+          "tool": "query_metrics",
+          "server": "telemetry",
+          "args_hash": "d535fafc",
+          "result_chars": 442,
+          "error": false,
+          "skipped": false,
+          "cite": "query_metrics#3",
+          "model_call": 1,
+          "prefetched": false
+        },
+        {
+          "call_index": 4,
+          "tool": "find_traces",
+          "server": "telemetry",
+          "args_hash": "8cfe6e9d",
+          "result_chars": 546,
+          "error": false,
+          "skipped": false,
+          "cite": "find_traces#4",
+          "model_call": 1,
+          "prefetched": false
+        },
+        {
+          "call_index": 5,
+          "tool": "get_trace",
+          "server": "telemetry",
+          "args_hash": "40b61330",
+          "result_chars": 1062,
+          "error": false,
+          "skipped": false,
+          "cite": "get_trace#5",
+          "model_call": 2,
+          "prefetched": false
+        }
+      ],
+      "answer": "The telemetry shows that the frontend p95 latency is high and closely matches the high latency in the orders service. Traces reveal that the frontend requests to /api/orders are slow due to a ReadTimeout error caused by a long orders service connect time (over 2 seconds) and a slow orders GET /orders query. This indicates the cause is the orders service being slow, which delays the frontend responses.",
+      "citations": [
+        {
+          "chunk_id": "query_metrics#3",
+          "quote": "{service_name=frontend} n=41 first=0.053932 last=2.86829 min=0.0489348 max=4.15492 avg=2.0884 samples=[0.053932, 0.0509814, 0.0499196, 0.0494037, 0.0489348, 0.0637007, 3.91439, 4.08312, 4.07336, 4.06834, 4.15492, 2.86829] {service_name=orders} n=41 first=0.0475715 last=3.1242 min=0.0465318 max=4.77144 avg=2.32322 samples=[0.0475715, 0.0471955, 0.0471211, 0.0468153, 0.0465318, 0.0490475, 4.35914, 4.65601, 4.65633, 4.65665, 4.77144, 3.1242]"
+        },
+        {
+          "chunk_id": "find_traces#4",
+          "quote": "trace 1768ec94513547aa72f83d753daefd root=frontend GET /api/orders duration=3573 ms started=296 s before now"
+        }
+      ],
+      "refusal_reason": null,
+      "tool_score": {
+        "fraction": 1.0,
+        "both_servers": true,
+        "errored": 0
+      },
+      "evidence_fraction": 1.0,
+      "diagnosis_ok": true,
+      "judge_reason": "The assistant's answer includes additional details about telemetry and traces but aligns with the reference answer in identifying the orders service as the cause of the latency.",
+      "passed": true,
+      "error": null,
+      "trace_id": null,
+      "usage": {
+        "gpt-4.1-mini": {
+          "calls": 3,
+          "input_tokens": 7520,
+          "cached_tokens": 6528,
+          "output_tokens": 707,
+          "unmetered": 0
+        }
+      },
+      "cost": {
+        "billed_usd": 0.0021808,
+        "full_price_usd": 0.0041392
+      }
+    },
+    {
+      "case_id": "payment_errors-1",
+      "fault": "payment_errors",
+      "repeat": 0,
+      "baseline": false,
+      "stop_reason": "answered",
+      "model_calls": 5,
+      "total_tokens": 10808,
+      "wall_seconds": 12.082163333005155,
+      "steps": [
+        {
+          "call_index": 1,
+          "tool": "list_services",
+          "server": "telemetry",
+          "args_hash": "10dba1cf",
+          "result_chars": 24,
+          "error": false,
+          "skipped": false,
+          "cite": "list_services#1",
+          "model_call": 0,
+          "prefetched": true
+        },
+        {
+          "call_index": 2,
+          "tool": "search_runbooks",
+          "server": "runbook_search",
+          "args_hash": "5e728fbd",
+          "result_chars": 1774,
+          "error": false,
+          "skipped": false,
+          "cite": null,
+          "model_call": 0,
+          "prefetched": true
+        },
+        {
+          "call_index": 3,
+          "tool": "query_metrics",
+          "server": "telemetry",
+          "args_hash": "485228d4",
+          "result_chars": 146,
+          "error": true,
+          "skipped": false,
+          "cite": null,
+          "model_call": 1,
+          "prefetched": false
+        },
+        {
+          "call_index": 4,
+          "tool": "query_metrics",
+          "server": "telemetry",
+          "args_hash": "29b3b2d8",
+          "result_chars": 37,
+          "error": false,
+          "skipped": false,
+          "cite": "query_metrics#4",
+          "model_call": 1,
+          "prefetched": false
+        },
+        {
+          "call_index": 5,
+          "tool": "search_logs",
+          "server": "telemetry",
+          "args_hash": "2d635519",
+          "result_chars": 30,
+          "error": false,
+          "skipped": false,
+          "cite": "search_logs#5",
+          "model_call": 1,
+          "prefetched": false
+        },
+        {
+          "call_index": 6,
+          "tool": "search_logs",
+          "server": "telemetry",
+          "args_hash": "fd322fc2",
+          "result_chars": 96,
+          "error": false,
+          "skipped": false,
+          "cite": "search_logs#6",
+          "model_call": 1,
+          "prefetched": false
+        },
+        {
+          "call_index": 7,
+          "tool": "query_metrics",
+          "server": "telemetry",
+          "args_hash": "fa109d19",
+          "result_chars": 37,
+          "error": false,
+          "skipped": false,
+          "cite": "query_metrics#7",
+          "model_call": 2,
+          "prefetched": false
+        },
+        {
+          "call_index": 8,
+          "tool": "query_metrics",
+          "server": "telemetry",
+          "args_hash": "2b64b21b",
+          "result_chars": 37,
+          "error": false,
+          "skipped": false,
+          "cite": "query_metrics#8",
+          "model_call": 3,
+          "prefetched": false
+        },
+        {
+          "call_index": 9,
+          "tool": "query_metrics",
+          "server": "telemetry",
+          "args_hash": "8aafc75e",
+          "result_chars": 37,
+          "error": false,
+          "skipped": false,
+          "cite": "query_metrics#9",
+          "model_call": 4,
+          "prefetched": false
+        }
+      ],
+      "answer": "The telemetry shows no 503 responses from the orders service, no 5xx errors in the payments service, and no database connection errors in the orders logs in the last 15 minutes. However, the payments service logs contain recent processor errors. The runbooks mention that payments processor errors cause 500 errors returned to orders, which then returns 503 to its callers, and that orders creates orders and calls payments to authorize payment at checkout. The absence of 503 responses and 5xx errors in telemetry means the exact cause of the customer errors when placing an order cannot be confirmed from the available telemetry. Further investigation into the payments processor errors and other telemetry not covered here would be needed to determine the failure cause.",
+      "citations": [],
+      "refusal_reason": "model_refused",
+      "tool_score": {
+        "fraction": 1.0,
+        "both_servers": true,
+        "errored": 1
+      },
+      "evidence_fraction": 0.0,
+      "diagnosis_ok": false,
+      "judge_reason": "",
+      "passed": false,
+      "error": null,
+      "trace_id": null,
+      "usage": {
+        "gpt-4.1-mini": {
+          "calls": 5,
+          "input_tokens": 10084,
+          "cached_tokens": 8704,
+          "output_tokens": 724,
+          "unmetered": 0
+        }
+      },
+      "cost": {
+        "billed_usd": 0.0025808000000000003,
+        "full_price_usd": 0.005192
+      }
+    },
+    {
+      "case_id": "payment_errors-1",
+      "fault": "payment_errors",
+      "repeat": 1,
+      "baseline": false,
+      "stop_reason": "answered",
+      "model_calls": 4,
+      "total_tokens": 8183,
+      "wall_seconds": 8.875120665994473,
+      "steps": [
+        {
+          "call_index": 1,
+          "tool": "list_services",
+          "server": "telemetry",
+          "args_hash": "10dba1cf",
+          "result_chars": 24,
+          "error": false,
+          "skipped": false,
+          "cite": "list_services#1",
+          "model_call": 0,
+          "prefetched": true
+        },
+        {
+          "call_index": 2,
+          "tool": "search_runbooks",
+          "server": "runbook_search",
+          "args_hash": "5e728fbd",
+          "result_chars": 1774,
+          "error": false,
+          "skipped": false,
+          "cite": null,
+          "model_call": 0,
+          "prefetched": true
+        },
+        {
+          "call_index": 3,
+          "tool": "query_metrics",
+          "server": "telemetry",
+          "args_hash": "485228d4",
+          "result_chars": 146,
+          "error": true,
+          "skipped": false,
+          "cite": null,
+          "model_call": 1,
+          "prefetched": false
+        },
+        {
+          "call_index": 4,
+          "tool": "query_metrics",
+          "server": "telemetry",
+          "args_hash": "ca85ba8d",
+          "result_chars": 37,
+          "error": false,
+          "skipped": false,
+          "cite": "query_metrics#4",
+          "model_call": 1,
+          "prefetched": false
+        },
+        {
+          "call_index": 5,
+          "tool": "query_metrics",
+          "server": "telemetry",
+          "args_hash": "10679290",
+          "result_chars": 37,
+          "error": false,
+          "skipped": false,
+          "cite": "query_metrics#5",
+          "model_call": 2,
+          "prefetched": false
+        },
+        {
+          "call_index": 6,
+          "tool": "search_logs",
+          "server": "telemetry",
+          "args_hash": "596eccd3",
+          "result_chars": 30,
+          "error": false,
+          "skipped": false,
+          "cite": "search_logs#6",
+          "model_call": 2,
+          "prefetched": false
+        },
+        {
+          "call_index": 7,
+          "tool": "query_metrics",
+          "server": "telemetry",
+          "args_hash": "bb91a562",
+          "result_chars": 37,
+          "error": false,
+          "skipped": false,
+          "cite": "query_metrics#7",
+          "model_call": 3,
+          "prefetched": false
+        },
+        {
+          "call_index": 8,
+          "tool": "query_metrics",
+          "server": "telemetry",
+          "args_hash": "c3a27c09",
+          "result_chars": 37,
+          "error": false,
+          "skipped": false,
+          "cite": "query_metrics#8",
+          "model_call": 3,
+          "prefetched": false
+        }
+      ],
+      "answer": "No errors or 503 responses are visible in the orders or payments services in the last 15 minutes. No errors are visible in the frontend service either. The runbooks suggest that orders depends on payments and returns 503 errors when payments has 5xx errors, and that orders logs database connection errors, but no such errors are currently visible in the telemetry. More recent or detailed telemetry might be needed to diagnose the cause of the customer errors.",
+      "citations": [],
+      "refusal_reason": "model_refused",
+      "tool_score": {
+        "fraction": 1.0,
+        "both_servers": true,
+        "errored": 1
+      },
+      "evidence_fraction": 0.0,
+      "diagnosis_ok": false,
+      "judge_reason": "",
+      "passed": false,
+      "error": null,
+      "trace_id": null,
+      "usage": {
+        "gpt-4.1-mini": {
+          "calls": 4,
+          "input_tokens": 7738,
+          "cached_tokens": 5248,
+          "output_tokens": 445,
+          "unmetered": 0
+        }
+      },
+      "cost": {
+        "billed_usd": 0.0022328,
+        "full_price_usd": 0.0038072
+      }
+    },
+    {
+      "case_id": "payment_errors-2",
+      "fault": "payment_errors",
+      "repeat": 0,
+      "baseline": false,
+      "stop_reason": "answered",
+      "model_calls": 5,
+      "total_tokens": 14203,
+      "wall_seconds": 13.154833124994184,
+      "steps": [
+        {
+          "call_index": 1,
+          "tool": "list_services",
+          "server": "telemetry",
+          "args_hash": "10dba1cf",
+          "result_chars": 24,
+          "error": false,
+          "skipped": false,
+          "cite": "list_services#1",
+          "model_call": 0,
+          "prefetched": true
+        },
+        {
+          "call_index": 2,
+          "tool": "search_runbooks",
+          "server": "runbook_search",
+          "args_hash": "b14814c2",
+          "result_chars": 2713,
+          "error": false,
+          "skipped": false,
+          "cite": null,
+          "model_call": 0,
+          "prefetched": true
+        },
+        {
+          "call_index": 3,
+          "tool": "query_metrics",
+          "server": "telemetry",
+          "args_hash": "9b513bf3",
+          "result_chars": 600,
+          "error": false,
+          "skipped": false,
+          "cite": "query_metrics#3",
+          "model_call": 1,
+          "prefetched": false
+        },
+        {
+          "call_index": 4,
+          "tool": "query_metrics",
+          "server": "telemetry",
+          "args_hash": "4b4b2322",
+          "result_chars": 119,
+          "error": false,
+          "skipped": false,
+          "cite": "query_metrics#4",
+          "model_call": 1,
+          "prefetched": false
+        },
+        {
+          "call_index": 5,
+          "tool": "search_logs",
+          "server": "telemetry",
+          "args_hash": "9825b9f5",
+          "result_chars": 86,
+          "error": false,
+          "skipped": false,
+          "cite": "search_logs#5",
+          "model_call": 2,
+          "prefetched": false
+        },
+        {
+          "call_index": 6,
+          "tool": "find_traces",
+          "server": "telemetry",
+          "args_hash": "9f9449bb",
+          "result_chars": 109,
+          "error": false,
+          "skipped": false,
+          "cite": "find_traces#6",
+          "model_call": 3,
+          "prefetched": false
+        },
+        {
+          "call_index": 7,
+          "tool": "get_trace",
+          "server": "telemetry",
+          "args_hash": "3d83cde5",
+          "result_chars": 2320,
+          "error": false,
+          "skipped": false,
+          "cite": "get_trace#7",
+          "model_call": 4,
+          "prefetched": false
+        }
+      ],
+      "answer": "The telemetry shows that the orders service returns 503 responses because the payments service is failing with 500 errors. The orders service retries once on payments failure and then returns 503 with the body 'payment service unavailable'. This is confirmed by the metrics showing some 503 responses from orders and 5xx errors from payments, logs in orders indicating 'payment call failed', and a trace where orders returns 503 due to payments returning 500 errors on the /payments/authorize endpoint.",
+      "citations": [
+        {
+          "chunk_id": "runbooks/orders-503-from-payments.md#1#7e2aa5069d9a",
+          "quote": "`orders` returns 503 when a dependency it needs to finish the request fails. It does not return 503 for its own bugs or for a full connection pool; those are 500 (`pool timeout` after 5 s without a database connection). If you see 500 with `pool timeout`, use [Orders connection pool exhaustion](orders-connection-pool-exhaustion.md) instead. The dependency for checkout is `payments`. When `payments` fails, `orders` retries once and then answers 503 with the body `payment service unavailable`.\n\nSo a 503 from orders usually means the root cause is in **payments**, not in orders."
+        },
+        {
+          "chunk_id": "runbooks/orders-503-from-payments.md#2#4259df08fd73",
+          "quote": "1. Check the orders status codes:\n\n   ```promql\n   sum by (http_response_status_code) (\n     rate(http_server_request_duration_seconds_count{service_name=\"orders\"}[5m]))\n   ```\n\n2. Check payments errors over the same window:\n\n   ```promql\n   sum(rate(http_server_request_duration_seconds_count{service_name=\"payments\", http_response_status_code=~\"5..\"}[5m]))\n   ```\n\n   If payments 5xx rises at the same moment as orders 503, continue with [Payments 5xx errors](payments-5xx-errors.md).\n\n3. Confirm in a trace. Find an orders request that returned 503:\n\n   ```traceql\n   { resource.service.name = \"orders\" && span.http.response.status_code = 503 }\n   ```\n\n   The child span `POST /payments` will have status error, and the payments server span below it shows the real error.\n\n4. Check orders logs for the retry message:\n\n   ```logql\n   {service_name=\"orders\"} |= \"payment call failed\"\n   ```"
+        },
+        {
+          "chunk_id": "query_metrics#3",
+          "quote": "{http_response_status_code=503} n=61 first=0 last=0.162092 min=0 max=0.162092 avg=0.00778078 samples=[0, 0.0101352, 0.0103126, 0.0103116, 0, 0, 0, 0, 0, 0, 0, 0.162092]"
+        },
+        {
+          "chunk_id": "query_metrics#4",
+          "quote": "{} n=24 first=0 last=0.515885 min=0 max=0.515885 avg=0.041369 samples=[0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0.13327, 0.515885]"
+        },
+        {
+          "chunk_id": "search_logs#5",
+          "quote": "10x payment call failed | newest 1 s ago: payment call failed"
+        },
+        {
+          "chunk_id": "get_trace#7",
+          "quote": "span orders POST 34.1351 ms self=0.796999 ms parent=orders POST /orders status=error http.response.status_code=500 url.full=http://payments:8000/payments/authorize error.type=500 http.request.method=POST"
+        }
+      ],
+      "refusal_reason": null,
+      "tool_score": {
+        "fraction": 1.0,
+        "both_servers": true,
+        "errored": 0
+      },
+      "evidence_fraction": 0.0,
+      "diagnosis_ok": true,
+      "judge_reason": "The answer correctly identifies the payments service as the cause of the 503 errors and provides additional supporting details that do not contradict the reference.",
+      "passed": true,
+      "error": null,
+      "trace_id": null,
+      "usage": {
+        "gpt-4.1-mini": {
+          "calls": 5,
+          "input_tokens": 13145,
+          "cached_tokens": 8960,
+          "output_tokens": 1058,
+          "unmetered": 0
+        }
+      },
+      "cost": {
+        "billed_usd": 0.0042628,
+        "full_price_usd": 0.0069508
+      }
+    },
+    {
+      "case_id": "payment_errors-2",
+      "fault": "payment_errors",
+      "repeat": 1,
+      "baseline": false,
+      "stop_reason": "answered",
+      "model_calls": 5,
+      "total_tokens": 14238,
+      "wall_seconds": 12.58064258300874,
+      "steps": [
+        {
+          "call_index": 1,
+          "tool": "list_services",
+          "server": "telemetry",
+          "args_hash": "10dba1cf",
+          "result_chars": 24,
+          "error": false,
+          "skipped": false,
+          "cite": "list_services#1",
+          "model_call": 0,
+          "prefetched": true
+        },
+        {
+          "call_index": 2,
+          "tool": "search_runbooks",
+          "server": "runbook_search",
+          "args_hash": "b14814c2",
+          "result_chars": 2713,
+          "error": false,
+          "skipped": false,
+          "cite": null,
+          "model_call": 0,
+          "prefetched": true
+        },
+        {
+          "call_index": 3,
+          "tool": "query_metrics",
+          "server": "telemetry",
+          "args_hash": "9b513bf3",
+          "result_chars": 596,
+          "error": false,
+          "skipped": false,
+          "cite": "query_metrics#3",
+          "model_call": 1,
+          "prefetched": false
+        },
+        {
+          "call_index": 4,
+          "tool": "query_metrics",
+          "server": "telemetry",
+          "args_hash": "4b4b2322",
+          "result_chars": 120,
+          "error": false,
+          "skipped": false,
+          "cite": "query_metrics#4",
+          "model_call": 1,
+          "prefetched": false
+        },
+        {
+          "call_index": 5,
+          "tool": "search_logs",
+          "server": "telemetry",
+          "args_hash": "cf423ab6",
+          "result_chars": 84,
+          "error": false,
+          "skipped": false,
+          "cite": "search_logs#5",
+          "model_call": 2,
+          "prefetched": false
+        },
+        {
+          "call_index": 6,
+          "tool": "find_traces",
+          "server": "telemetry",
+          "args_hash": "9f9449bb",
+          "result_chars": 110,
+          "error": false,
+          "skipped": false,
+          "cite": "find_traces#6",
+          "model_call": 3,
+          "prefetched": false
+        },
+        {
+          "call_index": 7,
+          "tool": "get_trace",
+          "server": "telemetry",
+          "args_hash": "44e60ce8",
+          "result_chars": 2316,
+          "error": false,
+          "skipped": false,
+          "cite": "get_trace#7",
+          "model_call": 4,
+          "prefetched": false
+        }
+      ],
+      "answer": "The telemetry shows that the orders service returns 503 responses because the payments service is failing with 500 errors. The orders service retries once on payments failure and then returns 503 with the message 'payment service unavailable'. This is confirmed by the orders metrics showing some 503 responses, payments metrics showing increased 5xx errors, orders logs containing 'payment call failed' messages, and a trace where an orders request returning 503 includes child spans showing payments POST /payments/authorize calls returning 500 errors. This matches the runbook explanation that orders 503 responses usually indicate a root cause in payments, not orders itself.",
+      "citations": [
+        {
+          "chunk_id": "runbooks/orders-503-from-payments.md#3#734a830c021b",
+          "quote": "Mitigate in payments. Restarting orders does not help, because orders is healthy."
+        },
+        {
+          "chunk_id": "runbooks/orders-503-from-payments.md#4#a037935452b8",
+          "quote": "Page Team Ledger (payments) on-call: `ledger-oncall@example.com`. Inform Team Harbor."
+        },
+        {
+          "chunk_id": "query_metrics#3",
+          "quote": "{http_response_status_code=503} n=61 first=0 last=0.21985 min=0 max=0.21985 avg=0.0114355 samples=[0, 0.0101363, 0.0101376, 0.0101364, 0, 0, 0, 0, 0, 0, 0, 0.21985]"
+        },
+        {
+          "chunk_id": "query_metrics#4",
+          "quote": "{} n=24 first=0 last=0.745022 min=0 max=0.745022 avg=0.0756345 samples=[0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0.37073, 0.745022]"
+        },
+        {
+          "chunk_id": "search_logs#5",
+          "quote": "5x payment call failed | newest 1 s ago: payment call failed"
+        },
+        {
+          "chunk_id": "find_traces#6",
+          "quote": "trace 18e9465b4fcb9b4a8f58711853f7dce2 root=frontend POST /api/checkout duration=72 ms started=42 s before now"
+        },
+        {
+          "chunk_id": "get_trace#7",
+          "quote": "errors: payments POST /payments/authorize -> 500 (32.8598 ms); payments POST /payments/authorize -> 500 (30.9642 ms)"
+        }
+      ],
+      "refusal_reason": null,
+      "tool_score": {
+        "fraction": 1.0,
+        "both_servers": true,
+        "errored": 0
+      },
+      "evidence_fraction": 0.0,
+      "diagnosis_ok": true,
+      "judge_reason": "The assistant's answer includes all the facts from the reference answer and provides additional supporting details that do not contradict the reference.",
+      "passed": true,
+      "error": null,
+      "trace_id": null,
+      "usage": {
+        "gpt-4.1-mini": {
+          "calls": 5,
+          "input_tokens": 13149,
+          "cached_tokens": 11008,
+          "output_tokens": 1089,
+          "unmetered": 0
+        }
+      },
+      "cost": {
+        "billed_usd": 0.0036996000000000004,
+        "full_price_usd": 0.007002
+      }
+    },
+    {
+      "case_id": "payment_errors-3",
+      "fault": "payment_errors",
+      "repeat": 0,
+      "baseline": false,
+      "stop_reason": "answered",
+      "model_calls": 5,
+      "total_tokens": 14882,
+      "wall_seconds": 13.655845416011289,
+      "steps": [
+        {
+          "call_index": 1,
+          "tool": "list_services",
+          "server": "telemetry",
+          "args_hash": "10dba1cf",
+          "result_chars": 24,
+          "error": false,
+          "skipped": false,
+          "cite": "list_services#1",
+          "model_call": 0,
+          "prefetched": true
+        },
+        {
+          "call_index": 2,
+          "tool": "search_runbooks",
+          "server": "runbook_search",
+          "args_hash": "8a11de40",
+          "result_chars": 3000,
+          "error": false,
+          "skipped": false,
+          "cite": null,
+          "model_call": 0,
+          "prefetched": true
+        },
+        {
+          "call_index": 3,
+          "tool": "query_metrics",
+          "server": "telemetry",
+          "args_hash": "9d74b308",
+          "result_chars": 682,
+          "error": false,
+          "skipped": false,
+          "cite": "query_metrics#3",
+          "model_call": 1,
+          "prefetched": false
+        },
+        {
+          "call_index": 4,
+          "tool": "query_metrics",
+          "server": "telemetry",
+          "args_hash": "9adcd205",
+          "result_chars": 140,
+          "error": false,
+          "skipped": false,
+          "cite": "query_metrics#4",
+          "model_call": 1,
+          "prefetched": false
+        },
+        {
+          "call_index": 5,
+          "tool": "search_logs",
+          "server": "telemetry",
+          "args_hash": "9825b9f5",
+          "result_chars": 86,
+          "error": false,
+          "skipped": false,
+          "cite": "search_logs#5",
+          "model_call": 2,
+          "prefetched": false
+        },
+        {
+          "call_index": 6,
+          "tool": "find_traces",
+          "server": "telemetry",
+          "args_hash": "9f9449bb",
+          "result_chars": 110,
+          "error": false,
+          "skipped": false,
+          "cite": "find_traces#6",
+          "model_call": 3,
+          "prefetched": false
+        },
+        {
+          "call_index": 7,
+          "tool": "get_trace",
+          "server": "telemetry",
+          "args_hash": "44e60ce8",
+          "result_chars": 2316,
+          "error": false,
+          "skipped": false,
+          "cite": "get_trace#7",
+          "model_call": 4,
+          "prefetched": false
+        }
+      ],
+      "answer": "The telemetry shows that about 5% of orders requests returned 503 responses in the last 15 minutes, and payments service had a 5xx error rate averaging about 12.6%. The orders service logs contain repeated messages \"payment call failed\". A trace of an orders request that returned 503 shows that the root cause is a 500 error from the payments service during the POST /payments/authorize call. This matches the runbook explanation that orders returns 503 when its dependency payments fails, retrying once before returning 503 with the body \"payment service unavailable\". Therefore, the root cause is errors in the payments service causing orders to return 503 errors.",
+      "citations": [
+        {
+          "chunk_id": "query_metrics#3",
+          "quote": "{http_response_status_code=503} n=61 first=0.216293 last=0.101315 min=0.00334021 max=0.216293 avg=0.0467661 samples=[0.216293, 0.216079, 0.103015, 0.00335932, 0.00335952, 0.00335969, 0.00335955, 0.0033594, 0.00335923, 0.00334036, 0.00334021, 0.101315]"
+        },
+        {
+          "chunk_id": "query_metrics#4",
+          "quote": "{} n=61 first=0.603022 last=0.329214 min=0 max=0.603022 avg=0.126312 samples=[0.603022, 0.603022, 0.29216, 0, 0, 0, 0, 0, 0, 0, 0, 0.329214]"
+        },
+        {
+          "chunk_id": "search_logs#5",
+          "quote": "10x payment call failed | newest 1 s ago: payment call failed"
+        },
+        {
+          "chunk_id": "get_trace#7",
+          "quote": "span payments POST /payments/authorize 32.8598 ms self=32.8212 ms parent=orders POST status=error http.response.status_code=500 http.route=/payments/authorize client.address=172.23.0.5 client.port=40522"
+        }
+      ],
+      "refusal_reason": null,
+      "tool_score": {
+        "fraction": 1.0,
+        "both_servers": true,
+        "errored": 0
+      },
+      "evidence_fraction": 0.0,
+      "diagnosis_ok": true,
+      "judge_reason": "The assistant's answer correctly identifies the payments service as the root cause of the 503 errors, matching the reference answer.",
+      "passed": true,
+      "error": null,
+      "trace_id": null,
+      "usage": {
+        "gpt-4.1-mini": {
+          "calls": 5,
+          "input_tokens": 13832,
+          "cached_tokens": 9600,
+          "output_tokens": 1050,
+          "unmetered": 0
+        }
+      },
+      "cost": {
+        "billed_usd": 0.0043328,
+        "full_price_usd": 0.0072128
+      }
+    },
+    {
+      "case_id": "payment_errors-3",
+      "fault": "payment_errors",
+      "repeat": 1,
+      "baseline": false,
+      "stop_reason": "answered",
+      "model_calls": 4,
+      "total_tokens": 12459,
+      "wall_seconds": 13.07586137499311,
+      "steps": [
+        {
+          "call_index": 1,
+          "tool": "list_services",
+          "server": "telemetry",
+          "args_hash": "10dba1cf",
+          "result_chars": 24,
+          "error": false,
+          "skipped": false,
+          "cite": "list_services#1",
+          "model_call": 0,
+          "prefetched": true
+        },
+        {
+          "call_index": 2,
+          "tool": "search_runbooks",
+          "server": "runbook_search",
+          "args_hash": "8a11de40",
+          "result_chars": 3000,
+          "error": false,
+          "skipped": false,
+          "cite": null,
+          "model_call": 0,
+          "prefetched": true
+        },
+        {
+          "call_index": 3,
+          "tool": "query_metrics",
+          "server": "telemetry",
+          "args_hash": "9d74b308",
+          "result_chars": 680,
+          "error": false,
+          "skipped": false,
+          "cite": "query_metrics#3",
+          "model_call": 1,
+          "prefetched": false
+        },
+        {
+          "call_index": 4,
+          "tool": "query_metrics",
+          "server": "telemetry",
+          "args_hash": "9adcd205",
+          "result_chars": 147,
+          "error": false,
+          "skipped": false,
+          "cite": "query_metrics#4",
+          "model_call": 1,
+          "prefetched": false
+        },
+        {
+          "call_index": 5,
+          "tool": "find_traces",
+          "server": "telemetry",
+          "args_hash": "3f8e6a9e",
+          "result_chars": 329,
+          "error": false,
+          "skipped": false,
+          "cite": "find_traces#5",
+          "model_call": 2,
+          "prefetched": false
+        },
+        {
+          "call_index": 6,
+          "tool": "search_logs",
+          "server": "telemetry",
+          "args_hash": "7c384583",
+          "result_chars": 84,
+          "error": false,
+          "skipped": false,
+          "cite": "search_logs#6",
+          "model_call": 2,
+          "prefetched": false
+        },
+        {
+          "call_index": 7,
+          "tool": "search_logs",
+          "server": "telemetry",
+          "args_hash": "b296d332",
+          "result_chars": 94,
+          "error": false,
+          "skipped": false,
+          "cite": "search_logs#7",
+          "model_call": 2,
+          "prefetched": false
+        },
+        {
+          "call_index": 8,
+          "tool": "get_trace",
+          "server": "telemetry",
+          "args_hash": "3f8ab458",
+          "result_chars": 2315,
+          "error": false,
+          "skipped": false,
+          "cite": "get_trace#8",
+          "model_call": 3,
+          "prefetched": false
+        }
+      ],
+      "answer": "The telemetry shows that about 20% of order requests returned HTTP 503, and this coincides with an elevated error rate of 5xx responses in the payments service. A trace of an orders request that returned 503 reveals that the orders service called payments and received a 500 error from payments, which caused orders to retry once and then return 503 to its caller. Logs from orders show repeated \"payment call failed\" messages, and payments logs show \"processor returned error\" messages. This indicates the root cause is in the payments service, which is failing with 500 errors and causing orders to return 503 errors to its clients. This matches the runbook explanation that orders returns 503 when its dependency payments fails, not for its own bugs or connection pool issues (which cause 500 errors).",
+      "citations": [
+        {
+          "chunk_id": "query_metrics#3",
+          "quote": "{http_response_status_code=503} n=61 first=0.215663 last=0.122035 min=0.00334047 max=0.216107 avg=0.0451142 samples=[0.215663, 0.216107, 0.0723755, 0.00334059, 0.00334079, 0.00334088, 0.00334072, 0.00334057, 0.00335923, 0.00335906, 0.0179143, 0.122035]"
+        },
+        {
+          "chunk_id": "query_metrics#4",
+          "quote": "{} n=61 first=0.603022 last=0.40487 min=0 max=0.603022 avg=0.121855 samples=[0.603022, 0.603022, 0.186845, 0, 0, 0, 0, 0, 0, 0, 0.0756608, 0.40487]"
+        },
+        {
+          "chunk_id": "find_traces#5",
+          "quote": "trace ca08273246a1e7576ad98d95a30f78e root=frontend POST /api/checkout duration=78 ms started=43 s before now"
+        },
+        {
+          "chunk_id": "get_trace#8",
+          "quote": "span orders POST /orders 75.5318 ms self=5.68938 ms parent=frontend POST status=error http.response.status_code=503 http.route=/orders client.address=172.23.0.6 client.port=35100 span orders POST 34.6855 ms self=0.633542 ms parent=orders POST /orders status=error http.response.status_code=500 url.full=http://payments:8000/payments/authorize error.type=500 http.request.method=POST span payments POST /payments/authorize 34.0519 ms self=33.7986 ms parent=orders POST status=error http.response.status_code=500 http.route=/payments/authorize client.address=172.23.0.5 client.port=39680"
+        },
+        {
+          "chunk_id": "search_logs#6",
+          "quote": "5x payment call failed | newest 1 s ago: payment call failed"
+        },
+        {
+          "chunk_id": "search_logs#7",
+          "quote": "5x processor returned error | newest 1 s ago: processor returned error"
+        }
+      ],
+      "refusal_reason": null,
+      "tool_score": {
+        "fraction": 1.0,
+        "both_servers": true,
+        "errored": 0
+      },
+      "evidence_fraction": 1.0,
+      "diagnosis_ok": true,
+      "judge_reason": "The assistant's answer correctly identifies the payments service as the root cause of the 503 errors and provides supporting details consistent with the reference.",
+      "passed": true,
+      "error": null,
+      "trace_id": null,
+      "usage": {
+        "gpt-4.1-mini": {
+          "calls": 4,
+          "input_tokens": 11410,
+          "cached_tokens": 9600,
+          "output_tokens": 1049,
+          "unmetered": 0
+        }
+      },
+      "cost": {
+        "billed_usd": 0.0033624,
+        "full_price_usd": 0.0062423999999999995
+      }
+    },
+    {
+      "case_id": "slow_query-1",
+      "fault": "slow_query",
+      "repeat": 0,
+      "baseline": false,
+      "stop_reason": "answered",
+      "model_calls": 2,
+      "total_tokens": 4159,
+      "wall_seconds": 7.387586166994879,
+      "steps": [
+        {
+          "call_index": 1,
+          "tool": "list_services",
+          "server": "telemetry",
+          "args_hash": "10dba1cf",
+          "result_chars": 24,
+          "error": false,
+          "skipped": false,
+          "cite": "list_services#1",
+          "model_call": 0,
+          "prefetched": true
+        },
+        {
+          "call_index": 2,
+          "tool": "search_runbooks",
+          "server": "runbook_search",
+          "args_hash": "eaa14a1d",
+          "result_chars": 1953,
+          "error": false,
+          "skipped": false,
+          "cite": null,
+          "model_call": 0,
+          "prefetched": true
+        },
+        {
+          "call_index": 3,
+          "tool": "query_metrics",
+          "server": "telemetry",
+          "args_hash": "eae525ca",
+          "result_chars": 37,
+          "error": false,
+          "skipped": false,
+          "cite": "query_metrics#3",
+          "model_call": 1,
+          "prefetched": false
+        },
+        {
+          "call_index": 4,
+          "tool": "query_metrics",
+          "server": "telemetry",
+          "args_hash": "2afac814",
+          "result_chars": 37,
+          "error": false,
+          "skipped": false,
+          "cite": "query_metrics#4",
+          "model_call": 1,
+          "prefetched": false
+        },
+        {
+          "call_index": 5,
+          "tool": "query_metrics",
+          "server": "telemetry",
+          "args_hash": "a4efe166",
+          "result_chars": 37,
+          "error": false,
+          "skipped": false,
+          "cite": "query_metrics#5",
+          "model_call": 1,
+          "prefetched": false
+        },
+        {
+          "call_index": 6,
+          "tool": "search_logs",
+          "server": "telemetry",
+          "args_hash": "adab33b2",
+          "result_chars": 30,
+          "error": false,
+          "skipped": false,
+          "cite": "search_logs#6",
+          "model_call": 1,
+          "prefetched": false
+        }
+      ],
+      "answer": "No 503 or 504 HTTP responses, no high latency in orders requests, and no timeout log messages are visible in the last 15 minutes. The runbooks for orders timeouts mention symptoms like frontend logs showing 'orders request timed out after 3s' and p99 latency above 3 seconds, especially for GET /orders/search, and also mention that orders can hang under load due to waiting for a free database connection from its pool. However, these symptoms are not currently visible in the telemetry, so the cause cannot be determined now.",
+      "citations": [],
+      "refusal_reason": "model_refused",
+      "tool_score": {
+        "fraction": 0.3333333333333333,
+        "both_servers": true,
+        "errored": 0
+      },
+      "evidence_fraction": 0.0,
+      "diagnosis_ok": false,
+      "judge_reason": "",
+      "passed": false,
+      "error": null,
+      "trace_id": null,
+      "usage": {
+        "gpt-4.1-mini": {
+          "calls": 2,
+          "input_tokens": 3798,
+          "cached_tokens": 2816,
+          "output_tokens": 361,
+          "unmetered": 0
+        }
+      },
+      "cost": {
+        "billed_usd": 0.001252,
+        "full_price_usd": 0.0020968000000000002
+      }
+    },
+    {
+      "case_id": "slow_query-1",
+      "fault": "slow_query",
+      "repeat": 1,
+      "baseline": false,
+      "stop_reason": "answered",
+      "model_calls": 4,
+      "total_tokens": 8821,
+      "wall_seconds": 10.398452290988644,
+      "steps": [
+        {
+          "call_index": 1,
+          "tool": "list_services",
+          "server": "telemetry",
+          "args_hash": "10dba1cf",
+          "result_chars": 24,
+          "error": false,
+          "skipped": false,
+          "cite": "list_services#1",
+          "model_call": 0,
+          "prefetched": true
+        },
+        {
+          "call_index": 2,
+          "tool": "search_runbooks",
+          "server": "runbook_search",
+          "args_hash": "eaa14a1d",
+          "result_chars": 1953,
+          "error": false,
+          "skipped": false,
+          "cite": null,
+          "model_call": 0,
+          "prefetched": true
+        },
+        {
+          "call_index": 3,
+          "tool": "query_metrics",
+          "server": "telemetry",
+          "args_hash": "7c0c77ff",
+          "result_chars": 37,
+          "error": false,
+          "skipped": false,
+          "cite": "query_metrics#3",
+          "model_call": 1,
+          "prefetched": false
+        },
+        {
+          "call_index": 4,
+          "tool": "query_metrics",
+          "server": "telemetry",
+          "args_hash": "61a645d3",
+          "result_chars": 37,
+          "error": false,
+          "skipped": false,
+          "cite": "query_metrics#4",
+          "model_call": 1,
+          "prefetched": false
+        },
+        {
+          "call_index": 5,
+          "tool": "search_logs",
+          "server": "telemetry",
+          "args_hash": "4bf5d157",
+          "result_chars": 30,
+          "error": false,
+          "skipped": false,
+          "cite": "search_logs#5",
+          "model_call": 1,
+          "prefetched": false
+        },
+        {
+          "call_index": 6,
+          "tool": "query_metrics",
+          "server": "telemetry",
+          "args_hash": "c6b2801b",
+          "result_chars": 37,
+          "error": false,
+          "skipped": false,
+          "cite": "query_metrics#6",
+          "model_call": 2,
+          "prefetched": false
+        },
+        {
+          "call_index": 7,
+          "tool": "query_metrics",
+          "server": "telemetry",
+          "args_hash": "b1a2313a",
+          "result_chars": 37,
+          "error": false,
+          "skipped": false,
+          "cite": "query_metrics#7",
+          "model_call": 2,
+          "prefetched": false
+        },
+        {
+          "call_index": 8,
+          "tool": "query_metrics",
+          "server": "telemetry",
+          "args_hash": "8a1127bd",
+          "result_chars": 37,
+          "error": false,
+          "skipped": false,
+          "cite": "query_metrics#8",
+          "model_call": 2,
+          "prefetched": false
+        },
+        {
+          "call_index": 9,
+          "tool": "search_logs",
+          "server": "telemetry",
+          "args_hash": "a6cb4429",
+          "result_chars": 30,
+          "error": false,
+          "skipped": false,
+          "cite": "search_logs#9",
+          "model_call": 3,
+          "prefetched": false
+        }
+      ],
+      "answer": "No timeouts, errors, or high latency are visible in the orders service telemetry in the last 15 minutes. There are no logs indicating requests timed out or errors, and no metrics showing request durations or error rates. The runbooks for orders timeouts suggest checking for frontend logs showing timeouts, p99 latency above 3 seconds especially on GET /orders/search, and possible hangs under load due to waiting for database connections, but none of these symptoms are currently observable in the telemetry. Without evidence of the symptom in telemetry, the cause cannot be determined. Further investigation could include checking frontend logs and database connection pool status, which are not covered by the current telemetry.",
+      "citations": [],
+      "refusal_reason": "model_refused",
+      "tool_score": {
+        "fraction": 0.3333333333333333,
+        "both_servers": true,
+        "errored": 0
+      },
+      "evidence_fraction": 0.0,
+      "diagnosis_ok": false,
+      "judge_reason": "",
+      "passed": false,
+      "error": null,
+      "trace_id": null,
+      "usage": {
+        "gpt-4.1-mini": {
+          "calls": 4,
+          "input_tokens": 8278,
+          "cached_tokens": 5888,
+          "output_tokens": 543,
+          "unmetered": 0
+        }
+      },
+      "cost": {
+        "billed_usd": 0.0024136000000000006,
+        "full_price_usd": 0.00418
+      }
+    },
+    {
+      "case_id": "slow_query-2",
+      "fault": "slow_query",
+      "repeat": 0,
+      "baseline": false,
+      "stop_reason": "answered",
+      "model_calls": 2,
+      "total_tokens": 4294,
+      "wall_seconds": 7.872893708001357,
+      "steps": [
+        {
+          "call_index": 1,
+          "tool": "list_services",
+          "server": "telemetry",
+          "args_hash": "10dba1cf",
+          "result_chars": 24,
+          "error": false,
+          "skipped": false,
+          "cite": "list_services#1",
+          "model_call": 0,
+          "prefetched": true
+        },
+        {
+          "call_index": 2,
+          "tool": "search_runbooks",
+          "server": "runbook_search",
+          "args_hash": "ee3c4062",
+          "result_chars": 2181,
+          "error": false,
+          "skipped": false,
+          "cite": null,
+          "model_call": 0,
+          "prefetched": true
+        },
+        {
+          "call_index": 3,
+          "tool": "query_metrics",
+          "server": "telemetry",
+          "args_hash": "f4b9e68d",
+          "result_chars": 37,
+          "error": false,
+          "skipped": false,
+          "cite": "query_metrics#3",
+          "model_call": 1,
+          "prefetched": false
+        },
+        {
+          "call_index": 4,
+          "tool": "query_metrics",
+          "server": "telemetry",
+          "args_hash": "97eda988",
+          "result_chars": 37,
+          "error": false,
+          "skipped": false,
+          "cite": "query_metrics#4",
+          "model_call": 1,
+          "prefetched": false
+        },
+        {
+          "call_index": 5,
+          "tool": "search_logs",
+          "server": "telemetry",
+          "args_hash": "e9fa92a5",
+          "result_chars": 30,
+          "error": false,
+          "skipped": false,
+          "cite": "search_logs#5",
+          "model_call": 1,
+          "prefetched": false
+        }
+      ],
+      "answer": "No evidence of slow database queries or timeouts in the orders service is visible in the last 15 minutes. The metrics query for slow database client operation duration and the search for timeout logs in orders returned no data, and no request duration data for the search endpoint was found either. The runbooks suggest that slow searches and timeouts in orders could be caused by slow database queries or connection pool exhaustion, but this could not be confirmed with the current telemetry.",
+      "citations": [],
+      "refusal_reason": "model_refused",
+      "tool_score": {
+        "fraction": 0.3333333333333333,
+        "both_servers": true,
+        "errored": 0
+      },
+      "evidence_fraction": 0.0,
+      "diagnosis_ok": false,
+      "judge_reason": "",
+      "passed": false,
+      "error": null,
+      "trace_id": null,
+      "usage": {
+        "gpt-4.1-mini": {
+          "calls": 2,
+          "input_tokens": 3887,
+          "cached_tokens": 2048,
+          "output_tokens": 407,
+          "unmetered": 0
+        }
+      },
+      "cost": {
+        "billed_usd": 0.0015916,
+        "full_price_usd": 0.002206
+      }
+    },
+    {
+      "case_id": "slow_query-2",
+      "fault": "slow_query",
+      "repeat": 1,
+      "baseline": false,
+      "stop_reason": "answered",
+      "model_calls": 2,
+      "total_tokens": 4572,
+      "wall_seconds": 8.621394791989587,
+      "steps": [
+        {
+          "call_index": 1,
+          "tool": "list_services",
+          "server": "telemetry",
+          "args_hash": "10dba1cf",
+          "result_chars": 24,
+          "error": false,
+          "skipped": false,
+          "cite": "list_services#1",
+          "model_call": 0,
+          "prefetched": true
+        },
+        {
+          "call_index": 2,
+          "tool": "search_runbooks",
+          "server": "runbook_search",
+          "args_hash": "ee3c4062",
+          "result_chars": 2181,
+          "error": false,
+          "skipped": false,
+          "cite": null,
+          "model_call": 0,
+          "prefetched": true
+        },
+        {
+          "call_index": 3,
+          "tool": "query_metrics",
+          "server": "telemetry",
+          "args_hash": "3bfe0c77",
+          "result_chars": 37,
+          "error": false,
+          "skipped": false,
+          "cite": "query_metrics#3",
+          "model_call": 1,
+          "prefetched": false
+        },
+        {
+          "call_index": 4,
+          "tool": "query_metrics",
+          "server": "telemetry",
+          "args_hash": "86b613bd",
+          "result_chars": 37,
+          "error": false,
+          "skipped": false,
+          "cite": "query_metrics#4",
+          "model_call": 1,
+          "prefetched": false
+        },
+        {
+          "call_index": 5,
+          "tool": "search_logs",
+          "server": "telemetry",
+          "args_hash": "295ece24",
+          "result_chars": 30,
+          "error": false,
+          "skipped": false,
+          "cite": "search_logs#5",
+          "model_call": 1,
+          "prefetched": false
+        },
+        {
+          "call_index": 6,
+          "tool": "query_metrics",
+          "server": "telemetry",
+          "args_hash": "3cec5d13",
+          "result_chars": 37,
+          "error": false,
+          "skipped": false,
+          "cite": "query_metrics#6",
+          "model_call": 1,
+          "prefetched": false
+        }
+      ],
+      "answer": "No 503 responses, no timeouts, and no slow requests are visible in the orders service telemetry in the last 15 minutes. The orders service metrics show no high latency on GET /orders/search or POST /orders/create, and no active database connections are reported. Also, no timeout logs are found in orders. The runbooks suggest that slow searches and timeouts in orders could be caused by orders hanging under load due to waiting for database connections or slow database queries, but this is not confirmed by the current telemetry. More telemetry or logs during the incident would be needed to confirm the cause.",
+      "citations": [],
+      "refusal_reason": "model_refused",
+      "tool_score": {
+        "fraction": 0.3333333333333333,
+        "both_servers": true,
+        "errored": 0
+      },
+      "evidence_fraction": 0.0,
+      "diagnosis_ok": false,
+      "judge_reason": "",
+      "passed": false,
+      "error": null,
+      "trace_id": null,
+      "usage": {
+        "gpt-4.1-mini": {
+          "calls": 2,
+          "input_tokens": 3946,
+          "cached_tokens": 3456,
+          "output_tokens": 626,
+          "unmetered": 0
+        }
+      },
+      "cost": {
+        "billed_usd": 0.0015432,
+        "full_price_usd": 0.00258
+      }
+    },
+    {
+      "case_id": "slow_query-3",
+      "fault": "slow_query",
+      "repeat": 0,
+      "baseline": false,
+      "stop_reason": "answered",
+      "model_calls": 2,
+      "total_tokens": 4349,
+      "wall_seconds": 7.0352575829892885,
+      "steps": [
+        {
+          "call_index": 1,
+          "tool": "list_services",
+          "server": "telemetry",
+          "args_hash": "10dba1cf",
+          "result_chars": 24,
+          "error": false,
+          "skipped": false,
+          "cite": "list_services#1",
+          "model_call": 0,
+          "prefetched": true
+        },
+        {
+          "call_index": 2,
+          "tool": "search_runbooks",
+          "server": "runbook_search",
+          "args_hash": "dff2c06f",
+          "result_chars": 2106,
+          "error": false,
+          "skipped": false,
+          "cite": null,
+          "model_call": 0,
+          "prefetched": true
+        },
+        {
+          "call_index": 3,
+          "tool": "query_metrics",
+          "server": "telemetry",
+          "args_hash": "47061685",
+          "result_chars": 37,
+          "error": false,
+          "skipped": false,
+          "cite": "query_metrics#3",
+          "model_call": 1,
+          "prefetched": false
+        },
+        {
+          "call_index": 4,
+          "tool": "query_metrics",
+          "server": "telemetry",
+          "args_hash": "cee3f37f",
+          "result_chars": 37,
+          "error": false,
+          "skipped": false,
+          "cite": "query_metrics#4",
+          "model_call": 1,
+          "prefetched": false
+        },
+        {
+          "call_index": 5,
+          "tool": "query_metrics",
+          "server": "telemetry",
+          "args_hash": "f36db6a3",
+          "result_chars": 37,
+          "error": false,
+          "skipped": false,
+          "cite": "query_metrics#5",
+          "model_call": 1,
+          "prefetched": false
+        },
+        {
+          "call_index": 6,
+          "tool": "search_logs",
+          "server": "telemetry",
+          "args_hash": "4310e272",
+          "result_chars": 30,
+          "error": false,
+          "skipped": false,
+          "cite": "search_logs#6",
+          "model_call": 1,
+          "prefetched": false
+        }
+      ],
+      "answer": "No 95th percentile latency data for GET /orders/search requests, no CPU usage data, no database connection activity metrics, and no timeout logs are visible in the last 15 minutes. The runbooks suggest that orders service slowdowns with low CPU usually indicate waiting for a free database connection from its pool, and that orders request timeouts after 3 seconds are a symptom of this issue, but this cannot be confirmed or ruled out with the current telemetry.",
+      "citations": [],
+      "refusal_reason": "model_refused",
+      "tool_score": {
+        "fraction": 0.3333333333333333,
+        "both_servers": true,
+        "errored": 0
+      },
+      "evidence_fraction": 0.0,
+      "diagnosis_ok": false,
+      "judge_reason": "",
+      "passed": false,
+      "error": null,
+      "trace_id": null,
+      "usage": {
+        "gpt-4.1-mini": {
+          "calls": 2,
+          "input_tokens": 3941,
+          "cached_tokens": 2944,
+          "output_tokens": 408,
+          "unmetered": 0
+        }
+      },
+      "cost": {
+        "billed_usd": 0.001346,
+        "full_price_usd": 0.0022292
+      }
+    },
+    {
+      "case_id": "slow_query-3",
+      "fault": "slow_query",
+      "repeat": 1,
+      "baseline": false,
+      "stop_reason": "answered",
+      "model_calls": 2,
+      "total_tokens": 4453,
+      "wall_seconds": 6.9545427080010995,
+      "steps": [
+        {
+          "call_index": 1,
+          "tool": "list_services",
+          "server": "telemetry",
+          "args_hash": "10dba1cf",
+          "result_chars": 24,
+          "error": false,
+          "skipped": false,
+          "cite": "list_services#1",
+          "model_call": 0,
+          "prefetched": true
+        },
+        {
+          "call_index": 2,
+          "tool": "search_runbooks",
+          "server": "runbook_search",
+          "args_hash": "dff2c06f",
+          "result_chars": 2106,
+          "error": false,
+          "skipped": false,
+          "cite": null,
+          "model_call": 0,
+          "prefetched": true
+        },
+        {
+          "call_index": 3,
+          "tool": "query_metrics",
+          "server": "telemetry",
+          "args_hash": "47061685",
+          "result_chars": 37,
+          "error": false,
+          "skipped": false,
+          "cite": "query_metrics#3",
+          "model_call": 1,
+          "prefetched": false
+        },
+        {
+          "call_index": 4,
+          "tool": "query_metrics",
+          "server": "telemetry",
+          "args_hash": "cee3f37f",
+          "result_chars": 37,
+          "error": false,
+          "skipped": false,
+          "cite": "query_metrics#4",
+          "model_call": 1,
+          "prefetched": false
+        },
+        {
+          "call_index": 5,
+          "tool": "search_logs",
+          "server": "telemetry",
+          "args_hash": "b4ab0bdc",
+          "result_chars": 30,
+          "error": false,
+          "skipped": false,
+          "cite": "search_logs#5",
+          "model_call": 1,
+          "prefetched": false
+        },
+        {
+          "call_index": 6,
+          "tool": "query_metrics",
+          "server": "telemetry",
+          "args_hash": "f36db6a3",
+          "result_chars": 37,
+          "error": false,
+          "skipped": false,
+          "cite": "query_metrics#6",
+          "model_call": 1,
+          "prefetched": false
+        },
+        {
+          "call_index": 7,
+          "tool": "query_metrics",
+          "server": "telemetry",
+          "args_hash": "e07d415f",
+          "result_chars": 37,
+          "error": false,
+          "skipped": false,
+          "cite": "query_metrics#7",
+          "model_call": 1,
+          "prefetched": false
+        }
+      ],
+      "answer": "No 503 responses or timeouts are visible in the last 15 minutes, and there are no slow GET /orders/search requests or CPU usage data for the orders service. Also, there is no database connection pool usage data available. The runbooks suggest that orders service latency with low CPU usually indicates waiting for a free database connection from its pool, and that timeouts and high latency are common symptoms for GET /orders/search requests. However, without telemetry evidence of errors, slow requests, or database connection issues, the cause cannot be determined.",
+      "citations": [],
+      "refusal_reason": "model_refused",
+      "tool_score": {
+        "fraction": 0.3333333333333333,
+        "both_servers": true,
+        "errored": 0
+      },
+      "evidence_fraction": 0.0,
+      "diagnosis_ok": false,
+      "judge_reason": "",
+      "passed": false,
+      "error": null,
+      "trace_id": null,
+      "usage": {
+        "gpt-4.1-mini": {
+          "calls": 2,
+          "input_tokens": 3998,
+          "cached_tokens": 3584,
+          "output_tokens": 455,
+          "unmetered": 0
+        }
+      },
+      "cost": {
+        "billed_usd": 0.001252,
+        "full_price_usd": 0.0023271999999999998
+      }
+    },
+    {
+      "case_id": "fraud_cache_leak-1",
+      "fault": "fraud_cache_leak",
+      "repeat": 0,
+      "baseline": false,
+      "stop_reason": "answered",
+      "model_calls": 4,
+      "total_tokens": 9324,
+      "wall_seconds": 9.94867658399744,
+      "steps": [
+        {
+          "call_index": 1,
+          "tool": "list_services",
+          "server": "telemetry",
+          "args_hash": "10dba1cf",
+          "result_chars": 24,
+          "error": false,
+          "skipped": false,
+          "cite": "list_services#1",
+          "model_call": 0,
+          "prefetched": true
+        },
+        {
+          "call_index": 2,
+          "tool": "search_runbooks",
+          "server": "runbook_search",
+          "args_hash": "ca4f8f13",
+          "result_chars": 2617,
+          "error": false,
+          "skipped": false,
+          "cite": null,
+          "model_call": 0,
+          "prefetched": true
+        },
+        {
+          "call_index": 3,
+          "tool": "query_metrics",
+          "server": "telemetry",
+          "args_hash": "e9d90b6f",
+          "result_chars": 37,
+          "error": false,
+          "skipped": false,
+          "cite": "query_metrics#3",
+          "model_call": 1,
+          "prefetched": false
+        },
+        {
+          "call_index": 4,
+          "tool": "query_metrics",
+          "server": "telemetry",
+          "args_hash": "50793670",
+          "result_chars": 37,
+          "error": false,
+          "skipped": false,
+          "cite": "query_metrics#4",
+          "model_call": 1,
+          "prefetched": false
+        },
+        {
+          "call_index": 5,
+          "tool": "query_metrics",
+          "server": "telemetry",
+          "args_hash": "53ea436e",
+          "result_chars": 37,
+          "error": false,
+          "skipped": false,
+          "cite": "query_metrics#5",
+          "model_call": 1,
+          "prefetched": false
+        },
+        {
+          "call_index": 6,
+          "tool": "search_logs",
+          "server": "telemetry",
+          "args_hash": "840d0a27",
+          "result_chars": 30,
+          "error": false,
+          "skipped": false,
+          "cite": "search_logs#6",
+          "model_call": 2,
+          "prefetched": false
+        },
+        {
+          "call_index": 7,
+          "tool": "search_logs",
+          "server": "telemetry",
+          "args_hash": "59be1207",
+          "result_chars": 30,
+          "error": false,
+          "skipped": false,
+          "cite": "search_logs#7",
+          "model_call": 2,
+          "prefetched": false
+        },
+        {
+          "call_index": 8,
+          "tool": "search_logs",
+          "server": "telemetry",
+          "args_hash": "420cd24b",
+          "result_chars": 30,
+          "error": false,
+          "skipped": false,
+          "cite": "search_logs#8",
+          "model_call": 2,
+          "prefetched": false
+        },
+        {
+          "call_index": 9,
+          "tool": "query_metrics",
+          "server": "telemetry",
+          "args_hash": "07709e80",
+          "result_chars": 37,
+          "error": false,
+          "skipped": false,
+          "cite": "query_metrics#9",
+          "model_call": 3,
+          "prefetched": false
+        }
+      ],
+      "answer": "No restarts are visible in the telemetry for any of the services 'payments', 'orders', or 'frontend' in the last 15 minutes. The metrics for container restarts show no data, and no logs mentioning restarts were found for these services. The runbook for payments mentions that the replica restart count grows every few minutes to a few hours as a symptom, but this is not confirmed by the telemetry. Without visible evidence of restarts, the cause cannot be determined from the current telemetry.",
+      "citations": [],
+      "refusal_reason": "model_refused",
+      "tool_score": {
+        "fraction": 1.0,
+        "both_servers": true,
+        "errored": 0
+      },
+      "evidence_fraction": 0.0,
+      "diagnosis_ok": false,
+      "judge_reason": "",
+      "passed": false,
+      "error": null,
+      "trace_id": null,
+      "usage": {
+        "gpt-4.1-mini": {
+          "calls": 4,
+          "input_tokens": 8837,
+          "cached_tokens": 7424,
+          "output_tokens": 487,
+          "unmetered": 0
+        }
+      },
+      "cost": {
+        "billed_usd": 0.0020868,
+        "full_price_usd": 0.004314
+      }
+    },
+    {
+      "case_id": "fraud_cache_leak-1",
+      "fault": "fraud_cache_leak",
+      "repeat": 1,
+      "baseline": false,
+      "stop_reason": "answered",
+      "model_calls": 2,
+      "total_tokens": 4510,
+      "wall_seconds": 6.881896749997395,
+      "steps": [
+        {
+          "call_index": 1,
+          "tool": "list_services",
+          "server": "telemetry",
+          "args_hash": "10dba1cf",
+          "result_chars": 24,
+          "error": false,
+          "skipped": false,
+          "cite": "list_services#1",
+          "model_call": 0,
+          "prefetched": true
+        },
+        {
+          "call_index": 2,
+          "tool": "search_runbooks",
+          "server": "runbook_search",
+          "args_hash": "ca4f8f13",
+          "result_chars": 2617,
+          "error": false,
+          "skipped": false,
+          "cite": null,
+          "model_call": 0,
+          "prefetched": true
+        },
+        {
+          "call_index": 3,
+          "tool": "query_metrics",
+          "server": "telemetry",
+          "args_hash": "95bc60b6",
+          "result_chars": 37,
+          "error": false,
+          "skipped": false,
+          "cite": "query_metrics#3",
+          "model_call": 1,
+          "prefetched": false
+        },
+        {
+          "call_index": 4,
+          "tool": "search_logs",
+          "server": "telemetry",
+          "args_hash": "c97733b4",
+          "result_chars": 30,
+          "error": false,
+          "skipped": false,
+          "cite": "search_logs#4",
+          "model_call": 1,
+          "prefetched": false
+        },
+        {
+          "call_index": 5,
+          "tool": "query_metrics",
+          "server": "telemetry",
+          "args_hash": "b342ed36",
+          "result_chars": 37,
+          "error": false,
+          "skipped": false,
+          "cite": "query_metrics#5",
+          "model_call": 1,
+          "prefetched": false
+        },
+        {
+          "call_index": 6,
+          "tool": "search_logs",
+          "server": "telemetry",
+          "args_hash": "fd322fc2",
+          "result_chars": 98,
+          "error": false,
+          "skipped": false,
+          "cite": "search_logs#6",
+          "model_call": 1,
+          "prefetched": false
+        }
+      ],
+      "answer": "No restarts are visible in the telemetry for the payments service or any pod in the last 15 minutes. No restart logs were found for the payments service either. However, there are some error logs in the payments service, but these do not confirm restarts. The runbook for payments restarts mentions that the replica restart count grows every few minutes to a few hours and short bursts of errors in orders around each restart, but since no restarts are visible, the cause cannot be confirmed from telemetry.",
+      "citations": [],
+      "refusal_reason": "model_refused",
+      "tool_score": {
+        "fraction": 1.0,
+        "both_servers": true,
+        "errored": 0
+      },
+      "evidence_fraction": 0.0,
+      "diagnosis_ok": false,
+      "judge_reason": "",
+      "passed": false,
+      "error": null,
+      "trace_id": null,
+      "usage": {
+        "gpt-4.1-mini": {
+          "calls": 2,
+          "input_tokens": 4149,
+          "cached_tokens": 3712,
+          "output_tokens": 361,
+          "unmetered": 0
+        }
+      },
+      "cost": {
+        "billed_usd": 0.0011236,
+        "full_price_usd": 0.0022372000000000004
+      }
+    },
+    {
+      "case_id": "fraud_cache_leak-2",
+      "fault": "fraud_cache_leak",
+      "repeat": 0,
+      "baseline": false,
+      "stop_reason": "answered",
+      "model_calls": 2,
+      "total_tokens": 5012,
+      "wall_seconds": 7.298581208000542,
+      "steps": [
+        {
+          "call_index": 1,
+          "tool": "list_services",
+          "server": "telemetry",
+          "args_hash": "10dba1cf",
+          "result_chars": 24,
+          "error": false,
+          "skipped": false,
+          "cite": "list_services#1",
+          "model_call": 0,
+          "prefetched": true
+        },
+        {
+          "call_index": 2,
+          "tool": "search_runbooks",
+          "server": "runbook_search",
+          "args_hash": "c7b8a818",
+          "result_chars": 2802,
+          "error": false,
+          "skipped": false,
+          "cite": null,
+          "model_call": 0,
+          "prefetched": true
+        },
+        {
+          "call_index": 3,
+          "tool": "query_metrics",
+          "server": "telemetry",
+          "args_hash": "925e994b",
+          "result_chars": 683,
+          "error": false,
+          "skipped": false,
+          "cite": "query_metrics#3",
+          "model_call": 1,
+          "prefetched": false
+        },
+        {
+          "call_index": 4,
+          "tool": "search_logs",
+          "server": "telemetry",
+          "args_hash": "c437649a",
+          "result_chars": 294,
+          "error": false,
+          "skipped": false,
+          "cite": "search_logs#4",
+          "model_call": 1,
+          "prefetched": false
+        },
+        {
+          "call_index": 5,
+          "tool": "search_logs",
+          "server": "telemetry",
+          "args_hash": "edff34f3",
+          "result_chars": 30,
+          "error": false,
+          "skipped": false,
+          "cite": "search_logs#5",
+          "model_call": 1,
+          "prefetched": false
+        }
+      ],
+      "answer": "The telemetry shows that the payments service is being killed and restarted due to memory issues. The memory usage of the payments service shows a sawtooth pattern with peaks near 483 MiB, close to the container memory limit of 512 MiB. Logs contain \"MemoryError\" messages indicating the process memory is near the container limit. There are no exit code 137 logs, but the memory error and usage pattern strongly suggest the container is killed due to excessive memory use, likely an out-of-memory condition causing restarts.",
+      "citations": [
+        {
+          "chunk_id": "runbooks/payments-restarts.md#2#2aafa2b1a898",
+          "quote": "Check the memory trend. A sawtooth (a slow rise, then a drop at each restart) means a memory leak: ... Compare the peak with the memory limit of 512 MiB. ... Look for the out-of-memory message just before each exit: ... The platform also records the exit reason. Exit code 137 means the container was killed for using too much memory."
+        },
+        {
+          "chunk_id": "search_logs#4",
+          "quote": "MemoryError: process memory 483442688 bytes is near the container limit"
+        }
+      ],
+      "refusal_reason": null,
+      "tool_score": {
+        "fraction": 1.0,
+        "both_servers": true,
+        "errored": 0
+      },
+      "evidence_fraction": 1.0,
+      "diagnosis_ok": false,
+      "judge_reason": "The answer correctly identifies the payments service as the cause and attributes the issue to memory problems, but it does not explicitly mention the unbounded fraud-rule cache as the source of the memory leak.",
+      "passed": false,
+      "error": null,
+      "trace_id": null,
+      "usage": {
+        "gpt-4.1-mini": {
+          "calls": 2,
+          "input_tokens": 4601,
+          "cached_tokens": 2048,
+          "output_tokens": 411,
+          "unmetered": 0
+        }
+      },
+      "cost": {
+        "billed_usd": 0.0018835999999999998,
+        "full_price_usd": 0.002498
+      }
+    },
+    {
+      "case_id": "fraud_cache_leak-2",
+      "fault": "fraud_cache_leak",
+      "repeat": 1,
+      "baseline": false,
+      "stop_reason": "answered",
+      "model_calls": 2,
+      "total_tokens": 5035,
+      "wall_seconds": 7.52812679199269,
+      "steps": [
+        {
+          "call_index": 1,
+          "tool": "list_services",
+          "server": "telemetry",
+          "args_hash": "10dba1cf",
+          "result_chars": 24,
+          "error": false,
+          "skipped": false,
+          "cite": "list_services#1",
+          "model_call": 0,
+          "prefetched": true
+        },
+        {
+          "call_index": 2,
+          "tool": "search_runbooks",
+          "server": "runbook_search",
+          "args_hash": "c7b8a818",
+          "result_chars": 2802,
+          "error": false,
+          "skipped": false,
+          "cite": null,
+          "model_call": 0,
+          "prefetched": true
+        },
+        {
+          "call_index": 3,
+          "tool": "query_metrics",
+          "server": "telemetry",
+          "args_hash": "925e994b",
+          "result_chars": 696,
+          "error": false,
+          "skipped": false,
+          "cite": "query_metrics#3",
+          "model_call": 1,
+          "prefetched": false
+        },
+        {
+          "call_index": 4,
+          "tool": "search_logs",
+          "server": "telemetry",
+          "args_hash": "c437649a",
+          "result_chars": 294,
+          "error": false,
+          "skipped": false,
+          "cite": "search_logs#4",
+          "model_call": 1,
+          "prefetched": false
+        },
+        {
+          "call_index": 5,
+          "tool": "search_logs",
+          "server": "telemetry",
+          "args_hash": "edff34f3",
+          "result_chars": 30,
+          "error": false,
+          "skipped": false,
+          "cite": "search_logs#5",
+          "model_call": 1,
+          "prefetched": false
+        }
+      ],
+      "answer": "The telemetry shows that the payments service is being killed and restarted due to memory issues. The memory usage of the payments service is rising close to the container memory limit of 512 MiB, as indicated by the memory usage metric reaching up to approximately 483 MiB. Additionally, there are log entries showing \"MemoryError: process memory <n> bytes is near the container limit,\" which confirms the service is hitting memory limits and likely being killed for using too much memory. No exit code 137 logs were found, but the memory error logs and high memory usage strongly indicate an out-of-memory cause for the restarts in the payments service.",
+      "citations": [
+        {
+          "chunk_id": "runbooks/payments-restarts.md#2#2aafa2b1a898",
+          "quote": "Check the memory trend. A sawtooth (a slow rise, then a drop at each restart) means a memory leak: ... Compare the peak with the memory limit of 512 MiB. ... Look for the out-of-memory message just before each exit: ... The platform also records the exit reason. Exit code 137 means the container was killed for using too much memory."
+        },
+        {
+          "chunk_id": "search_logs#4",
+          "quote": "MemoryError: process memory 483422208 bytes is near the container limit"
+        }
+      ],
+      "refusal_reason": null,
+      "tool_score": {
+        "fraction": 1.0,
+        "both_servers": true,
+        "errored": 0
+      },
+      "evidence_fraction": 1.0,
+      "diagnosis_ok": false,
+      "judge_reason": "The assistant's answer correctly identifies the payments service as the one being restarted and attributes the cause to memory issues, but it does not mention the specific memory leak in the unbounded fraud-rule cache as stated in the reference.",
+      "passed": false,
+      "error": null,
+      "trace_id": null,
+      "usage": {
+        "gpt-4.1-mini": {
+          "calls": 2,
+          "input_tokens": 4610,
+          "cached_tokens": 3840,
+          "output_tokens": 425,
+          "unmetered": 0
+        }
+      },
+      "cost": {
+        "billed_usd": 0.001372,
+        "full_price_usd": 0.002524
+      }
+    },
+    {
+      "case_id": "fraud_cache_leak-3",
+      "fault": "fraud_cache_leak",
+      "repeat": 0,
+      "baseline": false,
+      "stop_reason": "answered",
+      "model_calls": 3,
+      "total_tokens": 7182,
+      "wall_seconds": 8.41604179199203,
+      "steps": [
+        {
+          "call_index": 1,
+          "tool": "list_services",
+          "server": "telemetry",
+          "args_hash": "10dba1cf",
+          "result_chars": 24,
+          "error": false,
+          "skipped": false,
+          "cite": "list_services#1",
+          "model_call": 0,
+          "prefetched": true
+        },
+        {
+          "call_index": 2,
+          "tool": "search_runbooks",
+          "server": "runbook_search",
+          "args_hash": "dac877b0",
+          "result_chars": 2996,
+          "error": false,
+          "skipped": false,
+          "cite": null,
+          "model_call": 0,
+          "prefetched": true
+        },
+        {
+          "call_index": 3,
+          "tool": "query_metrics",
+          "server": "telemetry",
+          "args_hash": "59fe9225",
+          "result_chars": 37,
+          "error": false,
+          "skipped": false,
+          "cite": "query_metrics#3",
+          "model_call": 1,
+          "prefetched": false
+        },
+        {
+          "call_index": 4,
+          "tool": "query_metrics",
+          "server": "telemetry",
+          "args_hash": "19ba3c5e",
+          "result_chars": 37,
+          "error": false,
+          "skipped": false,
+          "cite": "query_metrics#4",
+          "model_call": 1,
+          "prefetched": false
+        },
+        {
+          "call_index": 5,
+          "tool": "query_metrics",
+          "server": "telemetry",
+          "args_hash": "ce9db7da",
+          "result_chars": 37,
+          "error": false,
+          "skipped": false,
+          "cite": "query_metrics#5",
+          "model_call": 1,
+          "prefetched": false
+        },
+        {
+          "call_index": 6,
+          "tool": "search_logs",
+          "server": "telemetry",
+          "args_hash": "8e9d253a",
+          "result_chars": 30,
+          "error": false,
+          "skipped": false,
+          "cite": "search_logs#6",
+          "model_call": 2,
+          "prefetched": false
+        },
+        {
+          "call_index": 7,
+          "tool": "search_logs",
+          "server": "telemetry",
+          "args_hash": "574d3bb5",
+          "result_chars": 30,
+          "error": false,
+          "skipped": false,
+          "cite": "search_logs#7",
+          "model_call": 2,
+          "prefetched": false
+        },
+        {
+          "call_index": 8,
+          "tool": "search_logs",
+          "server": "telemetry",
+          "args_hash": "496ac9a7",
+          "result_chars": 30,
+          "error": false,
+          "skipped": false,
+          "cite": "search_logs#8",
+          "model_call": 2,
+          "prefetched": false
+        }
+      ],
+      "answer": "No uptime resets or restarts are visible in the telemetry for any of the services frontend, orders, or payments in the last 30 minutes. No 'restart' log entries were found for these services either. The runbooks mention that latency issues in orders can sometimes be fixed by restarting replicas, but this does not directly relate to uptime resets. Without telemetry evidence of uptime resets or restarts, the cause cannot be determined. If uptime resets occur, the runbooks would suggest checking for stale in-memory state or deployment issues, but these could not be checked here.",
+      "citations": [],
+      "refusal_reason": "model_refused",
+      "tool_score": {
+        "fraction": 1.0,
+        "both_servers": true,
+        "errored": 0
+      },
+      "evidence_fraction": 0.0,
+      "diagnosis_ok": false,
+      "judge_reason": "",
+      "passed": false,
+      "error": null,
+      "trace_id": null,
+      "usage": {
+        "gpt-4.1-mini": {
+          "calls": 3,
+          "input_tokens": 6693,
+          "cached_tokens": 5248,
+          "output_tokens": 489,
+          "unmetered": 0
+        }
+      },
+      "cost": {
+        "billed_usd": 0.0018852000000000003,
+        "full_price_usd": 0.0034596
+      }
+    },
+    {
+      "case_id": "fraud_cache_leak-3",
+      "fault": "fraud_cache_leak",
+      "repeat": 1,
+      "baseline": false,
+      "stop_reason": "answered",
+      "model_calls": 5,
+      "total_tokens": 12200,
+      "wall_seconds": 10.292166667000856,
+      "steps": [
+        {
+          "call_index": 1,
+          "tool": "list_services",
+          "server": "telemetry",
+          "args_hash": "10dba1cf",
+          "result_chars": 24,
+          "error": false,
+          "skipped": false,
+          "cite": "list_services#1",
+          "model_call": 0,
+          "prefetched": true
+        },
+        {
+          "call_index": 2,
+          "tool": "search_runbooks",
+          "server": "runbook_search",
+          "args_hash": "dac877b0",
+          "result_chars": 2996,
+          "error": false,
+          "skipped": false,
+          "cite": null,
+          "model_call": 0,
+          "prefetched": true
+        },
+        {
+          "call_index": 3,
+          "tool": "query_metrics",
+          "server": "telemetry",
+          "args_hash": "644e12c4",
+          "result_chars": 37,
+          "error": false,
+          "skipped": false,
+          "cite": "query_metrics#3",
+          "model_call": 1,
+          "prefetched": false
+        },
+        {
+          "call_index": 4,
+          "tool": "search_logs",
+          "server": "telemetry",
+          "args_hash": "757b423b",
+          "result_chars": 30,
+          "error": false,
+          "skipped": false,
+          "cite": "search_logs#4",
+          "model_call": 1,
+          "prefetched": false
+        },
+        {
+          "call_index": 5,
+          "tool": "query_metrics",
+          "server": "telemetry",
+          "args_hash": "206278cb",
+          "result_chars": 37,
+          "error": false,
+          "skipped": false,
+          "cite": "query_metrics#5",
+          "model_call": 2,
+          "prefetched": false
+        },
+        {
+          "call_index": 6,
+          "tool": "search_logs",
+          "server": "telemetry",
+          "args_hash": "d223d741",
+          "result_chars": 98,
+          "error": false,
+          "skipped": false,
+          "cite": "search_logs#6",
+          "model_call": 2,
+          "prefetched": false
+        },
+        {
+          "call_index": 7,
+          "tool": "query_metrics",
+          "server": "telemetry",
+          "args_hash": "a6b5f648",
+          "result_chars": 113,
+          "error": false,
+          "skipped": false,
+          "cite": "query_metrics#7",
+          "model_call": 3,
+          "prefetched": false
+        },
+        {
+          "call_index": 8,
+          "tool": "query_metrics",
+          "server": "telemetry",
+          "args_hash": "c4ec85b4",
+          "result_chars": 37,
+          "error": false,
+          "skipped": false,
+          "cite": "query_metrics#8",
+          "model_call": 4,
+          "prefetched": false
+        }
+      ],
+      "answer": "No uptime resets or restarts are visible in the last 30 minutes for the services frontend, orders, or payments. No 'restart' log entries were found, and no process start time metrics were reported for these services. However, there are some error logs mentioning 'processor returned error' but without further context. The runbooks found do not mention uptime resets or periodic restarts as a known issue or cause. To diagnose this further, we would need telemetry that shows the uptime or restart events explicitly, or more detailed logs around the time the uptime resets occur.",
+      "citations": [],
+      "refusal_reason": "model_refused",
+      "tool_score": {
+        "fraction": 1.0,
+        "both_servers": true,
+        "errored": 0
+      },
+      "evidence_fraction": 0.0,
+      "diagnosis_ok": false,
+      "judge_reason": "",
+      "passed": false,
+      "error": null,
+      "trace_id": null,
+      "usage": {
+        "gpt-4.1-mini": {
+          "calls": 5,
+          "input_tokens": 11726,
+          "cached_tokens": 10880,
+          "output_tokens": 474,
+          "unmetered": 0
+        }
+      },
+      "cost": {
+        "billed_usd": 0.0021848,
+        "full_price_usd": 0.005448800000000001
+      }
+    },
+    {
+      "case_id": "connection_hold-1",
+      "fault": "connection_hold",
+      "repeat": 0,
+      "baseline": false,
+      "stop_reason": "max_calls",
+      "model_calls": 6,
+      "total_tokens": 12419,
+      "wall_seconds": 11.04195895799785,
+      "steps": [
+        {
+          "call_index": 1,
+          "tool": "list_services",
+          "server": "telemetry",
+          "args_hash": "10dba1cf",
+          "result_chars": 24,
+          "error": false,
+          "skipped": false,
+          "cite": "list_services#1",
+          "model_call": 0,
+          "prefetched": true
+        },
+        {
+          "call_index": 2,
+          "tool": "search_runbooks",
+          "server": "runbook_search",
+          "args_hash": "8977589b",
+          "result_chars": 2049,
+          "error": false,
+          "skipped": false,
+          "cite": null,
+          "model_call": 0,
+          "prefetched": true
+        },
+        {
+          "call_index": 3,
+          "tool": "query_metrics",
+          "server": "telemetry",
+          "args_hash": "9535bcee",
+          "result_chars": 37,
+          "error": false,
+          "skipped": false,
+          "cite": "query_metrics#3",
+          "model_call": 1,
+          "prefetched": false
+        },
+        {
+          "call_index": 4,
+          "tool": "query_metrics",
+          "server": "telemetry",
+          "args_hash": "69b01d69",
+          "result_chars": 37,
+          "error": false,
+          "skipped": false,
+          "cite": "query_metrics#4",
+          "model_call": 1,
+          "prefetched": false
+        },
+        {
+          "call_index": 5,
+          "tool": "search_logs",
+          "server": "telemetry",
+          "args_hash": "e9fa92a5",
+          "result_chars": 30,
+          "error": false,
+          "skipped": false,
+          "cite": "search_logs#5",
+          "model_call": 1,
+          "prefetched": false
+        },
+        {
+          "call_index": 6,
+          "tool": "query_metrics",
+          "server": "telemetry",
+          "args_hash": "8373b807",
+          "result_chars": 37,
+          "error": false,
+          "skipped": false,
+          "cite": "query_metrics#6",
+          "model_call": 2,
+          "prefetched": false
+        },
+        {
+          "call_index": 7,
+          "tool": "query_metrics",
+          "server": "telemetry",
+          "args_hash": "db0b0482",
+          "result_chars": 37,
+          "error": false,
+          "skipped": false,
+          "cite": "query_metrics#7",
+          "model_call": 3,
+          "prefetched": false
+        },
+        {
+          "call_index": 8,
+          "tool": "query_metrics",
+          "server": "telemetry",
+          "args_hash": "13cf80b1",
+          "result_chars": 37,
+          "error": false,
+          "skipped": false,
+          "cite": "query_metrics#8",
+          "model_call": 4,
+          "prefetched": false
+        },
+        {
+          "call_index": 9,
+          "tool": "search_logs",
+          "server": "telemetry",
+          "args_hash": "48e84ab9",
+          "result_chars": 30,
+          "error": false,
+          "skipped": false,
+          "cite": "search_logs#9",
+          "model_call": 5,
+          "prefetched": false
+        }
+      ],
+      "answer": "No signs of high CPU usage, database connection pool exhaustion, or timeouts are visible in the last 15 minutes for the orders service. Metrics queries for CPU usage and database connection states returned no data, and no relevant error logs were found. According to the runbook, orders hanging under load is typically caused by waiting for a free database connection from its pool, which would show as pool exhaustion and long wait times in traces, but this could not be verified due to lack of telemetry data. More telemetry data on database connection pool usage and request traces under load are needed to determine the cause.",
+      "citations": [],
+      "refusal_reason": "model_refused",
+      "tool_score": {
+        "fraction": 1.0,
+        "both_servers": true,
+        "errored": 0
+      },
+      "evidence_fraction": 0.0,
+      "diagnosis_ok": false,
+      "judge_reason": "",
+      "passed": false,
+      "error": null,
+      "trace_id": null,
+      "usage": {
+        "gpt-4.1-mini": {
+          "calls": 6,
+          "input_tokens": 11869,
+          "cached_tokens": 8704,
+          "output_tokens": 550,
+          "unmetered": 0
+        }
+      },
+      "cost": {
+        "billed_usd": 0.0030164000000000002,
+        "full_price_usd": 0.0056276
+      }
+    },
+    {
+      "case_id": "connection_hold-1",
+      "fault": "connection_hold",
+      "repeat": 1,
+      "baseline": false,
+      "stop_reason": "answered",
+      "model_calls": 3,
+      "total_tokens": 6417,
+      "wall_seconds": 8.876944666000782,
+      "steps": [
+        {
+          "call_index": 1,
+          "tool": "list_services",
+          "server": "telemetry",
+          "args_hash": "10dba1cf",
+          "result_chars": 24,
+          "error": false,
+          "skipped": false,
+          "cite": "list_services#1",
+          "model_call": 0,
+          "prefetched": true
+        },
+        {
+          "call_index": 2,
+          "tool": "search_runbooks",
+          "server": "runbook_search",
+          "args_hash": "8977589b",
+          "result_chars": 2049,
+          "error": false,
+          "skipped": false,
+          "cite": null,
+          "model_call": 0,
+          "prefetched": true
+        },
+        {
+          "call_index": 3,
+          "tool": "query_metrics",
+          "server": "telemetry",
+          "args_hash": "9535bcee",
+          "result_chars": 37,
+          "error": false,
+          "skipped": false,
+          "cite": "query_metrics#3",
+          "model_call": 1,
+          "prefetched": false
+        },
+        {
+          "call_index": 4,
+          "tool": "query_metrics",
+          "server": "telemetry",
+          "args_hash": "c549c41c",
+          "result_chars": 37,
+          "error": false,
+          "skipped": false,
+          "cite": "query_metrics#4",
+          "model_call": 1,
+          "prefetched": false
+        },
+        {
+          "call_index": 5,
+          "tool": "search_logs",
+          "server": "telemetry",
+          "args_hash": "e9fa92a5",
+          "result_chars": 30,
+          "error": false,
+          "skipped": false,
+          "cite": "search_logs#5",
+          "model_call": 1,
+          "prefetched": false
+        },
+        {
+          "call_index": 6,
+          "tool": "query_metrics",
+          "server": "telemetry",
+          "args_hash": "a967100d",
+          "result_chars": 37,
+          "error": false,
+          "skipped": false,
+          "cite": "query_metrics#6",
+          "model_call": 2,
+          "prefetched": false
+        },
+        {
+          "call_index": 7,
+          "tool": "query_metrics",
+          "server": "telemetry",
+          "args_hash": "703df859",
+          "result_chars": 37,
+          "error": false,
+          "skipped": false,
+          "cite": "query_metrics#7",
+          "model_call": 2,
+          "prefetched": false
+        },
+        {
+          "call_index": 8,
+          "tool": "query_metrics",
+          "server": "telemetry",
+          "args_hash": "af5bfefb",
+          "result_chars": 37,
+          "error": false,
+          "skipped": false,
+          "cite": "query_metrics#8",
+          "model_call": 2,
+          "prefetched": false
+        }
+      ],
+      "answer": "The telemetry shows no visible errors, no timeouts, no active database connections, and no database activity related to the orders service in the last 15 minutes. This means there is no direct evidence of the orders service hanging or being overloaded in the recent telemetry. According to the runbook for \"Orders hangs under load,\" the symptoms include requests hanging for seconds and timing out during traffic peaks, low CPU usage on orders replicas, and waiting for a free database connection from its pool. However, we cannot confirm these symptoms or the cause from the current telemetry data because no relevant errors or connection pool exhaustion are visible.",
+      "citations": [],
+      "refusal_reason": "model_refused",
+      "tool_score": {
+        "fraction": 1.0,
+        "both_servers": true,
+        "errored": 0
+      },
+      "evidence_fraction": 0.0,
+      "diagnosis_ok": false,
+      "judge_reason": "",
+      "passed": false,
+      "error": null,
+      "trace_id": null,
+      "usage": {
+        "gpt-4.1-mini": {
+          "calls": 3,
+          "input_tokens": 5919,
+          "cached_tokens": 5376,
+          "output_tokens": 498,
+          "unmetered": 0
+        }
+      },
+      "cost": {
+        "billed_usd": 0.0015516000000000002,
+        "full_price_usd": 0.0031644
+      }
+    },
+    {
+      "case_id": "connection_hold-2",
+      "fault": "connection_hold",
+      "repeat": 0,
+      "baseline": false,
+      "stop_reason": "answered",
+      "model_calls": 2,
+      "total_tokens": 5060,
+      "wall_seconds": 9.394485790995532,
+      "steps": [
+        {
+          "call_index": 1,
+          "tool": "list_services",
+          "server": "telemetry",
+          "args_hash": "10dba1cf",
+          "result_chars": 24,
+          "error": false,
+          "skipped": false,
+          "cite": "list_services#1",
+          "model_call": 0,
+          "prefetched": true
+        },
+        {
+          "call_index": 2,
+          "tool": "search_runbooks",
+          "server": "runbook_search",
+          "args_hash": "fbb5b6ed",
+          "result_chars": 2491,
+          "error": false,
+          "skipped": false,
+          "cite": null,
+          "model_call": 0,
+          "prefetched": true
+        },
+        {
+          "call_index": 3,
+          "tool": "query_metrics",
+          "server": "telemetry",
+          "args_hash": "a8a4c3f2",
+          "result_chars": 221,
+          "error": false,
+          "skipped": false,
+          "cite": "query_metrics#3",
+          "model_call": 1,
+          "prefetched": false
+        },
+        {
+          "call_index": 4,
+          "tool": "query_metrics",
+          "server": "telemetry",
+          "args_hash": "a9fb4e90",
+          "result_chars": 121,
+          "error": false,
+          "skipped": false,
+          "cite": "query_metrics#4",
+          "model_call": 1,
+          "prefetched": false
+        },
+        {
+          "call_index": 5,
+          "tool": "query_metrics",
+          "server": "telemetry",
+          "args_hash": "c62f918f",
+          "result_chars": 114,
+          "error": false,
+          "skipped": false,
+          "cite": "query_metrics#5",
+          "model_call": 1,
+          "prefetched": false
+        },
+        {
+          "call_index": 6,
+          "tool": "search_logs",
+          "server": "telemetry",
+          "args_hash": "8dd75962",
+          "result_chars": 112,
+          "error": false,
+          "skipped": false,
+          "cite": "search_logs#6",
+          "model_call": 1,
+          "prefetched": false
+        }
+      ],
+      "answer": "The telemetry shows that the orders service's database connection pool is fully used (used connections equal max connections at 10), there are pending requests waiting for a connection, and logs indicate waiting for a database connection. This means the orders service is hanging because it is waiting for a free database connection from its pool, which is exhausted during peak load.",
+      "citations": [
+        {
+          "chunk_id": "runbooks/orders-connection-pool-exhaustion.md#2#abd897843087",
+          "quote": "`db_client_connection_count{db_client_connection_state=\"used\"}` equals `db_client_connection_max` for orders.\n- `db_client_connection_pending_requests` above zero.\n- Log lines `waiting for a database connection` and later `pool timeout`.\n- Requests hang under load. Traces show a long gap before the first database span; the database span itself is short."
+        },
+        {
+          "chunk_id": "runbooks/orders-hangs-under-load.md#3#a62f735ab47c",
+          "quote": "1. Check the pool:\n\n   ```promql\n   db_client_connection_count{service_name=\"orders\", db_client_connection_state=\"used\"}\n   ```\n\n   Compare with `db_client_connection_max{service_name=\"orders\"}`. If used equals max during the hang, the pool is exhausted.\n\n2. Check requests waiting for a connection:\n\n   ```promql\n   db_client_connection_pending_requests{service_name=\"orders\"}\n   ```\n\n3. Check the logs:\n\n   ```logql\n   {service_name=\"orders\"} |= \"waiting for a database connection\"\n   ```"
+        },
+        {
+          "chunk_id": "search_logs#6",
+          "quote": "5 log lines in 1 groups\n5x waiting for a database connection | newest 1 s ago: waiting for a database connection"
+        }
+      ],
+      "refusal_reason": null,
+      "tool_score": {
+        "fraction": 1.0,
+        "both_servers": true,
+        "errored": 0
+      },
+      "evidence_fraction": 1.0,
+      "diagnosis_ok": true,
+      "judge_reason": "The assistant's answer correctly identifies the cause as the database connection pool being exhausted in the orders service, matching the reference answer.",
+      "passed": true,
+      "error": null,
+      "trace_id": null,
+      "usage": {
+        "gpt-4.1-mini": {
+          "calls": 2,
+          "input_tokens": 4281,
+          "cached_tokens": 2944,
+          "output_tokens": 779,
+          "unmetered": 0
+        }
+      },
+      "cost": {
+        "billed_usd": 0.0020756000000000004,
+        "full_price_usd": 0.0029588
+      }
+    },
+    {
+      "case_id": "connection_hold-2",
+      "fault": "connection_hold",
+      "repeat": 1,
+      "baseline": false,
+      "stop_reason": "answered",
+      "model_calls": 3,
+      "total_tokens": 7361,
+      "wall_seconds": 10.315363417001208,
+      "steps": [
+        {
+          "call_index": 1,
+          "tool": "list_services",
+          "server": "telemetry",
+          "args_hash": "10dba1cf",
+          "result_chars": 24,
+          "error": false,
+          "skipped": false,
+          "cite": "list_services#1",
+          "model_call": 0,
+          "prefetched": true
+        },
+        {
+          "call_index": 2,
+          "tool": "search_runbooks",
+          "server": "runbook_search",
+          "args_hash": "fbb5b6ed",
+          "result_chars": 2491,
+          "error": false,
+          "skipped": false,
+          "cite": null,
+          "model_call": 0,
+          "prefetched": true
+        },
+        {
+          "call_index": 3,
+          "tool": "query_metrics",
+          "server": "telemetry",
+          "args_hash": "9c1a6e3f",
+          "result_chars": 220,
+          "error": false,
+          "skipped": false,
+          "cite": "query_metrics#3",
+          "model_call": 1,
+          "prefetched": false
+        },
+        {
+          "call_index": 4,
+          "tool": "query_metrics",
+          "server": "telemetry",
+          "args_hash": "97a21096",
+          "result_chars": 121,
+          "error": false,
+          "skipped": false,
+          "cite": "query_metrics#4",
+          "model_call": 1,
+          "prefetched": false
+        },
+        {
+          "call_index": 5,
+          "tool": "query_metrics",
+          "server": "telemetry",
+          "args_hash": "b21ea24f",
+          "result_chars": 114,
+          "error": false,
+          "skipped": false,
+          "cite": "query_metrics#5",
+          "model_call": 1,
+          "prefetched": false
+        },
+        {
+          "call_index": 6,
+          "tool": "search_logs",
+          "server": "telemetry",
+          "args_hash": "8dd75962",
+          "result_chars": 112,
+          "error": false,
+          "skipped": false,
+          "cite": "search_logs#6",
+          "model_call": 2,
+          "prefetched": false
+        }
+      ],
+      "answer": "The telemetry shows that the orders service is experiencing database connection pool exhaustion during the peak. The number of used database connections equals the maximum allowed (10), and there are pending requests waiting for a connection. Additionally, logs contain repeated messages \"waiting for a database connection,\" indicating requests hang waiting for a free connection from the pool. This matches the runbook's description of connection pool exhaustion causing request hangs and timeouts in the orders service.",
+      "citations": [
+        {
+          "chunk_id": "runbooks/orders-connection-pool-exhaustion.md#2#abd897843087",
+          "quote": "`db_client_connection_count{db_client_connection_state=\"used\"}` equals `db_client_connection_max` for orders.\n- `db_client_connection_pending_requests` above zero.\n- Log lines `waiting for a database connection` and later `pool timeout`.\n- Requests hang under load. Traces show a long gap before the first database span; the database span itself is short."
+        },
+        {
+          "chunk_id": "runbooks/orders-hangs-under-load.md#3#a62f735ab47c",
+          "quote": "1. Check the pool:\n\n   ```promql\n   db_client_connection_count{service_name=\"orders\", db_client_connection_state=\"used\"}\n   ```\n\n   Compare with `db_client_connection_max{service_name=\"orders\"}`. If used equals max during the hang, the pool is exhausted.\n\n2. Check requests waiting for a connection:\n\n   ```promql\n   db_client_connection_pending_requests{service_name=\"orders\"}\n   ```\n\n3. Check the logs:\n\n   ```logql\n   {service_name=\"orders\"} |= \"waiting for a database connection\"\n   ```\n\nIf the pool is at its maximum, continue with [Orders connection pool exhaustion](orders-connection-pool-exhaustion.md)."
+        },
+        {
+          "chunk_id": "query_metrics#3",
+          "quote": "{db_client_connection_pool_name=postgresql+psycopg://postgres:5432/orders, db_client_connection_state=used, service_name=orders} n=61 first=0 last=10 min=0 max=10 avg=1.01639 samples=[0, 0, 2, 0, 0, 0, 0, 0, 0, 0, 0, 10]"
+        },
+        {
+          "chunk_id": "query_metrics#4",
+          "quote": "{service_name=orders} n=61 first=10 last=10 min=10 max=10 avg=10 samples=[10, 10, 10, 10, 10, 10, 10, 10, 10, 10, 10, 10]"
+        },
+        {
+          "chunk_id": "query_metrics#5",
+          "quote": "{service_name=orders} n=61 first=0 last=12 min=0 max=12 avg=0.672131 samples=[0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 12]"
+        },
+        {
+          "chunk_id": "search_logs#6",
+          "quote": "5x waiting for a database connection | newest 1 s ago: waiting for a database connection"
+        }
+      ],
+      "refusal_reason": null,
+      "tool_score": {
+        "fraction": 1.0,
+        "both_servers": true,
+        "errored": 0
+      },
+      "evidence_fraction": 1.0,
+      "diagnosis_ok": true,
+      "judge_reason": "The assistant's answer correctly identifies the cause as database connection pool exhaustion in the orders service, matching the reference answer.",
+      "passed": true,
+      "error": null,
+      "trace_id": null,
+      "usage": {
+        "gpt-4.1-mini": {
+          "calls": 3,
+          "input_tokens": 6549,
+          "cached_tokens": 5888,
+          "output_tokens": 812,
+          "unmetered": 0
+        }
+      },
+      "cost": {
+        "billed_usd": 0.0021524,
+        "full_price_usd": 0.0039188
+      }
+    },
+    {
+      "case_id": "connection_hold-3",
+      "fault": "connection_hold",
+      "repeat": 0,
+      "baseline": false,
+      "stop_reason": "answered",
+      "model_calls": 3,
+      "total_tokens": 8091,
+      "wall_seconds": 9.239518792004674,
+      "steps": [
+        {
+          "call_index": 1,
+          "tool": "list_services",
+          "server": "telemetry",
+          "args_hash": "10dba1cf",
+          "result_chars": 24,
+          "error": false,
+          "skipped": false,
+          "cite": "list_services#1",
+          "model_call": 0,
+          "prefetched": true
+        },
+        {
+          "call_index": 2,
+          "tool": "search_runbooks",
+          "server": "runbook_search",
+          "args_hash": "46e0e9f8",
+          "result_chars": 2935,
+          "error": false,
+          "skipped": false,
+          "cite": null,
+          "model_call": 0,
+          "prefetched": true
+        },
+        {
+          "call_index": 3,
+          "tool": "query_metrics",
+          "server": "telemetry",
+          "args_hash": "a699867d",
+          "result_chars": 214,
+          "error": false,
+          "skipped": false,
+          "cite": "query_metrics#3",
+          "model_call": 1,
+          "prefetched": false
+        },
+        {
+          "call_index": 4,
+          "tool": "find_traces",
+          "server": "telemetry",
+          "args_hash": "ca456fb1",
+          "result_chars": 554,
+          "error": false,
+          "skipped": false,
+          "cite": "find_traces#4",
+          "model_call": 1,
+          "prefetched": false
+        },
+        {
+          "call_index": 5,
+          "tool": "search_logs",
+          "server": "telemetry",
+          "args_hash": "eca3c7a8",
+          "result_chars": 30,
+          "error": false,
+          "skipped": false,
+          "cite": "search_logs#5",
+          "model_call": 1,
+          "prefetched": false
+        },
+        {
+          "call_index": 6,
+          "tool": "get_trace",
+          "server": "telemetry",
+          "args_hash": "a1636ce2",
+          "result_chars": 1063,
+          "error": false,
+          "skipped": false,
+          "cite": "get_trace#6",
+          "model_call": 2,
+          "prefetched": false
+        }
+      ],
+      "answer": "The telemetry shows that the orders service is experiencing connection pool exhaustion to the Postgres database under high load, causing long waits for database connections and increased latency. This is evidenced by a trace where the orders service spends 2459 ms waiting to connect to the database before running a quick SELECT query, and the frontend reports a ReadTimeout error with a 504 status code. The orders service latency p95 is also elevated, with a maximum observed latency of 3.49 seconds. No configuration changes were detected recently in the orders service logs. This matches the runbook description of orders connection pool exhaustion causing latency and throughput drops under load (runbooks/orders-hangs-under-load.md#4#555b74bca1ed, runbooks/orders-high-latency.md#2#f26e06efe188, get_trace#6, query_metrics#3, find_traces#4, search_logs#5).",
+      "citations": [
+        {
+          "chunk_id": "runbooks/orders-hangs-under-load.md#4#555b74bca1ed",
+          "quote": "Pool exhaustion appears only under load, and traces show a long wait before the database span starts."
+        },
+        {
+          "chunk_id": "runbooks/orders-high-latency.md#2#f26e06efe188",
+          "quote": "A long gap before the first database span means the request waited for a connection. Go to [Orders connection pool exhaustion](orders-connection-pool-exhaustion.md)."
+        },
+        {
+          "chunk_id": "get_trace#6",
+          "quote": "span orders connect 2459.83 ms self=2459.83 ms parent=orders GET /orders status=unset db.system=postgresql"
+        },
+        {
+          "chunk_id": "query_metrics#3",
+          "quote": "max=3.49149"
+        },
+        {
+          "chunk_id": "find_traces#4",
+          "quote": "trace 1f1d58da45909c3b31005b4dde0567a1 root=frontend GET /api/orders duration=3972 ms"
+        },
+        {
+          "chunk_id": "search_logs#5",
+          "quote": "no log lines matched the query"
+        }
+      ],
+      "refusal_reason": null,
+      "tool_score": {
+        "fraction": 1.0,
+        "both_servers": true,
+        "errored": 0
+      },
+      "evidence_fraction": 0.0,
+      "diagnosis_ok": true,
+      "judge_reason": "The assistant's answer correctly identifies the cause as the database connection pool exhaustion in the orders service, matching the reference answer.",
+      "passed": true,
+      "error": null,
+      "trace_id": null,
+      "usage": {
+        "gpt-4.1-mini": {
+          "calls": 3,
+          "input_tokens": 7494,
+          "cached_tokens": 5504,
+          "output_tokens": 597,
+          "unmetered": 0
+        }
+      },
+      "cost": {
+        "billed_usd": 0.0023016000000000004,
+        "full_price_usd": 0.0039528
+      }
+    },
+    {
+      "case_id": "connection_hold-3",
+      "fault": "connection_hold",
+      "repeat": 1,
+      "baseline": false,
+      "stop_reason": "max_calls",
+      "model_calls": 6,
+      "total_tokens": 16282,
+      "wall_seconds": 14.533714749995852,
+      "steps": [
+        {
+          "call_index": 1,
+          "tool": "list_services",
+          "server": "telemetry",
+          "args_hash": "10dba1cf",
+          "result_chars": 24,
+          "error": false,
+          "skipped": false,
+          "cite": "list_services#1",
+          "model_call": 0,
+          "prefetched": true
+        },
+        {
+          "call_index": 2,
+          "tool": "search_runbooks",
+          "server": "runbook_search",
+          "args_hash": "46e0e9f8",
+          "result_chars": 2935,
+          "error": false,
+          "skipped": false,
+          "cite": null,
+          "model_call": 0,
+          "prefetched": true
+        },
+        {
+          "call_index": 3,
+          "tool": "query_metrics",
+          "server": "telemetry",
+          "args_hash": "a699867d",
+          "result_chars": 209,
+          "error": false,
+          "skipped": false,
+          "cite": "query_metrics#3",
+          "model_call": 1,
+          "prefetched": false
+        },
+        {
+          "call_index": 4,
+          "tool": "find_traces",
+          "server": "telemetry",
+          "args_hash": "ca456fb1",
+          "result_chars": 554,
+          "error": false,
+          "skipped": false,
+          "cite": "find_traces#4",
+          "model_call": 1,
+          "prefetched": false
+        },
+        {
+          "call_index": 5,
+          "tool": "search_logs",
+          "server": "telemetry",
+          "args_hash": "eca3c7a8",
+          "result_chars": 30,
+          "error": false,
+          "skipped": false,
+          "cite": "search_logs#5",
+          "model_call": 1,
+          "prefetched": false
+        },
+        {
+          "call_index": 6,
+          "tool": "search_logs",
+          "server": "telemetry",
+          "args_hash": "e9fa92a5",
+          "result_chars": 30,
+          "error": false,
+          "skipped": false,
+          "cite": "search_logs#6",
+          "model_call": 2,
+          "prefetched": false
+        },
+        {
+          "call_index": 7,
+          "tool": "query_metrics",
+          "server": "telemetry",
+          "args_hash": "70704386",
+          "result_chars": 37,
+          "error": false,
+          "skipped": false,
+          "cite": "query_metrics#7",
+          "model_call": 3,
+          "prefetched": false
+        },
+        {
+          "call_index": 8,
+          "tool": "query_metrics",
+          "server": "telemetry",
+          "args_hash": "9a237183",
+          "result_chars": 37,
+          "error": false,
+          "skipped": false,
+          "cite": "query_metrics#8",
+          "model_call": 4,
+          "prefetched": false
+        },
+        {
+          "call_index": 9,
+          "tool": "query_metrics",
+          "server": "telemetry",
+          "args_hash": "988e012d",
+          "result_chars": 37,
+          "error": false,
+          "skipped": false,
+          "cite": "query_metrics#9",
+          "model_call": 5,
+          "prefetched": false
+        }
+      ],
+      "answer": "The telemetry shows that the p95 latency for the orders service is elevated, with some requests taking over 4 seconds, and traces confirm long durations for frontend requests involving orders. However, there are no errors or timeouts logged in the orders service, and no configuration changes were detected recently. The orders service does not show signs of database connection pool exhaustion or slow queries, as no slow database spans or errors are visible. What is missing is detailed trace analysis inside the orders service spans to determine whether the latency is due to internal code delays, database waits, or external service calls, as well as metrics on orders service replica pool usage or resource exhaustion. Without this, the exact cause of the throughput drop and latency increase cannot be determined.",
+      "citations": [],
+      "refusal_reason": "model_refused",
+      "tool_score": {
+        "fraction": 1.0,
+        "both_servers": true,
+        "errored": 0
+      },
+      "evidence_fraction": 0.0,
+      "diagnosis_ok": false,
+      "judge_reason": "",
+      "passed": false,
+      "error": null,
+      "trace_id": null,
+      "usage": {
+        "gpt-4.1-mini": {
+          "calls": 6,
+          "input_tokens": 15144,
+          "cached_tokens": 10752,
+          "output_tokens": 1138,
+          "unmetered": 0
+        }
+      },
+      "cost": {
+        "billed_usd": 0.0046528,
+        "full_price_usd": 0.0078784
+      }
+    }
+  ]
+}

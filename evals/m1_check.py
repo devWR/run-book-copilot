@@ -48,7 +48,9 @@ def main() -> None:
             max_calls=settings.limits.chat_max_calls,
             temperature=settings.answer.temperature,
         )
-        result = answer_question(case["question"], llm, index, settings.search, prompt)
+        result = answer_question(
+            case["question"], llm, index, settings.search, prompt, settings.chat_search
+        )
         total_calls += llm.calls
         ok = auto_check(case, result)
         passed += ok

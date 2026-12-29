@@ -52,12 +52,20 @@ class SearchSettings(_Strict):
     mode: SearchMode
     top_k: int = Field(ge=1, le=50)
     vector_candidates: int = Field(ge=1, le=1000)
+    rerank_timeout_s: float = Field(gt=0, default=8)
 
     @model_validator(mode="after")
     def _candidates_at_least_top_k(self) -> "SearchSettings":
         if self.vector_candidates < self.top_k:
             raise ValueError("vector_candidates must be at least top_k")
         return self
+
+
+class ChatSearchSettings(_Strict):
+    """What `/chat` shows the model. The agent's runbook tool uses `[search]` alone."""
+
+    top_k: int = Field(ge=1, le=50)
+    rerank: bool
 
 
 class ChunkingSettings(_Strict):
@@ -160,6 +168,16 @@ class AgentSettings(_Strict):
     max_tool_result_chars: int = Field(gt=0)
     connect_timeout_s: float = Field(gt=0)
     tool_timeout_s: float = Field(gt=0, default=30)
+    # The loop makes the first two tool calls itself, because the model always chose the same ones.
+    prefetch: bool = False
+    # Model calls those two took. They come off the limit, so a run cannot spend the saving.
+    prefetch_saved_calls: int = Field(ge=0, default=2)
+
+    @model_validator(mode="after")
+    def _calls_left_after_prefetch(self) -> "AgentSettings":
+        if self.prefetch and self.max_model_calls - self.prefetch_saved_calls < 2:
+            raise ValueError("max_model_calls minus prefetch_saved_calls must be at least 2")
+        return self
 
 
 class McpServerSettings(_Strict):
@@ -189,6 +207,7 @@ class McpServerSettings(_Strict):
 class Settings(_Strict):
     azure_openai: AzureOpenAISettings
     search: SearchSettings
+    chat_search: ChatSearchSettings
     chunking: ChunkingSettings
     limits: LimitSettings
     ingestion: IngestionSettings
@@ -199,6 +218,14 @@ class Settings(_Strict):
     pricing: PricingSettings
     agent: AgentSettings
     mcp_servers: tuple[McpServerSettings, ...] = ()
+
+    @model_validator(mode="after")
+    def _chat_search_fits(self) -> "Settings":
+        if self.chat_search.rerank and self.search.mode != "hybrid":
+            raise ValueError("chat_search.rerank needs search.mode = hybrid")
+        if self.chat_search.top_k > self.search.top_k:
+            raise ValueError("chat_search.top_k must not be above search.top_k")
+        return self
 
     @field_validator("mcp_servers")
     @classmethod

@@ -1,9 +1,10 @@
 import base64
 import json
 from collections.abc import Iterable, Sequence
+from typing import Any
 
 from azure.core.credentials import AzureKeyCredential
-from azure.core.exceptions import HttpResponseError
+from azure.core.exceptions import AzureError, HttpResponseError
 from azure.search.documents import SearchClient
 from azure.search.documents.indexes import SearchIndexClient
 from azure.search.documents.indexes.models import (
@@ -12,19 +13,24 @@ from azure.search.documents.indexes.models import (
     SearchField,
     SearchFieldDataType,
     SearchIndex,
+    SemanticConfiguration,
+    SemanticField,
+    SemanticPrioritizedFields,
+    SemanticSearch,
     SimpleField,
     VectorSearch,
     VectorSearchProfile,
 )
 from azure.search.documents.models import VectorizedQuery
 
-from core.index import IndexStats
+from core.index import IndexStats, RerankError
 from core.models import IndexedChunk, SearchHit, SearchMode
 from core.settings import SearchSettings
 from core.tracing import span
 
 _PROFILE = "hnsw-default"
 _ALGORITHM = "hnsw"
+_SEMANTIC = "semantic-default"
 _BATCH = 500
 
 
@@ -47,6 +53,7 @@ class AzureVectorIndex:
         credential = AzureKeyCredential(settings.api_key.get_secret_value())
         self._name = settings.index_name
         self._vector_candidates = settings.vector_candidates
+        self._rerank_timeout_s = settings.rerank_timeout_s
         self._dimensions = embedding_dimensions
         self._index_client = SearchIndexClient(settings.endpoint, credential)
         self._search_client = SearchClient(settings.endpoint, settings.index_name, credential)
@@ -74,6 +81,21 @@ class AzureVectorIndex:
                 profiles=[
                     VectorSearchProfile(name=_PROFILE, algorithm_configuration_name=_ALGORITHM)
                 ],
+            ),
+            # Costs nothing until a query asks for it.
+            semantic_search=SemanticSearch(
+                configurations=[
+                    SemanticConfiguration(
+                        name=_SEMANTIC,
+                        prioritized_fields=SemanticPrioritizedFields(
+                            title_field=SemanticField(field_name="heading_path"),
+                            content_fields=[
+                                SemanticField(field_name="content"),
+                                SemanticField(field_name="context"),
+                            ],
+                        ),
+                    )
+                ]
             ),
         )
 
@@ -118,6 +140,30 @@ class AzureVectorIndex:
         return {r["chunk_id"] for r in results}
 
     def search(self, text: str, vector: list[float], k: int, mode: SearchMode) -> list[SearchHit]:
+        return self._search(text, vector, k, mode, {})
+
+    def search_reranked(self, text: str, vector: list[float], k: int) -> list[SearchHit]:
+        options = {
+            "query_type": "semantic",
+            "semantic_configuration_name": _SEMANTIC,
+            # The default returns results in the old order when the ranker fails, without an error.
+            "semantic_error_mode": "fail",
+            # The plain search is waiting, so do not sit through the SDK's ten retries. Azure's own
+            # maximum wait cannot be combined with "fail".
+            "read_timeout": self._rerank_timeout_s,
+            "retry_total": 1,
+            # A slow reply is not tried again; a failed connection is.
+            "retry_read": 0,
+        }
+        try:
+            return self._search(text, vector, k, "hybrid", options)
+        except AzureError as e:
+            # Only the type: the message can hold the endpoint.
+            raise RerankError(type(e).__name__) from e
+
+    def _search(
+        self, text: str, vector: list[float], k: int, mode: SearchMode, options: dict[str, Any]
+    ) -> list[SearchHit]:
         # Hybrid fuses ranks, so the vector side needs more candidates than the results returned.
         neighbours = self._vector_candidates if mode == "hybrid" else k
         attributes = {
@@ -125,6 +171,7 @@ class AzureVectorIndex:
             "gen_ai.retrieval.query.text": text,
             "copilot.search.mode": mode,
             "copilot.search.top_k": k,
+            "copilot.search.rerank": bool(options),
         }
         # The results are lazy, so the span stays open until they are all read.
         with span("search runbooks", "retriever", attributes) as current:
@@ -136,6 +183,7 @@ class AzureVectorIndex:
                 vector_queries=[vector_query],
                 top=k,
                 select=["chunk_id", "document_id", "heading_path", "content", "context"],
+                **options,
             )
             hits = [
                 SearchHit(
@@ -143,7 +191,7 @@ class AzureVectorIndex:
                     document_id=r["document_id"],
                     heading_path=r["heading_path"],
                     content=r["content"],
-                    score=float(r["@search.score"]),
+                    score=float(r["@search.reranker_score" if options else "@search.score"]),
                     context=r.get("context") or "",
                 )
                 for r in results

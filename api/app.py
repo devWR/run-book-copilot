@@ -113,7 +113,9 @@ def chat(
 ) -> ChatResponse:
     try:
         with question_span("chat_request", "chain", request.question) as root:
-            result = answer_question(request.question, llm, index, settings.search, prompt)
+            result = answer_question(
+                request.question, llm, index, settings.search, prompt, settings.chat_search
+            )
             answer = result.answer
             set_answer(
                 root,

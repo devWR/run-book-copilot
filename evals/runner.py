@@ -146,6 +146,7 @@ def _run_case(
             error=None,
         )
 
+    # The grid compares chunk sizes and search modes, so it leaves out the reranking of /chat.
     result = answer_question(case.question, llm, index, search, config.answer_prompt)
     answer = result.answer
     if answer.refusal_reason == "invalid_model_output":

@@ -10,7 +10,7 @@ from adapters.azure.vector_index import (
     decode_key,
     encode_key,
 )
-from core.index import VectorIndex
+from core.index import RerankError, VectorIndex
 from core.models import Chunk, IndexedChunk
 from core.settings import SearchSettings
 from fakes import FakeIndex
@@ -140,3 +140,67 @@ def test_vector_search_asks_for_k_neighbours():
     assert call["vector_queries"][0].k_nearest_neighbors == 5
     assert call["top"] == 5
     assert call["search_text"] is None
+
+
+def _reranking_index(client) -> AzureVectorIndex:
+    index = _azure_index(_StubIndexClient([]))
+    index._search_client = client
+    return index
+
+
+def test_reranked_search_is_hybrid_and_asks_for_errors():
+    stub = _StubSearchClient()
+    _reranking_index(stub).search_reranked("why slow?", [0.0] * 3, 3)
+    [call] = stub.calls
+    assert call["query_type"] == "semantic" and call["semantic_error_mode"] == "fail"
+    assert call["search_text"] == "why slow?" and call["top"] == 3
+    assert call["vector_queries"][0].k_nearest_neighbors == 50
+
+
+def test_plain_search_does_not_use_the_ranker():
+    assert "query_type" not in _search_calls("hybrid")
+
+
+def test_a_ranker_failure_has_a_name_and_no_message():
+    class Failing:
+        def search(self, **kwargs):
+            raise HttpResponseError("quota used up at https://search.example.com")
+
+    with pytest.raises(RerankError) as failed:
+        _reranking_index(Failing()).search_reranked("q", [0.0] * 3, 3)
+    assert str(failed.value) == "HttpResponseError"
+
+
+def test_the_schema_names_the_configuration_that_queries_use():
+    schema = _azure_index(_StubIndexClient([]))._schema()
+    stub = _StubSearchClient()
+    _reranking_index(stub).search_reranked("q", [0.0] * 3, 3)
+    names = [c.name for c in schema.semantic_search.configurations]
+    assert names == [stub.calls[0]["semantic_configuration_name"]]
+
+
+def test_the_score_of_a_reranked_chunk_is_the_rankers():
+    row = {
+        "chunk_id": "a",
+        "document_id": "a.md",
+        "heading_path": "A",
+        "content": "text",
+        "context": "",
+        "@search.score": 0.016,
+        "@search.reranker_score": 2.7,
+    }
+
+    class Rows:
+        def search(self, **kwargs):
+            return [row]
+
+    index = _reranking_index(Rows())
+    assert index.search_reranked("q", [0.0] * 3, 3)[0].score == 2.7
+    assert index.search("q", [0.0] * 3, 3, "hybrid")[0].score == 0.016
+
+
+def test_a_slow_ranker_does_not_hold_up_the_answer():
+    stub = _StubSearchClient()
+    _reranking_index(stub).search_reranked("q", [0.0] * 3, 3)
+    [call] = stub.calls
+    assert call["read_timeout"] == 8 and call["retry_read"] == 0

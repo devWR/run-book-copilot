@@ -20,7 +20,7 @@ import openai
 from azure.core.exceptions import AzureError
 
 from adapters.azure.llm_client import CallLimitExceeded, LlmClient, ModelOutputError
-from core.index import VectorIndex
+from core.index import RerankError, VectorIndex
 from core.models import SearchHit, SearchMode
 from core.settings import GateThresholdSettings, Settings, load_settings
 from core.tracing import (
@@ -64,7 +64,7 @@ RUNS_DIR = Path(__file__).parent / "runs"
 
 # CallLimitExceeded is deliberately absent: it must stop the run, not fail one case.
 _PROVIDER_ERRORS = (openai.APIError, AzureError)
-_CASE_ERRORS = (*_PROVIDER_ERRORS, ModelOutputError, JudgeError)
+_CASE_ERRORS = (*_PROVIDER_ERRORS, ModelOutputError, JudgeError, RerankError)
 
 
 @dataclass(frozen=True)
@@ -187,6 +187,10 @@ class _RecordingIndex:
         self.hits = self._index.search(text, vector, k, mode)
         return self.hits
 
+    def search_reranked(self, text: str, vector: list[float], k: int) -> list[SearchHit]:
+        self.hits = self._index.search_reranked(text, vector, k)
+        return self.hits
+
 
 def _select(settings: Settings, full: bool, feedback: bool = False) -> list[EvalCase]:
     if feedback:
@@ -221,8 +225,13 @@ def _answer_fn(
         recording = _RecordingIndex(index)
         before, started = llm.usage, time.monotonic()
         with question_span("chat_request", "chain", case.question) as root:
-            result = answer_question(case.question, llm, recording, settings.search, prompt)
+            result = answer_question(
+                case.question, llm, recording, settings.search, prompt, settings.chat_search
+            )
             set_output(root, result.answer.answer)
+        if result.rerank_failed:
+            # Its answer came from other chunks than the setting under test would show.
+            raise RerankError("reranking failed")
         used = since(before, llm.usage)
         costs[case.id] = {
             **cost_entry(used, settings.pricing.models),
@@ -377,7 +386,8 @@ def execute(
         "config": {
             "search_index": settings.search.index_name,
             "search_mode": settings.search.mode,
-            "top_k": settings.search.top_k,
+            "top_k": settings.chat_search.top_k,
+            "rerank": settings.chat_search.rerank,
             "chunk_max_chars": settings.chunking.max_chars,
             "case_ids": [c.id for c in cases],
         },

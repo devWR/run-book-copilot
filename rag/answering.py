@@ -1,10 +1,12 @@
 import logging
 from importlib.resources import files
 
+from opentelemetry import trace
+
 from adapters.azure.llm_client import LlmClient, ModelOutputError
-from core.index import VectorIndex
+from core.index import RerankError, VectorIndex
 from core.models import SearchHit
-from core.settings import SearchSettings
+from core.settings import ChatSearchSettings, SearchSettings
 from rag.citations import check_answer_traced, refusal
 from rag.models import ChatResult, CheckedAnswer, ModelAnswer
 
@@ -31,9 +33,11 @@ def answer_question(
     index: VectorIndex,
     search: SearchSettings,
     prompt: str,
+    chat_search: ChatSearchSettings | None = None,
 ) -> ChatResult:
+    """Without `chat_search` the plain `search` settings decide which chunks the model sees."""
     [vector] = llm.embed([question])
-    hits = index.search(question, vector, search.top_k, search.mode)
+    hits, rerank_failed = _retrieve(question, vector, index, search, chat_search)
     top_score = hits[0].score if hits else None
 
     checked: CheckedAnswer
@@ -57,8 +61,32 @@ def answer_question(
         checked.refusal_reason,
     )
     return ChatResult(
-        answer=checked, retrieved_chunk_ids=[h.chunk_id for h in hits], top_score=top_score
+        answer=checked,
+        retrieved_chunk_ids=[h.chunk_id for h in hits],
+        top_score=top_score,
+        rerank_failed=rerank_failed,
     )
+
+
+def _retrieve(
+    question: str,
+    vector: list[float],
+    index: VectorIndex,
+    search: SearchSettings,
+    chat_search: ChatSearchSettings | None,
+) -> tuple[list[SearchHit], bool]:
+    """The chunks, and whether reranking was asked for and failed."""
+    if chat_search is None:
+        return index.search(question, vector, search.top_k, search.mode), False
+    if not chat_search.rerank:
+        return index.search(question, vector, chat_search.top_k, search.mode), False
+    try:
+        return index.search_reranked(question, vector, chat_search.top_k), False
+    except RerankError as e:
+        logger.warning("reranking failed with %s; using plain search", e)
+        trace.get_current_span().set_attribute("copilot.search.rerank_fallback", True)
+        # The smaller chunk count was measured with the ranker, so it does not hold without it.
+        return index.search(question, vector, search.top_k, search.mode), True
 
 
 def _ask(

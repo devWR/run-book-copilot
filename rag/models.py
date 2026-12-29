@@ -31,3 +31,5 @@ class ChatResult(BaseModel):
     answer: CheckedAnswer
     retrieved_chunk_ids: list[str]
     top_score: float | None
+    # Reranking was asked for and failed, so the chunks came from the plain search.
+    rerank_failed: bool = False
