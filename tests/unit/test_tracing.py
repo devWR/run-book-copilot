@@ -309,6 +309,22 @@ def test_version_is_unknown_when_git_fails(
     assert exported_version(InMemorySpanExporter(), {}) == "unknown"
 
 
+def test_git_gets_only_path_and_home(
+    fresh_tracing: None, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # Names only these variables, so a failure cannot print the developer's real environment.
+    leaks = "".join(f"${{{name}:+ {name}}}" for name in ("AZURE_OPENAI_API_KEY", HEADERS, "OTHER"))
+    fake_git(tmp_path, monkeypatch, f'echo "home=${{HOME-unset}}{leaks}"')
+    monkeypatch.setenv("HOME", str(tmp_path))
+    monkeypatch.setenv("AZURE_OPENAI_API_KEY", SECRET)
+    monkeypatch.setenv(HEADERS, f"Authorization=Bearer {SECRET}")
+    monkeypatch.setenv("OTHER", "x")
+    assert tracing._git_version(tmp_path) == f"home={tmp_path}"
+
+    monkeypatch.delenv("HOME")
+    assert tracing._git_version(tmp_path) == "home=unset"
+
+
 def test_slow_git_does_not_hang_startup(
     fresh_tracing: None, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

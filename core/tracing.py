@@ -306,6 +306,8 @@ def _git_version(directory: Path) -> str:
             # Without tags, `describe` gives the short commit.
             ["git", "describe", "--always", "--dirty", "--exclude=*"],
             cwd=directory,
+            # Our environment holds keys, and git can run configured helper programs.
+            env={k: os.environ[k] for k in ("PATH", "HOME") if k in os.environ},
             # A stdio MCP server reads its requests from stdin, so git must not share it.
             stdin=subprocess.DEVNULL,
             capture_output=True,
