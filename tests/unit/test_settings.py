@@ -105,3 +105,8 @@ def test_chat_may_not_show_more_chunks_than_the_fallback(tmp_path, full_env):
     path = _variant(tmp_path, "top_k = 4\nrerank", "top_k = 6\nrerank")
     with pytest.raises(SettingsError, match=r"chat_search\.top_k"):
         load_settings(path, env=full_env)
+
+
+def test_the_shipped_cache_finds_identical_questions_only(full_env):
+    # A similar question once got the answer to "before a release" for "after a release".
+    assert load_settings(env=full_env).answer_cache.similarity_threshold is None

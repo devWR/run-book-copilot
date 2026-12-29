@@ -30,6 +30,7 @@ def _client(llm: FakeLlm, full_env) -> TestClient:
         get_settings: lambda: load_settings(env=full_env),
         get_llm: lambda: llm,
         get_index: lambda: idx,
+        get_cache: lambda: None,
         get_prompt: lambda: "system prompt",
     }
     return TestClient(app)
@@ -104,6 +105,7 @@ def _client_with(llm, index, full_env) -> TestClient:
         get_settings: lambda: load_settings(env=full_env),
         get_llm: lambda: llm,
         get_index: lambda: index,
+        get_cache: lambda: None,
         get_prompt: lambda: "system prompt",
     }
     return TestClient(app)
@@ -168,10 +170,10 @@ def test_other_upstream_failures_map_to_503(full_env, llm, index):
 
 
 def test_the_cache_is_off_unless_the_config_turns_it_on(full_env, monkeypatch):
-    settings = load_settings(env=full_env)
-    monkeypatch.setattr("api.app.get_settings", lambda: settings)
-    on = settings.model_copy(
-        update={"answer_cache": settings.answer_cache.model_copy(update={"enabled": True})}
+    on = load_settings(env=full_env)
+    monkeypatch.setattr("api.app.get_settings", lambda: on)
+    settings = on.model_copy(
+        update={"answer_cache": on.answer_cache.model_copy(update={"enabled": False})}
     )
     _cache.cache_clear()
     assert get_cache(settings) is None
