@@ -99,6 +99,8 @@ class ExperimentItem:
     expected_output: str | None = None
     metadata: Mapping[str, str] = field(default_factory=dict)
     trace_id: str | None = None
+    # The root span, which Langfuse needs on a score to average it by experiment.
+    observation_id: str | None = None
 
 
 def configure_tracing(
@@ -219,6 +221,7 @@ def question_span(name: str, kind: ObservationType, question: str) -> Iterator[S
             if item is not None:
                 item.trace_id = trace.format_trace_id(root_context.trace_id)
                 root_id = trace.format_span_id(root_context.span_id)
+                item.observation_id = root_id
                 root.set_attribute(_ROOT_OBSERVATION_ID, root_id)
                 if item.expected_output is not None:
                     root.set_attribute(_EXPECTED_OUTPUT, json.dumps(item.expected_output))

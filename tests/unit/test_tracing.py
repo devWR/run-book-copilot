@@ -464,6 +464,7 @@ def test_item_gets_the_trace_id_even_when_the_question_fails(spans: InMemorySpan
     with pytest.raises(ValueError), experiment_item(item), question_span("root", "agent", "q"):
         raise ValueError(SECRET)
     assert item.trace_id == f"{finished(spans)['root'].context.trace_id:032x}"
+    assert item.observation_id == f"{finished(spans)['root'].context.span_id:016x}"
 
 
 def test_item_reaches_a_question_inside_anyio_run(spans: InMemorySpanExporter) -> None:
