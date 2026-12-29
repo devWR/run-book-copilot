@@ -30,7 +30,8 @@ class Batch(BaseModel):
     prompt_version: str
     listed: int
     skipped: int
-    # None if every listed trace could be drawn, and in batches from before this field.
+    # None if every listed trace could be drawn, if there is no random group because `collect` was
+    # cut short, and in batches from before this field.
     random_after: AwareDatetime | None = None
     items: tuple[BatchItem, ...]
 

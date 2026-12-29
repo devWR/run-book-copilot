@@ -224,8 +224,8 @@ def _rate_section(
         "",
         f"Failures in the random group: {_of(failures, len(sample))}",
         "",
-        f"Traces reviewed in this week: {len(of_week)}. The ones that were only flagged are not in "
-        "the rate, because they were chosen for looking bad.",
+        f"Traces reviewed in this week: {len(of_week)}. The ones outside the random group are "
+        "not in the rate: they were chosen for looking bad, or their `collect` was cut short.",
         "",
     ]
     if unreadable:

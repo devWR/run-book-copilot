@@ -272,6 +272,11 @@ def test_a_trace_without_a_verdict_says_so(desk):
     assert (desk.stored["t1"].judge, desk.stored["t1"].problem) == (None, None)
 
 
+def test_a_trace_in_neither_group_says_so(desk):
+    desk.run(batch(item(flagged=False, random=False)), "y", "")
+    assert "Group: none, collect was cut short\n" in desk.screen
+
+
 def test_a_review_holds_no_text_of_the_trace(desk):
     desk.run(batch(item(random=True)), *FAILED, "n")
     assert desk.stored == {"t1": make_review(random=True, cause="retrieval", note="my note")}

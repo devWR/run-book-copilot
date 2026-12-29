@@ -289,6 +289,15 @@ def test_an_empty_random_group_is_no_data():
     assert "0 of 0" not in text
 
 
+def test_a_cut_collect_counts_in_the_causes_and_not_in_the_rate_or_the_judge():
+    reviews = [make_review(f"t{n}", random=False, flagged=n == 0, judge="ok") for n in range(2)]
+    text = build(reviews=reviews)
+    assert "| tool | 2 |" in section(text, "Causes")
+    assert "random group: no data" in section(text, "Failure rate")
+    assert "cut short" in section(text, "Failure rate")
+    assert section(text, JUDGE).count("no data") == 3
+
+
 def test_causes_are_ranked_over_all_failures():
     causes = ["tool", "model", "tool", "prompt", "prompt", "tool"]
     reviews = [make_review(f"t{n}", cause=c, random=n > 2) for n, c in enumerate(causes)]

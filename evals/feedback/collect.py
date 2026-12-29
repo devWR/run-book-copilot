@@ -29,6 +29,7 @@ OUTPUT_DIR = Path(__file__).parents[1] / "output" / "feedback"
 
 # Far longer than any run may take, and it keeps the query small.
 _LONGEST_TRACE = timedelta(hours=1)
+_NO_RANDOM_GROUP = "this batch has no random group, so it does not count in the failure rate"
 
 
 def collect(
@@ -86,6 +87,13 @@ def collect(
             # Whatever one trace does, the verdicts before it are already paid for.
             error = type(exc).__name__
         items.append(BatchItem(trace=trace, picked=picked, triage=verdict, triage_error=error))
+    if interrupted or not finished:
+        # The flagged traces come first, so the ones that a stop leaves out are the good ones.
+        items = [
+            i.model_copy(update={"picked": i.picked.model_copy(update={"random": False})})
+            for i in items
+        ]
+        random_after = None
     batch = Batch(
         created_at=now,
         days=days,
@@ -183,12 +191,14 @@ def main(days: int) -> int:
         return 2
     except KeyboardInterrupt:
         print(f"interrupted: anything judged before is saved in {OUTPUT_DIR}")
+        print(_NO_RANDOM_GROUP)
         return 2
     finally:
         api.close()
     _print_summary(batch)
     if not finished:
         print("stopped at the call limit: the batch holds only what was judged before it")
+        print(_NO_RANDOM_GROUP)
         return 2
     return 0
 

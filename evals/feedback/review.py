@@ -242,6 +242,7 @@ def _verdict(item: BatchItem) -> str:
         for name, member in (("flagged", item.picked.flagged), ("random", item.picked.random))
         if member
     ]
+    group = " and ".join(groups) or "none, collect was cut short"
     trace = item.trace
     ended = [
         f"{name}: {value}"
@@ -252,7 +253,7 @@ def _verdict(item: BatchItem) -> str:
         )
         if value
     ]
-    return "\n".join(["", f"Judge: {judge}", f"Group: {' and '.join(groups)}", *ended])
+    return "\n".join(["", f"Judge: {judge}", f"Group: {group}", *ended])
 
 
 class _CaseWriter:

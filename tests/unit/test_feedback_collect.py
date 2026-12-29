@@ -120,6 +120,7 @@ def test_the_call_limit_keeps_what_was_judged(tmp_path):
     batch, finished = run(FakeApi(traces(3)), FakeLlm(2, [OK, SUSPECT]), tmp_path)
     assert not finished
     assert [i.triage for i in batch.items] == [OK, SUSPECT]
+    assert [(i.picked.flagged, i.picked.random) for i in batch.items] == [(True, False)] * 2
     assert load_newest(tmp_path) == batch
 
 
@@ -135,7 +136,21 @@ class InterruptedLlm(FakeLlm):
 def test_an_interrupt_keeps_what_was_judged(tmp_path):
     with pytest.raises(KeyboardInterrupt):
         run(FakeApi(traces(3)), InterruptedLlm(5, [SUSPECT]), tmp_path)
-    assert [i.triage for i in load_newest(tmp_path).items] == [SUSPECT]
+    [item] = load_newest(tmp_path).items
+    assert item.triage == SUSPECT
+    assert (item.picked.flagged, item.picked.random) == (True, False)
+
+
+def test_a_cut_collect_after_a_reviewed_one_names_no_start_of_the_random_group(tmp_path):
+    first, _ = run(FakeApi(traces(1)), FakeLlm(5, [OK]), tmp_path)
+    api = FakeApi([*traces(1), *chat_trace("n1", AFTER_FIRST), *chat_trace("n2", AFTER_FIRST + 60)])
+    options = {"now": LATER, "reviewed": ids(first)}
+    cut, finished = run(api, FakeLlm(1, [OK]), tmp_path, **options)
+    assert not finished
+    assert (drawn(cut), cut.random_after) == (set(), None)
+    whole, finished = run(api, FakeLlm(5, [OK, OK]), tmp_path, **options)
+    assert finished
+    assert (drawn(whole), whole.random_after) == ({"n1", "n2"}, NOW)
 
 
 def test_an_empty_batch_does_not_hide_the_one_before(tmp_path):
@@ -343,14 +358,18 @@ def test_the_command_says_from_when_the_random_group_was_drawn(
 def test_the_command_exits_2_at_the_call_limit(environment, tmp_path, capsys):
     environment(FakeApi(traces(2)), FakeLlm(1, [OK]))
     assert command.main(["collect"]) == 2
-    assert "call limit" in capsys.readouterr().out
+    out = capsys.readouterr().out
+    assert "call limit" in out
+    assert "no random group" in out
     assert len(load_newest(tmp_path).items) == 1
 
 
 def test_the_command_exits_2_after_an_interrupt(environment, tmp_path, capsys):
     environment(FakeApi(traces(2)), InterruptedLlm(5, [OK]))
     assert command.main(["collect"]) == 2
-    assert "interrupted" in capsys.readouterr().out
+    out = capsys.readouterr().out
+    assert "interrupted" in out
+    assert "no random group" in out
     assert len(load_newest(tmp_path).items) == 1
 
 
