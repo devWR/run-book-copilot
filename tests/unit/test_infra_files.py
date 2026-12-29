@@ -350,4 +350,5 @@ def test_content_safety_is_optional_in_apps() -> None:
     assert "!empty(contentSafetyEndpoint)" in text
     assert "secretRef: 'content-safety-api-key'" in text
     assert "content-safety-api-key" in _text("README.md")
-    assert "param contentSafetyEndpoint" in _text("apps.example.bicepparam")
+    # Copying the example must not point the API at a secret that does not exist yet.
+    assert "param contentSafetyEndpoint = ''" in _text("apps.example.bicepparam")
