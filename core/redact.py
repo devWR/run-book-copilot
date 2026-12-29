@@ -104,14 +104,24 @@ _ENV_VARIABLE = re.compile(r"\$[A-Za-z_]\w*")
 # Names written as the value ("password: ORDERS_DB_PASSWORD") say where a secret is kept.
 _SECRET_NAME = re.compile(r"[A-Z]+(?:_[A-Z]+)+")
 _SECRET_WORDS = ("PASSWORD", "PASSWD", "PWD", "TOKEN", "SECRET", "KEY", "CREDENTIAL", "CREDENTIALS")
-# Code, not a value: a dotted name without digits ("settings.azure_api_key") or a call or an
-# index that ends the value ("os.getenv(", "settings["). A digit makes it a token.
+# Code, not a value: a dotted name that refers to something ("settings.azure_api_key"), or a call
+# or an index ("os.getenv(", "settings["). "my.secret.pass" has the shape of the first and is a
+# password, so one of its ends has to say that it is a reference.
 _DOTTED_NAME = re.compile(r"[A-Za-z_]+(?:\.[A-Za-z_]+)+")
-_CALL_OR_INDEX = re.compile(r"[A-Za-z_][A-Za-z_.]*[(\[]")
-# A raw value stops at ")" and "]", so a call such as get_secret(name) is checked in the text.
-_CALL_WITH_NAME = re.compile(
-    r"[A-Za-z_][\w.]*(?:\((?:[A-Za-z_][A-Za-z_.]*)?(?=[),])|\[[A-Za-z_][A-Za-z_.]*(?=\]))"
+_CONTAINERS = {
+    "settings", "config", "cfg", "os", "env", "environ", "self", "this", "secrets", "var", "local",
+    "data", "module", "params", "args", "options", "process", "app", "vault",
+}  # fmt: skip
+_ENDS_IN_SECRET_NAME = re.compile(rf"(?i:{_STRONG_NAMES}|token|secret)\Z")
+# A raw value stops at a quote, a comma and a closing bracket, so a call such as get_secret(name)
+# is checked in the text.
+_CALL_OR_INDEX = re.compile(
+    r"[A-Za-z_][A-Za-z_.]*[(\[](?=[ \t]*(?:\\?[\"'`]|[)\]]))"
+    r"|[A-Za-z_][\w.]*(?:\([A-Za-z_][A-Za-z_.]*(?=[),])|\[[A-Za-z_][A-Za-z_.]*(?=\]))"
 )
+_BRACKET = re.compile(r"[()\[\]\n]")
+# Far enough for the arguments of a call, and short enough to keep a long line linear.
+_CALL_WINDOW = 200
 _AT_LINE_END = re.compile(r"\}*[ \t]*(?:,[ \t]*)?(?:#|\r|\n|$)")
 _LABEL_START = re.compile(r"[{,][ \t]*\w*$")
 
@@ -163,13 +173,33 @@ def _repeats_name(match: re.Match[str], value: str) -> bool:
     return folded.endswith(match["name"].lower().replace("-", "_")) and folded == _full_name(match)
 
 
+def _is_reference(value: str) -> bool:
+    if not _DOTTED_NAME.fullmatch(value):
+        return False
+    first, last = value.split(".", 1)[0], value.rsplit(".", 1)[-1]
+    return first in _CONTAINERS or bool(_ENDS_IN_SECRET_NAME.search(last))
+
+
+def _is_call(text: str, start: int, end: int) -> bool:
+    """Whether text[start:end] is a word and an open bracket that is closed on the same line."""
+    call = _CALL_OR_INDEX.match(text, start)
+    if not call or call.end() != end:
+        return False
+    depth = 0
+    for bracket in _BRACKET.finditer(text, start, end + _CALL_WINDOW):
+        if bracket[0] == "\n":
+            return False
+        depth += 1 if bracket[0] in "([" else -1
+        if depth == 0:
+            return True
+    return False
+
+
 def _keeps_plain_value(match: re.Match[str], value: str, weak: bool) -> bool:
     if len(value) < 4 or _is_placeholder(value) or _is_secret_name(value):
         return True
-    if _CALL_OR_INDEX.fullmatch(value) or _DOTTED_NAME.fullmatch(value):
-        return True
-    call = _CALL_WITH_NAME.match(match.string, match.start("raw"))
-    if call and call.end() == match.start("raw") + len(value):
+    start = match.start("raw")
+    if _is_reference(value) or _is_call(match.string, start, start + len(value)):
         return True
     if _repeats_name(match, value) or (weak and value.isdigit()):
         return True

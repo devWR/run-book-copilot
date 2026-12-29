@@ -166,6 +166,16 @@ _PEM = "-----BEGIN " + "PRIVATE KEY-----\n" + _KEY_BODY + "-----END " + "PRIVATE
         ('password="${PW:-hunter22}"', f'password="{SECRET}"'),
         ("postgres://u:${PW:-hunter22}@h/v", f"postgres://u:{SECRET}@h/v"),
         ("password=(abc1234", f"password={SECRET}"),
+        # Dots or a bracket alone do not make a value a piece of code.
+        ("password=my.secret.pass", f"password={SECRET}"),
+        ("access_token=abc.def.ghi", f"access_token={SECRET}"),
+        ("password: my.secret.pass", f"password: {SECRET}"),
+        ("password=Settings.are.fun", f"password={SECRET}"),
+        ("password=Abc(", f"password={SECRET}"),
+        ("password=Abc( host=db", f"password={SECRET} host=db"),
+        ("password=Abc[\nnext]", f"password={SECRET}\nnext]"),
+        ("connect(password=Abc(, user=x)", f"connect(password={SECRET}, user=x)"),
+        ("password=abc(defg, x", f"password={SECRET}, x"),
         *[(f"x {value} y", f"x {SECRET} y") for value in _PARTS.values()],
     ],
 )
@@ -210,6 +220,13 @@ def test_secrets_are_removed(text, expected):
         "password=get_secret(name)",
         "api_key=os.environ.get(key)",
         "password=config[env]",
+        "password=get_secret(name, default)",
+        'password=os.getenv("X", "")',
+        'password=os.getenv( "X" )',
+        "password=load()",
+        "password=vault.orders.main",
+        "password=request.db_password",
+        "password=app.state.pw",
         "postgres://u:{password}@{host}/v",
         "password={password}",
         "password=$env:PGPASSWORD",
@@ -376,6 +393,11 @@ def test_rules_finish_fast_on_hostile_text():
         "a:b@",
         "x://a:",
         '"password": "',
+        "password=a.b",
+        "password=a(",
+        "password=a()",
+        "password=a(b,",
+        "password=a[",
     ]
     for chunk in unit:
         text = (chunk * (200_000 // len(chunk) + 1))[:200_000]
