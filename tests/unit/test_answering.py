@@ -1,5 +1,6 @@
 import logging
 
+import openai
 import pytest
 
 from adapters.azure.llm_client import CallLimitExceeded, ModelOutputError
@@ -225,6 +226,7 @@ def test_a_cited_answer_from_the_cheap_model_is_kept(idx_two, prompt):
         (REFUSAL_ANSWER, "model_refused"),
         (BAD_QUOTE, "no_valid_citation"),
         (ModelOutputError("bad"), "invalid_model_output"),
+        (openai.OpenAIError("no such deployment"), "cheap_model_failed"),
     ],
 )
 def test_the_strong_model_answers_when_the_cheap_one_does_not(idx_two, prompt, cheap_reply, reason):

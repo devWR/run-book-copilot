@@ -2,6 +2,7 @@ import logging
 from importlib.resources import files
 from typing import Literal
 
+import openai
 from opentelemetry import trace
 
 from adapters.azure.llm_client import LlmClient, ModelOutputError
@@ -10,7 +11,7 @@ from core.models import SearchHit
 from core.settings import ChatSearchSettings, SearchSettings
 from rag.cache import AnswerCache
 from rag.citations import check_answer_traced, refusal
-from rag.models import ChatResult, CheckedAnswer, ModelAnswer, RefusalReason
+from rag.models import ChatResult, CheckedAnswer, EscalationReason, ModelAnswer
 
 logger = logging.getLogger(__name__)
 
@@ -53,7 +54,7 @@ def answer_question(
 
     checked: CheckedAnswer
     answered_by: str | None = None
-    escalated_because: RefusalReason | None = None
+    escalated_because: EscalationReason | None = None
     if not hits:
         checked = refusal("no_documents")
     else:
@@ -127,15 +128,23 @@ def _route(
     retrieved: dict[str, str],
     prompt_chars: dict[str, int],
     cheap_deployment: str | None,
-) -> tuple[CheckedAnswer, str, RefusalReason | None]:
+) -> tuple[CheckedAnswer, str, EscalationReason | None]:
     """The answer, the deployment that gave it, and why the cheap model's was not used."""
     if cheap_deployment is None:
         return _ask(llm, messages, retrieved, prompt_chars), llm.chat_deployment, None
     root = trace.get_current_span()
     # One attempt only: a retry costs about as much as asking the better model.
-    checked = _ask(llm, messages, retrieved, prompt_chars, cheap_deployment, attempts=1)
-    answered_by, reason = cheap_deployment, checked.refusal_reason
-    if reason is not None:
+    checked: CheckedAnswer | None = None
+    reason: EscalationReason | None
+    try:
+        checked = _ask(llm, messages, retrieved, prompt_chars, cheap_deployment, attempts=1)
+        reason = checked.refusal_reason
+    except openai.OpenAIError as e:
+        # The normal model can still answer, so the saving must not cost the user the answer.
+        logger.warning("the cheap model failed with %s; asking the normal one", type(e).__name__)
+        reason = "cheap_model_failed"
+    answered_by = cheap_deployment
+    if checked is None or reason is not None:
         root.set_attribute("copilot.routing.escalated_because", reason)
         checked = _ask(llm, messages, retrieved, prompt_chars)
         answered_by = llm.chat_deployment

@@ -6,6 +6,9 @@ RefusalReason = Literal[
     "model_refused", "no_valid_citation", "no_documents", "invalid_model_output"
 ]
 
+# The cheap model gave no answer to use, or the call itself failed.
+EscalationReason = RefusalReason | Literal["cheap_model_failed"]
+
 
 class Citation(BaseModel):
     chunk_id: str
@@ -38,4 +41,4 @@ class ChatResult(BaseModel):
     # The deployment whose answer this is. None when no model was asked.
     answered_by: str | None = None
     # Why the cheap model's answer was not used. None without routing, or when it was used.
-    escalated_because: RefusalReason | None = None
+    escalated_because: EscalationReason | None = None
