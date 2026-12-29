@@ -5,10 +5,11 @@ from azure.core.exceptions import ResourceNotFoundError, ServiceRequestError
 from fastapi.testclient import TestClient
 
 from adapters.azure.llm_client import ModelOutputError
-from api.app import app, get_index, get_llm, get_prompt, get_settings
+from api.app import _cache, app, get_cache, get_index, get_llm, get_prompt, get_settings
 from core.models import Chunk, IndexedChunk
 from core.settings import load_settings
 from fakes import FakeIndex, FakeLlm
+from rag.cache import AnswerCache
 from rag.models import Citation, ModelAnswer
 
 CID = "r.md#0#aaaaaaaaaaaa"
@@ -29,6 +30,7 @@ def _client(llm: FakeLlm, full_env) -> TestClient:
         get_settings: lambda: load_settings(env=full_env),
         get_llm: lambda: llm,
         get_index: lambda: idx,
+        get_cache: lambda: None,
         get_prompt: lambda: "system prompt",
     }
     return TestClient(app)
@@ -103,6 +105,7 @@ def _client_with(llm, index, full_env) -> TestClient:
         get_settings: lambda: load_settings(env=full_env),
         get_llm: lambda: llm,
         get_index: lambda: index,
+        get_cache: lambda: None,
         get_prompt: lambda: "system prompt",
     }
     return TestClient(app)
@@ -164,3 +167,29 @@ def test_other_upstream_failures_map_to_503(full_env, llm, index):
         app.dependency_overrides = {}
     assert r.status_code == 503
     assert r.json()["detail"] == "An upstream service failed. Try again later."
+
+
+def test_the_cache_is_off_unless_the_config_turns_it_on(full_env, monkeypatch):
+    on = load_settings(env=full_env)
+    monkeypatch.setattr("api.app.get_settings", lambda: on)
+    settings = on.model_copy(
+        update={"answer_cache": on.answer_cache.model_copy(update={"enabled": False})}
+    )
+    _cache.cache_clear()
+    assert get_cache(settings) is None
+    # One cache for the whole process, or nothing would ever be found.
+    assert get_cache(on) is not None and get_cache(on) is get_cache(on)
+    _cache.cache_clear()
+
+
+def test_a_cached_answer_looks_the_same_to_the_caller(full_env):
+    client = _client(FakeLlm(max_calls=2, chat=[GOOD]), full_env)
+    cache = AnswerCache(max_entries=5, ttl_s=60, threshold=None, names=())
+    app.dependency_overrides[get_cache] = lambda: cache
+    try:
+        first = client.post("/chat", json={"question": "why?"})
+        second = client.post("/chat", json={"question": "why?"})
+    finally:
+        app.dependency_overrides = {}
+    assert first.status_code == second.status_code == 200
+    assert first.json() == second.json()

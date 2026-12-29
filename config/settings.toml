@@ -36,6 +36,16 @@ embed_batch_size = 16
 [answer]
 temperature = 0.0
 
+# Repeated /chat questions, answered from memory. Evals never use it. Restart the API after an
+# ingestion. Without a `similarity_threshold` only the same question is found. It stays unset:
+# evals.cache_eval gave 2 false hits in 10 unseen near misses at 0.957 (2026-12-29). With one, a
+# similar question must also hold the same `names`, numbers and negation.
+[answer_cache]
+enabled = true
+max_entries = 500
+ttl_s = 3600
+names = ["frontend", "orders", "payments", "inventory", "postgres", "kubernetes", "prometheus"]
+
 [eval]
 judge_deployment = "gpt-4o"
 index_name = "runbooks-eval"   # separate from the live index so a grid run never touches it

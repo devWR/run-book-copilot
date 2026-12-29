@@ -93,6 +93,15 @@ class AnswerSettings(_Strict):
     temperature: float = Field(ge=0.0, le=2.0)
 
 
+class AnswerCacheSettings(_Strict):
+    enabled: bool
+    max_entries: int = Field(gt=0)
+    ttl_s: float = Field(gt=0)
+    # None: only the same question is found, not a similar one.
+    similarity_threshold: float | None = Field(gt=0, le=1, default=None)
+    names: tuple[str, ...]
+
+
 class EvalSettings(_Strict):
     judge_deployment: str
     index_name: str
@@ -212,6 +221,7 @@ class Settings(_Strict):
     limits: LimitSettings
     ingestion: IngestionSettings
     answer: AnswerSettings
+    answer_cache: AnswerCacheSettings
     eval: EvalSettings
     gate: GateSettings
     feedback: FeedbackSettings

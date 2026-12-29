@@ -10,7 +10,7 @@ from fastapi.testclient import TestClient
 import api.app as api_app
 from adapters.azure.llm_client import LlmClient
 from adapters.azure.vector_index import AzureVectorIndex
-from api.app import app, get_index, get_llm, get_prompt, get_settings
+from api.app import app, get_cache, get_index, get_llm, get_prompt, get_settings
 from core import tracing
 from core.settings import SearchSettings, load_settings
 from rag.models import Citation, ModelAnswer
@@ -107,6 +107,7 @@ def chat(spans, full_env):
             get_settings: lambda: load_settings(env=full_env),
             get_llm: lambda: llm,
             get_index: lambda: index,
+            get_cache: lambda: None,
             get_prompt: lambda: PROMPT,
         }
         try:
@@ -289,6 +290,7 @@ def test_two_requests_at_once_stay_separate(spans, full_env):
         get_settings: lambda: load_settings(env=full_env),
         get_llm: lambda: _llm([GOOD]),
         get_index: lambda: index,
+        get_cache: lambda: None,
         get_prompt: lambda: PROMPT,
     }
     try:
@@ -327,6 +329,7 @@ def test_chat_behaves_the_same_with_tracing_off(fresh_tracing, full_env):
         get_settings: lambda: load_settings(env=full_env),
         get_llm: lambda: _llm([GOOD]),
         get_index: lambda: _index([_row()]),
+        get_cache: lambda: None,
         get_prompt: lambda: PROMPT,
     }
     try:

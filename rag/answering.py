@@ -1,5 +1,6 @@
 import logging
 from importlib.resources import files
+from typing import Literal
 
 from opentelemetry import trace
 
@@ -7,6 +8,7 @@ from adapters.azure.llm_client import LlmClient, ModelOutputError
 from core.index import RerankError, VectorIndex
 from core.models import SearchHit
 from core.settings import ChatSearchSettings, SearchSettings
+from rag.cache import AnswerCache
 from rag.citations import check_answer_traced, refusal
 from rag.models import ChatResult, CheckedAnswer, ModelAnswer
 
@@ -34,9 +36,14 @@ def answer_question(
     search: SearchSettings,
     prompt: str,
     chat_search: ChatSearchSettings | None = None,
+    cache: AnswerCache | None = None,
 ) -> ChatResult:
     """Without `chat_search` the plain `search` settings decide which chunks the model sees."""
+    if cache is not None and (known := cache.get_exact(question)) is not None:
+        return _from_cache(known, "exact", 1.0)
     [vector] = llm.embed([question])
+    if cache is not None and (similar := cache.get_similar(question, vector)) is not None:
+        return _from_cache(similar[0], "similar", similar[1])
     hits, rerank_failed = _retrieve(question, vector, index, search, chat_search)
     top_score = hits[0].score if hits else None
 
@@ -60,12 +67,26 @@ def answer_question(
         len(hits),
         checked.refusal_reason,
     )
-    return ChatResult(
+    result = ChatResult(
         answer=checked,
         retrieved_chunk_ids=[h.chunk_id for h in hits],
         top_score=top_score,
         rerank_failed=rerank_failed,
     )
+    # A fallback answer would outlive the short failure that caused it.
+    if cache is not None and not rerank_failed:
+        cache.put(question, vector, result)
+    return result
+
+
+def _from_cache(
+    result: ChatResult, kind: Literal["exact", "similar"], similarity: float
+) -> ChatResult:
+    root = trace.get_current_span()
+    root.set_attribute("copilot.cache.hit", kind)
+    root.set_attribute("copilot.cache.similarity", similarity)
+    logger.info("chat cache=%s similarity=%.3f", kind, similarity)
+    return result.model_copy(update={"cached": kind})
 
 
 def _retrieve(
