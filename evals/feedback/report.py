@@ -18,7 +18,7 @@ from typing import Any
 from evals import agent_cases, cases
 from evals.agent_cases import AgentCase, load_agent_feedback_cases
 from evals.cases import EvalCase, load_feedback_cases
-from evals.feedback.reviews import REVIEWS, Review, escape, load_reviews
+from evals.feedback.reviews import REVIEWS, Review, count_unreadable, escape, load_reviews
 from evals.feedback.select import EVAL_ENVIRONMENT
 from evals.langfuse_api import LangfuseApi, LangfuseError
 
@@ -30,7 +30,16 @@ REPORTS_DIR = Path("docs/feedback")
 _NO_DATA = "no data"
 _NOT_RUN = "not run yet"
 _NOT_FINISHED = "not finished"
+_FAILED_AGAIN = "failed again"
+# A run can be right and still hold a claim without support, which is a failure of its own.
+_NOT_REPRODUCED = "not reproduced (support not checked)"
+_STOPPED = " (run stopped early)"
+# What the gate records when it is not given a prompt file.
+_LIVE_PROMPT = "rag/prompts/answer.md"
+_COST_TITLE = "## Cost per answer"
 _ENTRY_POINTS = {"chat_request": "`/chat`", "invoke_agent": "Agent"}
+_COST_SECTION = re.compile(rf"^{_COST_TITLE}\n.*?(?=^## |\Z)", re.MULTILINE | re.DOTALL)
+_COST_NUMBERS = re.compile(r"^\| (?:`/chat`|Agent) \| [0-9]", re.MULTILINE)
 _LANGFUSE_KEEPS = timedelta(days=30)
 _WEEK = re.compile(r"([0-9]{4})-W([0-9]{2})")
 # As entities and not with backslashes: renderers disagree about a backslash before a pipe in a
@@ -103,12 +112,15 @@ def load_runs(directory: Path) -> list[dict[str, Any]]:
     runs = []
     for kind in ("gate", "agent"):
         # The names hold the time, so they sort by age.
-        paths = sorted(directory.glob(f"{kind}-*-feedback.json"))
-        if paths:
+        for path in sorted(directory.glob(f"{kind}-*-feedback.json"), reverse=True):
             try:
-                runs.append(json.loads(paths[-1].read_text(encoding="utf-8")))
+                run = json.loads(path.read_text(encoding="utf-8"))
             except (OSError, ValueError) as exc:
-                raise ValueError(f"{paths[-1].name}: {type(exc).__name__}") from None
+                raise ValueError(f"{path.name}: {type(exc).__name__}") from None
+            # A run with another prompt says nothing about the answers that users get.
+            if kind == "agent" or run.get("prompt_source") == _LIVE_PROMPT:
+                runs.append(run)
+                break
     return runs
 
 
@@ -121,8 +133,12 @@ def build_report(
     chat_cases: Sequence[EvalCase],
     agent_cases: Sequence[AgentCase],
     runs: Sequence[Mapping[str, Any]],
+    now: datetime,
+    unreadable_reviews: int = 0,
+    kept_costs: str | None = None,
 ) -> str:
-    """`costs` is None when Langfuse could not be read."""
+    """`costs` is None when Langfuse could not be read. `kept_costs` is then the section of an
+    earlier report, if it has one with numbers."""
     start, end = week_bounds(week)
     first, last = start.date(), end.date() - timedelta(days=1)
     of_week = [r for r in reviews.values() if first <= r.reviewed_on <= last]
@@ -139,16 +155,17 @@ def build_report(
         if trial
         else "Real use."
     )
+    so_far = f", so far, written on {now.astimezone(UTC):%Y-%m-%d}" if now < end else ""
     lines = [
         f"# Feedback report {week}",
         "",
-        f"{first} to {last}. {kind}",
+        f"{first} to {last}{so_far}. {kind}",
         "",
         "Written by `python -m evals.feedback report`. Do not edit: a new run for this week "
         "replaces it.",
         "",
-        *_cost_section(costs),
-        *_rate_section(of_week, sample),
+        *(_cost_section(costs, now) if kept_costs is None else kept_costs.split("\n")),
+        *_rate_section(of_week, sample, unreadable_reviews),
         *_cause_section(of_week),
         *_judge_section(sample),
         *_case_section(of_week, new_cases, reviews),
@@ -165,7 +182,7 @@ def _of(count: int, total: int) -> str:
     return f"{count} of {total}" if total else _NO_DATA
 
 
-def _cost_section(costs: Mapping[str, Cost] | None) -> list[str]:
+def _cost_section(costs: Mapping[str, Cost] | None, now: datetime) -> list[str]:
     rows: list[Sequence[object]] = [
         ("Entry point", "Answers", "Cost (USD)", "Cost per answer (USD)")
     ]
@@ -180,12 +197,15 @@ def _cost_section(costs: Mapping[str, Cost] | None) -> list[str]:
             usd = each = _NO_DATA
         rows.append((label, cost.answers, usd, each))
     lines = [
-        "## Cost per answer",
+        _COST_TITLE,
         "",
         *_table(*rows),
         "Questions asked in this week, UTC, refusals included. Eval traffic is left out.",
         "",
     ]
+    if costs is not None:
+        # A later run can keep this section, so it needs a date of its own.
+        lines += [f"Read from Langfuse on {now.astimezone(UTC):%Y-%m-%d}.", ""]
     elsewhere = sum(c.usd or 0.0 for n, c in (costs or {}).items() if n not in _ENTRY_POINTS)
     if elsewhere > 0:
         lines += [
@@ -196,9 +216,11 @@ def _cost_section(costs: Mapping[str, Cost] | None) -> list[str]:
     return lines
 
 
-def _rate_section(of_week: Sequence[Review], sample: Sequence[Review]) -> list[str]:
+def _rate_section(
+    of_week: Sequence[Review], sample: Sequence[Review], unreadable: int
+) -> list[str]:
     failures = sum(not r.good for r in sample)
-    return [
+    lines = [
         "## Failure rate",
         "",
         f"Failures in the random group: {_of(failures, len(sample))}",
@@ -207,6 +229,9 @@ def _rate_section(of_week: Sequence[Review], sample: Sequence[Review]) -> list[s
         "the rate, because they were chosen for looking bad.",
         "",
     ]
+    if unreadable:
+        lines += [f"Lines of the reviews file that could not be read: {unreadable}", ""]
+    return lines
 
 
 def _cause_section(of_week: Sequence[Review]) -> list[str]:
@@ -257,8 +282,15 @@ def _case_section(
             rows.append((_plain(case.id), _plain(case.question), cause, result))
         lines += [
             *_table(("Case", "Question", "Cause", "Newest run"), *rows),
-            "The last column comes from the newest `--feedback` run of the gate and of the agent "
-            "eval.",
+            "The last column comes from the newest `--feedback` run of the gate, with the live "
+            "prompt, and of the agent eval. What a run checks:",
+            "",
+            "- `/chat`: the answer is correct against the reference answer, or it is a refusal "
+            "when it should be one.",
+            "- Agent: the diagnosis is correct and there is at least one valid telemetry citation.",
+            '- The result leaves out whether every claim has support, so "not reproduced" does '
+            "not mean that the failure is gone.",
+            '- "failed again" can be a different failure than the reviewed one.',
         ]
     else:
         lines.append("none")
@@ -266,6 +298,8 @@ def _case_section(
     unrepeatable = sum(r.not_repeatable for r in without)
     return [
         *lines,
+        "",
+        "Failures of the week that are not cases:",
         "",
         f"- Failures that could not become a case, because no known fault was active: "
         f"{unrepeatable}",
@@ -280,24 +314,34 @@ def _chat_result(case_id: str, runs: Sequence[Mapping[str, Any]]) -> str:
         for outcome in run.get("outcomes", ()):
             if outcome["case_id"] == case_id:
                 right = outcome["correct"] if outcome["answerable"] else outcome["refused_ok"]
-                return "not reproduced" if right else "failed again"
+                verdict = _NOT_REPRODUCED if right else _FAILED_AGAIN
+                return verdict + (_STOPPED if run["stopped"] else "")
+        # Invalid model output is one of these errors.
         if any(error["case_id"] == case_id for error in run.get("errors", ())):
             return _NOT_FINISHED
     return _NOT_RUN
 
 
 def _agent_result(case_id: str, runs: Sequence[Mapping[str, Any]]) -> str:
-    records = [r for run in runs for r in run.get("records", ()) if r["case_id"] == case_id]
-    if not records:
-        return _NOT_RUN
-    finished = [r for r in records if not r["error"]]
-    if not finished:
-        return _NOT_FINISHED
-    failed = sum(not r["passed"] for r in finished)
-    counts = f"{failed} of {len(finished)} finished runs failed"
-    if len(finished) < len(records):
-        counts += f", {len(records) - len(finished)} not finished"
-    return f"{'failed again' if failed else 'not reproduced'} ({counts})"
+    for run in runs:
+        records = [r for r in run.get("records", ()) if r["case_id"] == case_id]
+        if not records:
+            continue
+        finished = [
+            r for r in records if not r["error"] and r["refusal_reason"] != "invalid_model_output"
+        ]
+        if not finished:
+            return _NOT_FINISHED
+        failed = sum(not r["passed"] for r in finished)
+        verdict = _FAILED_AGAIN if failed else _NOT_REPRODUCED
+        # The agent record has no field for a stop, but a complete run has every repeat.
+        if len(run["records"]) < len(run["case_ids"]) * run["repeats"]:
+            verdict += _STOPPED
+        verdict += f", {failed} of {len(finished)} finished runs failed"
+        if len(finished) < len(records):
+            verdict += f", {len(records) - len(finished)} not finished"
+        return verdict
+    return _NOT_RUN
 
 
 def _plain(text: str) -> str:
@@ -329,6 +373,17 @@ def _costs(week: str, now: datetime) -> tuple[dict[str, Cost] | None, str | None
             api.close()
 
 
+def _known_costs(path: Path) -> str | None:
+    """The cost section of an earlier report, if it holds numbers. After 30 days there is no
+    other source for them."""
+    if not path.exists():
+        return None
+    section = _COST_SECTION.search(path.read_text(encoding="utf-8", errors="replace"))
+    if section is None or not _COST_NUMBERS.search(section[0]):
+        return None
+    return section[0].rstrip("\n") + "\n"
+
+
 def main(week: str | None, trial: bool) -> int:
     now = _now()
     if week is None:
@@ -342,8 +397,17 @@ def main(week: str | None, trial: bool) -> int:
         print(f"report not run: {exc}")
         return 2
     costs, problem = _costs(week, now)
+    path = REPORTS_DIR / f"{week}.md"
+    kept = None
     if problem is not None:
-        print(f"warning: no cost data, {problem}")
+        kept = _known_costs(path)
+        print(
+            f"warning: no cost data, {problem}"
+            + ("" if kept is None else "; kept the costs of the earlier report")
+        )
+    unreadable = count_unreadable(REVIEWS)
+    if unreadable:
+        print(f"warning: skipped {unreadable} unreadable line(s) of the reviews file")
     text = build_report(
         week=week,
         trial=trial,
@@ -352,8 +416,10 @@ def main(week: str | None, trial: bool) -> int:
         chat_cases=chat,
         agent_cases=agent,
         runs=runs,
+        now=now,
+        unreadable_reviews=unreadable,
+        kept_costs=kept,
     )
-    path = REPORTS_DIR / f"{week}.md"
     replaced = path.exists()
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(text, encoding="utf-8")

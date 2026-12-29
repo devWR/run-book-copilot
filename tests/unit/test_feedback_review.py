@@ -1,5 +1,5 @@
 import json
-from datetime import date
+from datetime import UTC, date, datetime
 
 import pytest
 from feedback_spans import T0
@@ -694,3 +694,19 @@ def test_the_case_files_are_those_that_the_feedback_runs_read():
 def test_a_case_line_is_plain_json(desk):
     desk.run(batch(item()), *FAILED, *CHAT_CASE)
     assert json.loads(desk.chat.read_text())["added_on"] == "2026-12-29"
+
+
+def test_a_review_is_dated_in_utc_like_the_weeks_of_the_report(
+    environment, monkeypatch, desk, capsys
+):
+    class Clock(datetime):
+        @classmethod
+        def now(cls, tz=None):
+            assert tz is UTC
+            return datetime(2027, 1, 4, 0, 30, tzinfo=UTC)
+
+    monkeypatch.setattr(review_module, "datetime", Clock, raising=False)
+    save(batch(item()), environment)
+    type_answers(monkeypatch, "y", "")
+    assert command.main(["review"]) == 0
+    assert desk.stored["t1"].reviewed_on == date(2027, 1, 4)

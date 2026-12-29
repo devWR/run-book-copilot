@@ -10,7 +10,7 @@ import random
 import re
 import uuid
 from collections.abc import Callable, Mapping, Set
-from datetime import date
+from datetime import UTC, date, datetime
 from pathlib import Path
 from typing import Any
 
@@ -436,6 +436,11 @@ def _langfuse() -> LangfuseApi | None:
         return None
 
 
+def _today() -> date:
+    # The weeks of the report are UTC weeks.
+    return datetime.now(UTC).date()
+
+
 def main() -> int:
     try:
         batch = load_newest(OUTPUT_DIR)
@@ -462,7 +467,7 @@ def main() -> int:
             api=api,
             input_fn=input,
             print_fn=print,
-            today=date.today(),
+            today=_today(),
         )
     finally:
         if api is not None:

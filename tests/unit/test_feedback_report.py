@@ -22,9 +22,13 @@ from evals.langfuse_api import LangfuseError
 from fakes import FakeLlm
 
 WEEK = "2026-W53"
+DEFAULT_PROMPT = "rag/prompts/answer.md"
+IDS = ["f002", "f003", "f004"]
+NOT_REPRODUCED = "not reproduced (support not checked)"
 JUDGE = "The judge on the random group"
 MONDAY = date(2026, 12, 28)
 NOW = T0 + timedelta(days=2)
+AFTER = datetime(2027, 1, 4, tzinfo=UTC)
 SECRET = "https://host.example.com key=abc"
 CORPUS_DOCUMENT = "runbooks/orders-503.md"
 
@@ -90,16 +94,20 @@ def outcome(case_id="f001", **fields):
     return CaseOutcome(**defaults | fields)
 
 
-def agent_run(case_id="f002", *, passed=False, error=None):
+def agent_run(case_id="f002", *, passed=False, error=None, refusal=None):
     failed = agent_eval._failed(agent_case(case_id), 0, False, error or "")
-    failed.passed, failed.error = passed, error
+    failed.passed, failed.error, failed.refusal_reason = passed, error, refusal
     return failed
 
 
-def write_gate(directory, *outcomes, errors=(), listed=(), hour=1):
+def write_gate(
+    directory, *outcomes, errors=(), listed=(), hour=1, prompt=DEFAULT_PROMPT, stopped=None
+):
     record = {
         "set": "feedback",
         "feedback": True,
+        "prompt_source": prompt,
+        "stopped": stopped,
         "config": {"case_ids": list(listed)},
         "errors": [{"case_id": c, "message": SECRET} for c in errors],
         "outcomes": [vars(o) for o in outcomes],
@@ -107,8 +115,9 @@ def write_gate(directory, *outcomes, errors=(), listed=(), hour=1):
     return gate._write_record(directory, datetime(2026, 12, 30, hour, tzinfo=UTC), record)
 
 
-def write_agent(directory, *records: RunRecord, hour=1):
-    meta = {"feedback": True, "case_ids": ["f002", "f009"], "repeats": 3}
+def write_agent(directory, *records: RunRecord, hour=1, case_ids=("f002",), repeats=None):
+    repeats = repeats or len(records)
+    meta = {"feedback": True, "case_ids": list(case_ids), "repeats": repeats}
     now = datetime(2026, 12, 30, hour, tzinfo=UTC)
     return agent_eval.write_record(list(records), meta, False, directory, now)
 
@@ -122,6 +131,7 @@ def build(**fields):
         "chat_cases": [],
         "agent_cases": [],
         "runs": [],
+        "now": AFTER,
     }
     reviews = fields.pop("reviews", [])
     by_id = {r.trace_id: r for r in reviews}
@@ -338,9 +348,13 @@ def test_a_week_without_new_cases_says_so():
     ("fields", "expected"),
     [
         ({"correct": False}, "failed again"),
-        ({"correct": True}, "not reproduced"),
+        ({"correct": True}, NOT_REPRODUCED),
+        (
+            {"correct": True, "ragas_faithfulness": 0.0, "deepeval_faithfulness": 0.0},
+            NOT_REPRODUCED,
+        ),
         ({"answerable": False, "correct": None, "refused_ok": False}, "failed again"),
-        ({"answerable": False, "correct": None, "refused_ok": True}, "not reproduced"),
+        ({"answerable": False, "correct": None, "refused_ok": True}, NOT_REPRODUCED),
     ],
 )
 def test_a_chat_case_that_ran(tmp_path, fields, expected):
@@ -359,12 +373,12 @@ def test_a_chat_case_with_an_error_is_not_finished_and_one_never_reached_did_not
 @pytest.mark.parametrize(
     ("records", "expected"),
     [
-        ([(False, None), (False, None)], "failed again (2 of 2 finished runs failed)"),
+        ([(False, None), (False, None)], "failed again, 2 of 2 finished runs failed"),
         (
             [(True, None), (False, None), (False, "E")],
-            "failed again (1 of 2 finished runs failed, 1 not finished)",
+            "failed again, 1 of 2 finished runs failed, 1 not finished",
         ),
-        ([(True, None), (True, None)], "not reproduced (0 of 2 finished runs failed)"),
+        ([(True, None), (True, None)], NOT_REPRODUCED + ", 0 of 2 finished runs failed"),
         ([(False, "not settled")], "not finished"),
     ],
 )
@@ -374,7 +388,7 @@ def test_an_agent_case_counts_its_finished_runs(tmp_path, records, expected):
 
 
 def test_an_agent_case_that_was_only_selected_did_not_run(tmp_path):
-    write_agent(tmp_path, agent_run())
+    write_agent(tmp_path, agent_run(), case_ids=["f002", "f009"])
     assert result(agent_cases=[agent_case("f009")], runs=load_runs(tmp_path)) == "not run yet"
 
 
@@ -387,12 +401,70 @@ def test_the_newest_feedback_record_of_each_kind_is_used(tmp_path):
     (tmp_path / "gate-20270101T000000Z-full.json").write_text("{}")
     (tmp_path / "agent-20270101T000000Z-baseline.json").write_text("{}")
     runs = load_runs(tmp_path)
-    assert result(chat_cases=[chat_case()], runs=runs) == "not reproduced"
+    assert result(chat_cases=[chat_case()], runs=runs) == NOT_REPRODUCED
     assert (
-        result(agent_cases=[agent_case()], runs=runs)
-        == "failed again (1 of 1 finished runs failed)"
+        result(agent_cases=[agent_case()], runs=runs) == "failed again, 1 of 1 finished runs failed"
     )
     assert load_runs(tmp_path / "missing") == []
+
+
+def test_a_gate_run_with_another_prompt_is_not_a_run_of_the_live_one(tmp_path):
+    write_gate(tmp_path, outcome(correct=True), hour=3, prompt="worse.md")
+    assert load_runs(tmp_path) == []
+    write_gate(tmp_path, outcome(correct=True), hour=1)
+    write_gate(tmp_path, outcome(correct=False), hour=2)
+    assert result(chat_cases=[chat_case()], runs=load_runs(tmp_path)) == "failed again"
+    assert gate._read_prompt(None)[1] == DEFAULT_PROMPT
+
+
+def test_a_stopped_chat_run_keeps_its_results_and_marks_them(tmp_path):
+    outcomes = [outcome("f001"), outcome("f002", correct=True)]
+    listed = ["f001", "f002", "f003"]
+    write_gate(tmp_path, *outcomes, listed=listed, stopped="call limit")
+    runs = load_runs(tmp_path)
+    shown = [result(chat_cases=[chat_case(i)], runs=runs) for i in listed]
+    assert shown == [
+        "failed again (run stopped early)",
+        NOT_REPRODUCED + " (run stopped early)",
+        "not run yet",
+    ]
+
+
+def test_a_stopped_agent_run_keeps_its_results_and_marks_them(tmp_path):
+    write_agent(tmp_path, agent_run(), agent_run(), agent_run("f003"), case_ids=IDS, repeats=2)
+    runs = load_runs(tmp_path)
+    shown = [result(agent_cases=[agent_case(i)], runs=runs) for i in IDS]
+    assert shown == [
+        "failed again (run stopped early), 2 of 2 finished runs failed",
+        "failed again (run stopped early), 1 of 1 finished runs failed",
+        "not run yet",
+    ]
+
+
+def test_invalid_model_output_of_the_agent_is_not_finished(tmp_path):
+    invalid = agent_run(refusal="invalid_model_output")
+    write_agent(tmp_path, invalid)
+    assert result(agent_cases=[agent_case()], runs=load_runs(tmp_path)) == "not finished"
+    write_agent(tmp_path, invalid, agent_run(refusal="model_refused"), hour=2)
+    expected = "failed again, 1 of 1 finished runs failed, 1 not finished"
+    assert result(agent_cases=[agent_case()], runs=load_runs(tmp_path)) == expected
+
+
+def test_the_table_says_what_a_run_checks():
+    text = section(build(chat_cases=[chat_case()]), "New eval cases")
+    for part in ("reference answer", "telemetry citation", "different failure"):
+        assert part in text
+
+
+def test_unreadable_reviews_are_mentioned_only_when_there_are_some():
+    assert "could not be read: 2" in section(build(unreadable_reviews=2), "Failure rate")
+    assert "could not be read" not in build()
+
+
+def test_an_unfinished_week_says_so():
+    assert "so far" not in build()
+    text = build(now=AFTER - timedelta(seconds=1))
+    assert "2026-12-28 to 2027-01-03, so far, written on 2027-01-03." in text
 
 
 def test_failures_without_a_case_are_counted():
@@ -562,12 +634,7 @@ def test_the_whole_loop_from_spans_to_a_report(environment, monkeypatch, tmp_pat
     monkeypatch.setattr(collect_module, "_judge", lambda settings: judge)
     assert command.main(["collect"]) == 0
 
-    class Today(date):
-        @classmethod
-        def today(cls):
-            return NOW.date()
-
-    monkeypatch.setattr(review_module, "date", Today)
+    monkeypatch.setattr(review_module, "_today", NOW.date)
     case_answers = ["n", "retrieval", "MY NOTE", "y", "easy", "1", "The pool is full.", "y"]
     screen = []
     monkeypatch.setattr("builtins.print", lambda *a, **k: screen.append(" ".join(map(str, a))))
@@ -604,3 +671,51 @@ def test_a_report_of_reviews_on_disk_uses_the_last_decision(environment, tmp_pat
     text = (tmp_path / "reports" / f"{WEEK}.md").read_text(encoding="utf-8")
     assert "1 of 1" in section(text, "Failure rate")
     assert "no known fault was active: 1" in text
+
+
+@pytest.mark.parametrize("too_old", [False, True])
+def test_a_repeated_run_keeps_known_costs(environment, monkeypatch, tmp_path, capsys, too_old):
+    api = environment(MetricsApi(costs=COSTS, answers=ANSWERS))
+    assert command.main(["report", "--week", WEEK]) == 0
+    path = tmp_path / "reports" / f"{WEEK}.md"
+    before = section(path.read_text(encoding="utf-8"), "Cost per answer")
+    assert "Read from Langfuse on 2026-12-30." in before
+    if too_old:
+        monkeypatch.setattr(report_module, "_now", lambda: NOW + timedelta(days=60))
+    else:
+        api.error = LangfuseError("HTTP 401")
+    append_review(tmp_path / "reviews.jsonl", make_review())
+    capsys.readouterr()
+    # Twice, because the kept section has to survive again.
+    for _ in range(2):
+        assert command.main(["report", "--week", WEEK]) == 0
+        assert "kept the costs of the earlier report" in capsys.readouterr().out
+        text = path.read_text(encoding="utf-8")
+        assert section(text, "Cost per answer") == before
+        assert text.count("## Cost per answer") == 1
+        assert "1 of 1" in section(text, "Failure rate")
+
+
+def test_an_earlier_report_without_costs_has_nothing_to_keep(environment, tmp_path, capsys):
+    api = environment(MetricsApi(error=LangfuseError("HTTP 401")))
+    for _ in range(2):
+        assert command.main(["report"]) == 0
+        assert "kept" not in capsys.readouterr().out
+    api.error = None
+    api.rows = {"totalCost": COSTS, "traceId": ANSWERS}
+    assert command.main(["report"]) == 0
+    text = (tmp_path / "reports" / f"{WEEK}.md").read_text(encoding="utf-8")
+    assert "| `/chat` | 5 | 0.5000 | 0.1000 |" in text
+
+
+def test_skipped_review_lines_are_counted_and_not_shown(environment, tmp_path, capsys):
+    environment(MetricsApi())
+    append_review(tmp_path / "reviews.jsonl", make_review())
+    with (tmp_path / "reviews.jsonl").open("a") as f:
+        f.write('\n  \n{"trace_id": "SECRET"\n{}\n')
+    assert command.main(["report"]) == 0
+    out = capsys.readouterr().out
+    text = (tmp_path / "reports" / f"{WEEK}.md").read_text(encoding="utf-8")
+    assert "2 unreadable" in out
+    assert "could not be read: 2" in text
+    assert "SECRET" not in out + text

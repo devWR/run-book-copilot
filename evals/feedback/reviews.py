@@ -45,17 +45,27 @@ class Review(BaseModel):
 
 
 def load_reviews(path: Path) -> dict[str, Review]:
-    reviews: dict[str, Review] = {}
+    return {r.trace_id: r for r in _read(path) if r is not None}
+
+
+def count_unreadable(path: Path) -> int:
+    return sum(r is None for r in _read(path))
+
+
+def _read(path: Path) -> list[Review | None]:
+    """One entry per line that is not blank, None if it cannot be read."""
     if not path.exists():
-        return reviews
+        return []
+    reviews: list[Review | None] = []
     # A write can be cut off in the middle of a character.
     for line in path.read_text(encoding="utf-8", errors="replace").split("\n"):
+        if not line.strip():
+            continue
         try:
-            review = Review.model_validate_json(line)
+            reviews.append(Review.model_validate_json(line))
         except ValueError:
             # Not only the last line: reviews may have been added after a write that was cut off.
-            continue
-        reviews[review.trace_id] = review
+            reviews.append(None)
     return reviews
 
 
