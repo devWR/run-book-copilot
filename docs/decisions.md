@@ -704,9 +704,12 @@ The rule in D32 still keeps 2000 hybrid. Counting the 2 borderline fails as corr
 - **Why.**
   - The failure rate comes from the random group only. The flagged group is chosen because it looks bad.
   - The random group exists only for traces newer than the last reviewed `collect`. A review takes most failures out of the older ones, so a second sample from them would give a rate that is too low.
+  - A `collect` that is cut short, by the call limit or Ctrl+C, has no random group. The flagged traces come first, so the ones it misses looked fine, and its rate would be too high.
+  - `review` goes through every batch with open traces, oldest first. A trace in several batches is shown once and stays in the random group if any of them drew it, so a half-finished review does not change the rate.
+  - The report shows the newest result of each case and not one newest run, so a run of a few cases does not hide the others.
   - The review is blind. The judge's verdict, the group and the reason a trace was picked stay hidden until the answer is stored.
   - Feedback cases stay out of the 40 and 15 gated cases, because the thresholds were measured on those (D54).
-- **Cost and data.** At most 25 `gpt-4o` calls per `collect`, normally at most 20. `collect` reads spans and `report` reads cost totals. Of the three commands only `review` writes to Langfuse, the scores `human_ok` and `judge_ok`. Trace text stays in `evals/output/`, which git ignores, until a person confirms a case. That file is public.
+- **Cost and data.** At most 25 `gpt-4o` calls per `collect`, normally at most 20. `collect` reads spans and `report` reads cost totals. Of the three commands only `review` writes to Langfuse, the scores `human_ok` and `judge_ok`. It sends those of the last 7 days again at its start, with the same ids. Trace text stays in `evals/output/`, which git ignores, until a person confirms a case. That file is public.
 - **Keep in mind.**
   - The judge sees only the retrieved evidence, so it cannot notice missed retrieval. A person finds those in the random group.
   - The author asks, reviews and labels alone, and knows which faults are on.

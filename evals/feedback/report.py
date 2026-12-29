@@ -107,7 +107,7 @@ def _number(value: Any) -> float:
 
 
 def load_runs(directory: Path) -> list[dict[str, Any]]:
-    """The newest feedback record of the gate and of the agent eval, if there is one."""
+    """The feedback records of the gate and of the agent eval, the newest of each first."""
     runs = []
     for kind in ("gate", "agent"):
         # The names hold the time, so they sort by age.
@@ -119,7 +119,6 @@ def load_runs(directory: Path) -> list[dict[str, Any]]:
             # A run with another prompt says nothing about the answers that users get.
             if kind == "agent" or run.get("prompt_source") == _LIVE_PROMPT:
                 runs.append(run)
-                break
     return runs
 
 
@@ -280,9 +279,10 @@ def _case_section(
             cause = (review and review.cause) or "unknown"
             rows.append((_plain(case.id), _plain(case.question), cause, result))
         lines += [
-            *_table(("Case", "Question", "Cause", "Newest run"), *rows),
-            "The last column comes from the newest `--feedback` run of the gate, with the live "
-            "prompt, and of the agent eval. What a run checks:",
+            *_table(("Case", "Question", "Cause", "Newest result"), *rows),
+            "The last column is the newest result of each case, from the `--feedback` runs of the "
+            "gate, with the live prompt, and of the agent eval. Two cases can come from different "
+            "runs. What a run checks:",
             "",
             "- `/chat`: the answer is correct against the reference answer, or it is a refusal "
             "when it should be one.",
@@ -302,7 +302,7 @@ def _case_section(
         "",
         f"- Failures that could not become a case, because no known fault was active: "
         f"{unrepeatable}",
-        f"- Failures without a case for another reason: {len(without) - unrepeatable}",
+        f"- Other failures without a case, declined ones too: {len(without) - unrepeatable}",
         "",
     ]
 

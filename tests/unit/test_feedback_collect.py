@@ -7,15 +7,17 @@ from types import SimpleNamespace
 import httpx
 import openai
 import pytest
-from feedback_spans import T0, FakeApi, chat_trace, root_span, search_span
+from feedback_spans import T0, FakeApi, chat_trace, newest_batch, root_span, search_span
 
 from adapters.azure.llm_client import CallLimitExceeded, ModelOutputError
 from core.settings import FeedbackSettings, load_settings
 from evals.feedback import __main__ as command
 from evals.feedback import collect as collect_module
-from evals.feedback.batch import load_newest
+from evals.feedback.batch import load_batches
 from evals.feedback.collect import collect, load_known_questions
-from evals.feedback.reviews import REVIEWS, Review, append_review
+from evals.feedback.review import review
+from evals.feedback.reviews import REVIEWS, Review, append_review, load_reviews
+from evals.feedback.traces import rebuild
 from evals.feedback.triage import TriageVerdict
 from evals.langfuse_api import LangfuseError
 from fakes import FakeLlm
@@ -31,7 +33,7 @@ def provider_error() -> openai.APIError:
     return openai.APIConnectionError(message=SECRET, request=httpx.Request("POST", SECRET[:24]))
 
 
-def run(api, llm, out_dir, **options):
+def collected(api, llm, out_dir, **options):
     defaults = {
         "days": 7,
         "seed": 3,
@@ -41,6 +43,11 @@ def run(api, llm, out_dir, **options):
         "now": NOW,
     }
     return collect(api, llm, "PROMPT", SETTINGS, **defaults | options)
+
+
+def run(api, llm, out_dir, **options):
+    result = collected(api, llm, out_dir, **options)
+    return result.batch, result.stopped is None
 
 
 def traces(count: int) -> list[dict]:
@@ -64,14 +71,14 @@ def test_picked_traces_are_judged_and_saved(tmp_path):
     assert item.triage_error is None
     assert (item.picked.flagged, item.picked.random) == (True, True)
     assert "check the connection pool" in item.trace.evidence
-    assert load_newest(tmp_path) == batch
+    assert newest_batch(tmp_path) == batch
 
 
 def test_the_newest_batch_is_loaded(tmp_path):
     run(FakeApi(traces(1)), FakeLlm(5, [OK]), tmp_path)
     later = NOW + timedelta(days=1)
     newest, _ = run(FakeApi(traces(2)), FakeLlm(5, [OK, OK]), tmp_path, now=later)
-    assert load_newest(tmp_path) == newest
+    assert newest_batch(tmp_path) == newest
 
 
 def test_only_the_asked_days_are_listed(tmp_path):
@@ -106,14 +113,22 @@ def test_a_judge_error_is_stored_as_its_type_and_the_next_is_judged(tmp_path, er
     assert "host.example.com" not in path.read_text()
 
 
-def test_a_trace_that_cannot_be_read_is_kept_and_the_next_goes_on(tmp_path):
-    api = FakeApi(traces(2), unreadable=["t1"])
-    batch, finished = run(api, FakeLlm(5, [OK]), tmp_path)
-    assert finished
-    first, second = batch.items
-    assert (first.trace.trace_id, first.trace.evidence) == ("t1", "")
-    assert (first.triage, first.triage_error) == (None, "HTTP 500")
-    assert second.triage == OK
+def broken_rebuild(root, spans):
+    if root.trace_id == "t1":
+        raise RecursionError(SECRET)
+    return rebuild(root, spans)
+
+
+@pytest.mark.parametrize("error", ["HTTP 500", "RecursionError"])
+def test_a_trace_that_cannot_be_read_is_left_out_and_the_next_goes_on(tmp_path, monkeypatch, error):
+    if error == "RecursionError":
+        monkeypatch.setattr(collect_module, "rebuild", broken_rebuild)
+    api = FakeApi(traces(2), unreadable=["t1"] if error == "HTTP 500" else [])
+    result = collected(api, FakeLlm(5, [OK]), tmp_path)
+    assert result.stopped is None
+    assert ids(result.batch) == {"t0"}
+    assert result.batch.items[0].triage == OK
+    assert result.unread == {error: 1}
 
 
 def test_the_call_limit_keeps_what_was_judged(tmp_path):
@@ -121,7 +136,7 @@ def test_the_call_limit_keeps_what_was_judged(tmp_path):
     assert not finished
     assert [i.triage for i in batch.items] == [OK, SUSPECT]
     assert [(i.picked.flagged, i.picked.random) for i in batch.items] == [(True, False)] * 2
-    assert load_newest(tmp_path) == batch
+    assert newest_batch(tmp_path) == batch
 
 
 class InterruptedLlm(FakeLlm):
@@ -134,9 +149,9 @@ class InterruptedLlm(FakeLlm):
 
 
 def test_an_interrupt_keeps_what_was_judged(tmp_path):
-    with pytest.raises(KeyboardInterrupt):
-        run(FakeApi(traces(3)), InterruptedLlm(5, [SUSPECT]), tmp_path)
-    [item] = load_newest(tmp_path).items
+    result = collected(FakeApi(traces(3)), InterruptedLlm(5, [SUSPECT]), tmp_path)
+    assert result.stopped == "interrupted"
+    [item] = newest_batch(tmp_path).items
     assert item.triage == SUSPECT
     assert (item.picked.flagged, item.picked.random) == (True, False)
 
@@ -259,6 +274,64 @@ def test_the_random_failure_rate_of_two_collects_is_the_true_rate(tmp_path):
     assert failures / total == pytest.approx(true_rate, abs=0.03)
 
 
+def review_up_to(limit, out_dir, reviews_path, bad):
+    """A person who is always right stops after `limit` traces."""
+    shown, done = [], []
+
+    def show(text):
+        shown.extend(line.split()[0] for line in text.split("Trace:\n")[1:])
+
+    def answer(prompt):
+        if prompt.startswith("Is the answer good"):
+            if len(done) == limit:
+                return "q"
+            done.append(shown[-1])
+            return "n" if shown[-1] in bad else "y"
+        return {"Cause": "tool", "Make ": "n"}.get(prompt[:5], "")
+
+    assert not review(
+        load_batches(out_dir)[0],
+        reviews_path=reviews_path,
+        chat_cases_path=out_dir / "chat.jsonl",
+        agent_cases_path=out_dir / "agent.jsonl",
+        corpus_dir=out_dir,
+        api=None,
+        input_fn=answer,
+        print_fn=show,
+        today=NOW.date(),
+    )
+
+
+def test_a_half_finished_review_before_the_next_collect_keeps_the_rate_true(tmp_path):
+    true_rate, failures, total = 0.25, 0, 0
+    for seed in range(40):
+        chance = random.Random(seed)
+        names = [(start, n) for start in (0, AFTER_FIRST) for n in range(30)]
+        bad = {f"{start}-{n}" for start, n in names if chance.random() < true_rate}
+        spans = [
+            root_span(
+                trace_id=f"{start}-{n}",
+                seconds=start + n * 60,
+                question=f"question {start} {n}",
+                answer=None,
+                error="E" if f"{start}-{n}" in bad else None,
+            )
+            for start, n in names
+        ]
+        out_dir, reviews_path = tmp_path / str(seed), tmp_path / f"{seed}.jsonl"
+        first, _ = run(FakeApi(spans), FakeLlm(5), out_dir, seed=seed)
+        review_up_to(len(first.items) // 2, out_dir, reviews_path, bad)
+        reviewed = load_reviews(reviews_path).keys()
+        assert len(reviewed) == len(first.items) // 2
+        run(FakeApi(spans), FakeLlm(5), out_dir, now=LATER, seed=seed, reviewed=reviewed)
+        review_up_to(None, out_dir, reviews_path, bad)
+        sample = [r for r in load_reviews(reviews_path).values() if r.random]
+        total += len(sample)
+        failures += sum(not r.good for r in sample)
+    assert total == 800
+    assert failures / total == pytest.approx(true_rate, abs=0.04)
+
+
 def test_known_questions_come_from_all_three_eval_files():
     known = load_known_questions()
     assert len(known) >= 40
@@ -297,11 +370,11 @@ def test_the_command_prints_only_totals(environment, tmp_path, capsys):
     assert command.main(["collect"]) == 0
     out, err = capsys.readouterr()
     for total in (
-        "listed 5, skipped 0, collected 5",
+        "listed 5, skipped 0, collected 4",
         "judged: 2",
         "not judged, no evidence: 1",
         "failed, APIConnectionError: 1",
-        "failed, HTTP 500: 1",
+        "could not be read, HTTP 500: 1",
         str(tmp_path),
     ):
         assert total in out
@@ -361,7 +434,7 @@ def test_the_command_exits_2_at_the_call_limit(environment, tmp_path, capsys):
     out = capsys.readouterr().out
     assert "call limit" in out
     assert "no random group" in out
-    assert len(load_newest(tmp_path).items) == 1
+    assert len(newest_batch(tmp_path).items) == 1
 
 
 def test_the_command_exits_2_after_an_interrupt(environment, tmp_path, capsys):
@@ -370,7 +443,37 @@ def test_the_command_exits_2_after_an_interrupt(environment, tmp_path, capsys):
     out = capsys.readouterr().out
     assert "interrupted" in out
     assert "no random group" in out
-    assert len(load_newest(tmp_path).items) == 1
+    assert len(newest_batch(tmp_path).items) == 1
+
+
+@pytest.mark.parametrize("where", ["listing", "reading"])
+def test_an_interrupt_before_anything_was_judged_speaks_of_no_batch(
+    environment, tmp_path, capsys, where
+):
+    class Stopped(FakeApi):
+        def list_spans(self, *, trace_id=None, **options):
+            if where == "listing" or trace_id is not None:
+                raise KeyboardInterrupt
+            return super().list_spans(trace_id=trace_id, **options)
+
+    environment(Stopped(traces(2)), FakeLlm(5))
+    assert command.main(["collect"]) == 2
+    out = capsys.readouterr().out
+    assert "interrupted" in out
+    assert "no batch saved" in out
+    for wrong in (str(tmp_path), "this batch", "holds", "no traces"):
+        assert wrong not in out
+    assert list(tmp_path.iterdir()) == []
+
+
+def test_the_command_exits_2_when_no_trace_can_be_read(environment, tmp_path, capsys):
+    environment(FakeApi(traces(2), unreadable=["t0", "t1"]), FakeLlm(5))
+    assert command.main(["collect"]) == 2
+    out = capsys.readouterr().out
+    assert "could not be read, HTTP 500: 2" in out
+    assert "no batch saved" in out
+    assert "no traces" not in out
+    assert list(tmp_path.iterdir()) == []
 
 
 def test_no_traces_is_said_and_is_no_failure(environment, capsys):

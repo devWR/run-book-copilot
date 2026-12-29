@@ -17,7 +17,7 @@ class BatchItem(BaseModel):
     trace: FeedbackTrace
     picked: Picked
     triage: TriageVerdict | None
-    # An exception type or an HTTP status. Both fields are None when there was nothing to judge.
+    # An exception type. Both fields are None when there was nothing to judge.
     triage_error: str | None
 
 
@@ -42,18 +42,12 @@ def save(batch: Batch, directory: Path) -> Path:
     return path
 
 
-def load_readable(directory: Path) -> list[Batch]:
-    batches = []
-    for path in directory.glob("batch-*.json"):
+def load_batches(directory: Path) -> tuple[list[Batch], list[str]]:
+    """The batches, and the names of the files that cannot be read."""
+    batches, unreadable = [], []
+    for path in sorted(directory.glob("batch-*.json")):
         try:
             batches.append(Batch.model_validate_json(path.read_text(encoding="utf-8")))
         except (OSError, ValueError):
-            continue
-    return batches
-
-
-def load_newest(directory: Path) -> Batch:
-    paths = sorted(directory.glob("batch-*.json"))
-    if not paths:
-        raise FileNotFoundError(f"no batch in {directory}")
-    return Batch.model_validate_json(paths[-1].read_text(encoding="utf-8"))
+            unreadable.append(path.name)
+    return batches, unreadable

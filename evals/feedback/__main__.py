@@ -36,7 +36,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     commands = parser.add_subparsers(dest="command", required=True)
     collecting = commands.add_parser("collect", help="pick real traces and let the judge look")
     collecting.add_argument("--days", type=_days, default=7, help="how far back to look (1 to 30)")
-    commands.add_parser("review", help="decide about the newest batch, in the terminal")
+    commands.add_parser("review", help="decide about every open trace, in the terminal")
     reporting = commands.add_parser("report", help="write the report of a week")
     reporting.add_argument("--week", type=_week, help="an ISO week, default the current one")
     reporting.add_argument(

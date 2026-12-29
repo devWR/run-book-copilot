@@ -3,10 +3,12 @@
 import json
 from collections.abc import Sequence
 from datetime import UTC, datetime, timedelta
+from pathlib import Path
 from typing import Any
 
 from core.models import SearchHit
 from core.tracing import messages_json
+from evals.feedback.batch import Batch, load_batches
 from evals.langfuse_api import LangfuseError
 from rag.answering import _user_parts
 
@@ -111,6 +113,12 @@ def tool_request(call_id: str, name: str, arguments: str) -> dict[str, Any]:
     function = {"name": name, "arguments": arguments}
     call = {"id": call_id, "type": "function", "function": function}
     return {"role": "assistant", "content": None, "tool_calls": [call]}
+
+
+def newest_batch(directory: Path) -> Batch:
+    batches, unreadable = load_batches(directory)
+    assert unreadable == []
+    return max(batches, key=lambda b: b.created_at)
 
 
 class FakeApi:

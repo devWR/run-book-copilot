@@ -425,6 +425,28 @@ def test_the_newest_feedback_record_of_each_kind_is_used(tmp_path):
     assert load_runs(tmp_path / "missing") == []
 
 
+def test_a_partial_run_does_not_hide_the_results_of_the_other_cases(tmp_path):
+    write_gate(tmp_path, outcome("f001"), outcome("f003"), hour=1)
+    write_gate(tmp_path, outcome("f003", correct=True), hour=2)
+    write_gate(tmp_path, errors=["f004"], hour=3)
+    write_gate(tmp_path, outcome("f004", correct=True), hour=0)
+    write_agent(
+        tmp_path, agent_run("f002"), agent_run("f005"), case_ids=["f002", "f005"], repeats=1
+    )
+    write_agent(tmp_path, agent_run("f005", error="E"), case_ids=["f005"], hour=2)
+    runs = load_runs(tmp_path)
+    shown = [result(chat_cases=[chat_case(i)], runs=runs) for i in ("f001", "f003", "f004")]
+    assert shown == ["failed again", NOT_REPRODUCED, "not finished"]
+    shown = [result(agent_cases=[agent_case(i)], runs=runs) for i in ("f002", "f005")]
+    assert shown == ["failed again, 1 of 1 finished runs failed", "not finished"]
+
+
+def test_the_table_does_not_claim_one_newest_run():
+    text = section(build(chat_cases=[chat_case()]), "New eval cases")
+    assert "| Newest result |" in text
+    assert "the newest result of each case" in text
+
+
 def test_a_gate_run_with_another_prompt_is_not_a_run_of_the_live_one(tmp_path):
     write_gate(tmp_path, outcome(correct=True), hour=3, prompt="worse.md")
     assert load_runs(tmp_path) == []
@@ -491,10 +513,11 @@ def test_failures_without_a_case_are_counted():
         make_review("t3"),
         make_review("t4", case_id="f001"),
         make_review("t5", good=True),
+        make_review("t6", case_declined=True),
     ]
     text = section(build(reviews=reviews), "New eval cases")
     assert "could not become a case, because no known fault was active: 2" in text
-    assert "without a case for another reason: 1" in text
+    assert "without a case, declined ones too: 2" in text
 
 
 HOSTILE = (

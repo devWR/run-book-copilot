@@ -1,14 +1,14 @@
 import json
-from datetime import UTC, date, datetime
+from datetime import UTC, date, datetime, timedelta
 
 import pytest
-from feedback_spans import T0
+from feedback_spans import T0, newest_batch
 
 from evals.agent_cases import load_agent_feedback_cases
 from evals.cases import load_feedback_cases
 from evals.feedback import __main__ as command
 from evals.feedback import review as review_module
-from evals.feedback.batch import Batch, BatchItem, load_newest, save
+from evals.feedback.batch import Batch, BatchItem, save
 from evals.feedback.review import review
 from evals.feedback.reviews import REVIEWS, Review, append_review, load_reviews
 from evals.feedback.select import Picked
@@ -67,6 +67,10 @@ def batch(*items, seed=3):
     )
 
 
+def at(hour, *items, seed=3):
+    return batch(*items, seed=seed).model_copy(update={"created_at": T0.replace(hour=hour)})
+
+
 class Scores:
     """Keeps what is sent, as `LangfuseApi.send_scores` receives it."""
 
@@ -102,7 +106,7 @@ class Desk:
         self.api = Scores()
         self.on_input = lambda prompt: None
 
-    def run(self, batch, *answers):
+    def run(self, batches, *answers):
         left = list(answers)
         self.prompts, self.screen = [], ""
 
@@ -121,7 +125,7 @@ class Desk:
             self.screen += text + "\n"
 
         code = review(
-            batch,
+            [batches] if isinstance(batches, Batch) else batches,
             reviews_path=self.reviews,
             chat_cases_path=self.chat,
             agent_cases_path=self.agent,
@@ -279,7 +283,8 @@ def test_a_trace_in_neither_group_says_so(desk):
 
 def test_a_review_holds_no_text_of_the_trace(desk):
     desk.run(batch(item(random=True)), *FAILED, "n")
-    assert desk.stored == {"t1": make_review(random=True, cause="retrieval", note="my note")}
+    expected = make_review(random=True, cause="retrieval", note="my note", case_declined=True)
+    assert desk.stored == {"t1": expected}
     for text in ("QUESTION", "ANSWER", "EVIDENCE", "QUOTE", "JUDGE"):
         assert text not in desk.reviews.read_text()
 
@@ -319,7 +324,6 @@ def test_a_case_that_was_not_finished_can_still_be_added(desk, stop, typed):
     assert desk.run(items, *CHAT_CASE) == 0
     stored = desk.stored["t1"]
     assert (stored.case_id, stored.cause, stored.note) == ("f001", "retrieval", "my note")
-    assert desk.api.sent == []
     assert desk.run(items) == 0
 
 
@@ -494,7 +498,7 @@ def test_a_question_that_names_the_fault_can_still_be_not_repeatable(desk):
 )
 def test_citations_that_were_not_recorded_are_not_shown_as_none(desk, tmp_path, citations, shown):
     save(batch(item(citations=citations)), tmp_path / "output")
-    desk.run(load_newest(tmp_path / "output"), "y", "")
+    desk.run(newest_batch(tmp_path / "output"), "y", "")
     assert f"Citations:\n  {shown}\n" in desk.screen
 
 
@@ -530,28 +534,59 @@ def test_an_id_of_a_case_that_was_moved_away_is_not_used_again(desk):
     assert desk.stored["t1"].case_id == "f008"
 
 
-def test_failures_that_lost_their_batch_are_counted_in_one_line(desk):
-    for review_ in (
-        make_review("lost1"),
-        make_review("lost2"),
-        make_review("done", case_id="f001"),
-        make_review("counted", not_repeatable=True),
-        make_review("fine", good=True, cause=None),
-    ):
-        append_review(desk.reviews, review_)
-    assert desk.run(batch(item()), *FAILED, "n") == 0
-    [line] = [x for x in desk.screen.splitlines() if "can no longer become" in x]
-    assert line.startswith("2 ")
-    append_review(desk.reviews, make_review("t1", case_id="f002"))
+def test_a_declined_case_is_not_asked_again(desk):
+    desk.run(batch(item()), *FAILED, "n")
+    first, last = desk.reviews.read_text().splitlines()
+    assert json.loads(first)["case_declined"] is False
+    assert json.loads(last)["case_declined"] is True
     assert desk.run(batch(item())) == 0
-    assert "can no longer become" in desk.screen
     assert "nothing left to review" in desk.screen
 
 
-def test_an_open_failure_of_this_batch_is_not_called_lost(desk):
-    append_review(desk.reviews, make_review())
-    desk.run(batch(item()), "n")
-    assert "can no longer become" not in desk.screen
+def test_a_line_that_was_not_confirmed_can_be_written_again(desk):
+    desk.run(batch(item()), *FAILED, *CHAT_CASE[:-1], "n")
+    assert "next review" in desk.screen
+    desk.run(batch(item()), *CHAT_CASE)
+    assert desk.stored["t1"].case_id == "f001"
+
+
+def test_a_review_from_before_the_field_is_still_read(desk):
+    line = json.loads(make_review().model_dump_json())
+    del line["case_declined"]
+    desk.reviews.write_text(json.dumps(line) + "\n")
+    assert desk.stored == {"t1": make_review(case_declined=False)}
+
+
+def test_the_open_rest_of_an_older_batch_comes_first_in_its_own_order(desk):
+    old = at(10, *(item(f"a{n}") for n in range(6)), seed=1)
+    new = at(11, *(item(f"b{n}") for n in range(6)), seed=2)
+    desk.run(old, *["y", ""] * 6)
+    alone = list(desk.stored)
+    desk.reviews.unlink()
+    desk.run(old, *["y", ""] * 2, "q")
+    desk.run([new, old], *["y", ""] * 10)
+    assert list(desk.stored)[:6] == alone
+    assert {i[0] for i in list(desk.stored)[6:]} == {"b"}
+
+
+@pytest.mark.parametrize("swapped", [False, True])
+def test_a_trace_in_two_batches_is_shown_once_with_both_groups(desk, swapped):
+    one = item(flagged=False, random=True, triage=None, triage_error="HTTP 500")
+    two = item(flagged=True, random=False, triage=SUSPECT)
+    old, new = (two, one) if swapped else (one, two)
+    shown = {}
+    desk.on_input = lambda prompt: shown.setdefault("first", desk.screen)
+    desk.run([at(10, old), at(11, new)], "y", "")
+    for hidden in ("flagged", "random", "suspect", "JUDGE", "batch"):
+        assert hidden not in shown["first"]
+    stored = desk.stored["t1"]
+    assert (stored.flagged, stored.random, stored.judge) == (True, True, "suspect")
+    assert "HTTP 500" not in desk.screen
+
+
+def test_the_first_verdict_of_two_is_used(desk):
+    desk.run([at(10, item(triage=OK)), at(11, item(triage=SUSPECT))], "y", "")
+    assert desk.stored["t1"].judge == "ok"
 
 
 def test_the_question_is_repeated_just_before_the_answer(desk):
@@ -642,6 +677,69 @@ def test_a_score_problem_is_one_warning_and_the_review_goes_on(desk, api, text):
     assert "host.example" not in desk.screen
 
 
+def test_scores_that_were_lost_are_sent_again_before_the_first_question(desk):
+    items = batch(item(environment="prod"), item("t2"))
+    desk.api = Scores(LangfuseError("HTTP 500"))
+    desk.run(items, "y", "", "q")
+    [done] = desk.stored
+    desk.api = Scores()
+    at_first_question = []
+    desk.on_input = lambda prompt: at_first_question.append(list(desk.api.sent))
+    desk.run(items, "q")
+    sent = at_first_question[0]
+    assert {(s.trace_id, s.name, s.value) for s in sent} == {
+        (done, "human_ok", 1.0),
+        (done, "judge_ok", 0.0),
+    }
+    assert {s.observation_id for s in sent} == {f"{done}-root"}
+    assert {s.environment for s in sent} == {"prod" if done == "t1" else "dev"}
+
+
+def test_a_score_sent_again_has_the_same_id_and_value(desk):
+    desk.run(batch(item()), *FAILED, "n")
+    first = list(desk.api.sent)
+    desk.api = Scores()
+    assert desk.run(batch(item())) == 0
+    assert desk.api.sent == first
+    assert "nothing left to review" in desk.screen
+
+
+def test_only_recent_reviews_with_a_local_batch_are_sent_again(desk):
+    for name, days in (("t1", 7), ("t2", 8), ("gone", 0)):
+        append_review(desk.reviews, make_review(name, reviewed_on=TODAY - timedelta(days=days)))
+    desk.run(batch(item("t1"), item("t2")), "q")
+    assert {s.trace_id for s in desk.api.sent} == {"t1"}
+
+
+def test_sending_again_uses_few_requests_and_stops_at_the_first_failure(desk):
+    items = [item(f"t{n}") for n in range(60)]
+    for i in items:
+        append_review(desk.reviews, make_review(i.trace.trace_id, case_id="f001"))
+    sizes = []
+
+    class Counted(Scores):
+        def send_scores(self, scores, timeout_s=5.0):
+            sizes.append(len(scores))
+            return super().send_scores(scores, timeout_s)
+
+    desk.api = Counted()
+    desk.run(batch(*items))
+    assert sizes == [100, 20]
+    sizes.clear()
+    desk.api = Counted(RuntimeError(SECRET))
+    assert desk.run(batch(*items)) == 0
+    assert sizes == [100]
+    assert desk.screen.count("warning:") == 1
+    assert "host.example" not in desk.screen
+
+
+def test_an_interrupt_while_sending_again_stops_without_an_error(desk):
+    append_review(desk.reviews, make_review())
+    desk.api = Scores(KeyboardInterrupt())
+    assert desk.run(batch(item())) == 0
+    assert "stopped" in desk.screen
+
+
 # The command
 
 
@@ -661,14 +759,14 @@ def type_answers(monkeypatch, *answers):
     monkeypatch.setattr("builtins.input", lambda prompt: next(left))
 
 
-def test_the_command_reviews_the_newest_batch_without_langfuse(
+def test_the_command_reviews_every_batch_oldest_first_without_langfuse(
     environment, monkeypatch, capsys, desk
 ):
-    save(batch(item("old")), environment)
-    save(batch(item("new")).model_copy(update={"created_at": T0.replace(hour=11)}), environment)
-    type_answers(monkeypatch, "y", "")
+    save(at(11, item("new")), environment)
+    save(at(10, item("old")), environment)
+    type_answers(monkeypatch, "y", "", "y", "")
     assert command.main(["review"]) == 0
-    assert list(desk.stored) == ["new"]
+    assert list(desk.stored) == ["old", "new"]
     assert capsys.readouterr().out.count("warning:") == 1
 
 
@@ -677,13 +775,21 @@ def test_no_batch_exits_2(environment, capsys):
     assert "no batch" in capsys.readouterr().out
 
 
-def test_a_batch_that_cannot_be_read_is_named_by_type_only(environment, capsys):
+@pytest.mark.parametrize("others", [0, 1])
+def test_a_batch_that_cannot_be_read_is_skipped_and_only_its_file_is_named(
+    environment, monkeypatch, capsys, desk, others
+):
     environment.mkdir()
     (environment / "batch-1.json").write_text('{"items": "SECRET TEXT"}')
-    assert command.main(["review"]) == 2
+    for _ in range(others):
+        save(batch(item()), environment)
+    type_answers(monkeypatch, "y", "")
+    assert command.main(["review"]) == (0 if others else 2)
     out = capsys.readouterr().out
-    assert "ValidationError" in out
+    assert len([line for line in out.splitlines() if "batch-1.json" in line]) == 1
     assert "SECRET TEXT" not in out
+    assert "no batch yet" not in out
+    assert len(desk.stored) == others
 
 
 def test_a_langfuse_setup_error_does_not_stop_the_review(environment, monkeypatch, capsys):

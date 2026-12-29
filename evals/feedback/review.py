@@ -9,8 +9,8 @@ import os
 import random
 import re
 import uuid
-from collections.abc import Callable, Mapping, Set
-from datetime import UTC, date, datetime
+from collections.abc import Callable, Mapping, Sequence, Set
+from datetime import UTC, date, datetime, timedelta
 from pathlib import Path
 from typing import Any
 
@@ -21,7 +21,7 @@ from demo_system.ground_truth import load_faults
 from evals import agent_cases, cases
 from evals.agent_cases import AgentCase, load_agent_feedback_cases, names_fault
 from evals.cases import EvalCase, load_feedback_cases
-from evals.feedback.batch import Batch, BatchItem, load_newest
+from evals.feedback.batch import Batch, BatchItem, load_batches
 from evals.feedback.collect import OUTPUT_DIR
 from evals.feedback.reviews import (
     REVIEWS,
@@ -33,6 +33,7 @@ from evals.feedback.reviews import (
     json_line,
     load_reviews,
 )
+from evals.feedback.select import Picked
 from evals.langfuse_api import LangfuseApi, Score
 
 CHAT_CASES = cases.FEEDBACK_DATASET
@@ -59,6 +60,9 @@ _TYPES = {
 }
 _MAX_SIMILAR = 10
 _CASE_ID = re.compile(r"f([0-9]+)")
+# Long enough for a weekly review, and it keeps the first question fast.
+_SEND_AGAIN = timedelta(days=7)
+_MAX_SCORES_PER_REQUEST = 100
 _SCORE_NAMESPACE = uuid.UUID("5b0c7f0e-3a53-4c1c-9a53-0d6a3f1f6c2e")
 
 
@@ -115,7 +119,7 @@ class _Terminal:
 
 
 def review(
-    batch: Batch,
+    batches: Sequence[Batch],
     *,
     reviews_path: Path,
     chat_cases_path: Path,
@@ -136,17 +140,21 @@ def review(
         # The loaders name the file and the line. A new case would not make the file readable.
         terminal.say(f"review not run: {exc}")
         return 2
-    here = {i.trace.trace_id for i in batch.items}
-    lost = sum(_is_open(r) for trace_id, r in stored.items() if trace_id not in here)
-    if lost:
-        terminal.say(f"{lost} failure(s) of earlier batches can no longer become cases here.")
-    pending = [i for i in _order(batch) if _is_open(stored.get(i.trace.trace_id))]
-    if not pending:
-        terminal.say("nothing left to review")
-        return 0
-    scores = _Scores(terminal, api)
-    terminal.say(f"{len(pending)} to review. Enter q at any prompt to stop.")
+    items = _queue(batches)
+    pending = [i for i in items if _is_open(stored.get(i.trace.trace_id))]
+    recent = [
+        (i, r)
+        for i in items
+        if (r := stored.get(i.trace.trace_id)) and today - r.reviewed_on <= _SEND_AGAIN
+    ]
     try:
+        scores = _Scores(terminal, api) if pending or recent else None
+        if scores is not None:
+            scores.send_again(recent)
+        if scores is None or not pending:
+            terminal.say("nothing left to review")
+            return 0
+        terminal.say(f"{len(pending)} to review. Enter q at any prompt to stop.")
         for number, item in enumerate(pending, 1):
             terminal.say(f"\n===== {number} of {len(pending)} =====\n")
             terminal.say(_screen(item))
@@ -168,6 +176,30 @@ def review(
     return 0
 
 
+def _queue(batches: Sequence[Batch]) -> list[BatchItem]:
+    """Every trace once, the oldest batch first."""
+    queue: dict[str, BatchItem] = {}
+    for batch in sorted(batches, key=lambda b: b.created_at):
+        for item in _order(batch):
+            seen = queue.get(item.trace.trace_id)
+            queue[item.trace.trace_id] = item if seen is None else _merge(seen, item)
+    return list(queue.values())
+
+
+def _merge(first: BatchItem, second: BatchItem) -> BatchItem:
+    # A trace drawn at random before a review took the failures out has to stay in the rate, also
+    # when a later batch holds it only as flagged.
+    picked = Picked(
+        trace_id=first.picked.trace_id,
+        flagged=first.picked.flagged or second.picked.flagged,
+        random=first.picked.random or second.picked.random,
+    )
+    judged = second if first.triage is None and second.triage is not None else first
+    return first.model_copy(
+        update={"picked": picked, "triage": judged.triage, "triage_error": judged.triage_error}
+    )
+
+
 def _order(batch: Batch) -> list[BatchItem]:
     # The batch lists the flagged traces first, which would give the group away.
     items = list(batch.items)
@@ -178,7 +210,7 @@ def _order(batch: Batch) -> list[BatchItem]:
 def _is_open(stored: Review | None) -> bool:
     if stored is None:
         return True
-    return not (stored.good or stored.case_id or stored.not_repeatable)
+    return not (stored.good or stored.case_id or stored.not_repeatable or stored.case_declined)
 
 
 def _screen(item: BatchItem) -> str:
@@ -289,9 +321,9 @@ class _CaseWriter:
                 return {"case_id": case.id}
         if not trace.question.strip():
             self._terminal.say("The trace has no question, so it cannot become an eval case.")
-            return {}
+            return {"case_declined": True}
         if not self._terminal.choose("Make it an eval case? [y/n]: ", _YES_NO):
-            return {}
+            return {"case_declined": True}
         fields = self._chat(item, decided) if trace.source == "chat" else self._agent(item)
         if fields is None:
             self._terminal.say("Without a known fault the runner cannot repeat it. Counted only.")
@@ -318,7 +350,7 @@ class _CaseWriter:
             "should it be written? [y/n]: ",
             _YES_NO,
         ):
-            self._terminal.say("No case written.")
+            self._terminal.say("No case written. The next review asks again.")
             return {}
         append_line(self._chat_path if trace.source == "chat" else self._agent_path, line)
         self._terminal.say(f"Case {case_id} written.")
@@ -400,13 +432,21 @@ class _Scores:
             self._warn("Langfuse is not set up")
 
     def send(self, item: BatchItem, decided: Review) -> None:
-        if self._api is None:
-            return
+        self._post(self._of(item, decided))
+
+    def send_again(self, reviewed: Sequence[tuple[BatchItem, Review]]) -> None:
+        """An earlier send can have failed, and nothing records that."""
+        scores = [score for item, decided in reviewed for score in self._of(item, decided)]
+        for start in range(0, len(scores), _MAX_SCORES_PER_REQUEST):
+            if not self._post(scores[start : start + _MAX_SCORES_PER_REQUEST]):
+                return
+
+    def _of(self, item: BatchItem, decided: Review) -> list[Score]:
         values = {"human_ok": float(decided.good)}
         if decided.judge is not None:
             values["judge_ok"] = float(decided.judge == "ok")
         trace = item.trace
-        scores = [
+        return [
             Score(
                 # The same id each time, so that a repeated review replaces its score.
                 str(uuid.uuid5(_SCORE_NAMESPACE, f"{trace.trace_id}\0{name}")),
@@ -418,13 +458,18 @@ class _Scores:
             )
             for name, value in values.items()
         ]
+
+    def _post(self, scores: Sequence[Score]) -> bool:
+        if self._api is None:
+            return False
         try:
             rejected = self._api.send_scores(scores)
         except Exception as exc:
             self._warn(type(exc).__name__)
-            return
+            return False
         if rejected:
             self._warn("Langfuse rejected a score")
+        return True
 
     def _warn(self, reason: str) -> None:
         if not self._warned:
@@ -446,14 +491,12 @@ def _today() -> date:
 
 
 def main() -> int:
-    try:
-        batch = load_newest(OUTPUT_DIR)
-    except FileNotFoundError:
-        print("review not run: no batch yet, run `collect` first")
-        return 2
-    except (OSError, ValueError) as exc:
-        # The text of a validation error can hold the text of a trace.
-        print(f"review not run: the newest batch cannot be read, {type(exc).__name__}")
+    batches, unreadable = load_batches(OUTPUT_DIR)
+    for name in unreadable:
+        print(f"skipped a batch that cannot be read: {name}")
+    if not batches:
+        reason = "no batch can be read" if unreadable else "no batch yet, run `collect` first"
+        print(f"review not run: {reason}")
         return 2
     try:
         corpus_dir = load_settings().ingestion.corpus_dir
@@ -463,7 +506,7 @@ def main() -> int:
     api = _langfuse()
     try:
         return review(
-            batch,
+            batches,
             reviews_path=REVIEWS,
             chat_cases_path=CHAT_CASES,
             agent_cases_path=AGENT_CASES,

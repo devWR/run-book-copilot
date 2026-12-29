@@ -4,6 +4,7 @@ import os
 import random
 from collections import Counter
 from collections.abc import Sequence, Set
+from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
@@ -18,7 +19,7 @@ from core.tracing import TracingConfigError
 from evals import m1_check
 from evals.agent_cases import load_agent_cases
 from evals.cases import load_cases
-from evals.feedback.batch import Batch, BatchItem, load_readable, save
+from evals.feedback.batch import Batch, BatchItem, load_batches, save
 from evals.feedback.reviews import REVIEWS, load_reviews
 from evals.feedback.select import candidates, pick
 from evals.feedback.traces import ROOT_NAMES, FeedbackTrace, rebuild, roots
@@ -30,6 +31,13 @@ OUTPUT_DIR = Path(__file__).parents[1] / "output" / "feedback"
 # Far longer than any run may take, and it keeps the query small.
 _LONGEST_TRACE = timedelta(hours=1)
 _NO_RANDOM_GROUP = "this batch has no random group, so it does not count in the failure rate"
+
+
+@dataclass(frozen=True)
+class Collected:
+    batch: Batch
+    unread: Counter[str]  # by error, the traces that are left out of the batch
+    stopped: str | None  # why it is cut short
 
 
 def collect(
@@ -44,11 +52,8 @@ def collect(
     known_questions: Set[str],
     out_dir: Path,
     now: datetime,
-) -> tuple[Batch, bool]:
-    """Returns the batch, and False if the call limit stopped it. An empty batch is not saved.
-
-    An interrupt is raised again after the batch is saved.
-    """
+) -> Collected:
+    """An empty batch is not saved. After an interrupt, what was collected before it is."""
     start = now - timedelta(days=days)
     spans = [s for name in ROOT_NAMES for s in api.list_spans(start=start, end=now, name=name)]
     listed = [t for t in roots(spans) if t.environment != EVAL_ENVIRONMENT]
@@ -58,7 +63,8 @@ def collect(
     if random_after is not None and random_after <= start:
         random_after = None
     items: list[BatchItem] = []
-    finished, interrupted = True, False
+    unread: Counter[str] = Counter()
+    stopped = None
     for picked in pick(
         listed,
         reviewed=reviewed,
@@ -72,22 +78,29 @@ def collect(
         verdict, error = None, None
         try:
             trace = _read(api, trace)
+        except KeyboardInterrupt:
+            stopped = "interrupted"
+            break
+        except Exception as exc:
+            # Without its evidence a person could take a good answer for an unsupported one. The
+            # text of a LangfuseError is safe, and it holds the status.
+            unread[str(exc) if isinstance(exc, LangfuseError) else type(exc).__name__] += 1
+            continue
+        try:
             # The judge compares the answer with the evidence, so it needs both.
             if trace.question and trace.answer and trace.evidence:
                 verdict = triage(trace, llm, prompt)
         except CallLimitExceeded:
-            finished = False
+            stopped = "stopped at the call limit"
             break
         except KeyboardInterrupt:
-            interrupted = True
+            stopped = "interrupted"
             break
-        except LangfuseError as exc:
-            error = str(exc)
         except Exception as exc:
             # Whatever one trace does, the verdicts before it are already paid for.
             error = type(exc).__name__
         items.append(BatchItem(trace=trace, picked=picked, triage=verdict, triage_error=error))
-    if interrupted or not finished:
+    if stopped:
         # The flagged traces come first, so the ones that a stop leaves out are the good ones.
         items = [
             i.model_copy(update={"picked": i.picked.model_copy(update={"random": False})})
@@ -105,11 +118,8 @@ def collect(
         items=tuple(items),
     )
     if items:
-        # `review` opens the newest file. An empty one would hide a batch that still waits.
         save(batch, out_dir)
-    if interrupted:
-        raise KeyboardInterrupt
-    return batch, finished
+    return Collected(batch, unread, stopped)
 
 
 def _last_reviewed_collect(
@@ -117,7 +127,7 @@ def _last_reviewed_collect(
 ) -> datetime | None:
     collected = [
         b.created_at
-        for b in load_readable(out_dir)
+        for b in load_batches(out_dir)[0]
         if any(i.trace.trace_id in reviewed for i in b.items)
     ]
     # Batches stay on one machine and can be deleted. The reviews are in git.
@@ -174,7 +184,7 @@ def main(days: int) -> int:
             # The text can hold part of the endpoint.
             print(f"collect not run: judge setup failed with {type(exc).__name__}")
             return 2
-        batch, finished = collect(
+        result = collect(
             api,
             judge,
             load_triage_prompt(),
@@ -190,28 +200,37 @@ def main(days: int) -> int:
         print(f"collect not run: {exc}")
         return 2
     except KeyboardInterrupt:
-        print(f"interrupted: anything judged before is saved in {OUTPUT_DIR}")
-        print(_NO_RANDOM_GROUP)
+        print("interrupted: no batch saved")
         return 2
     finally:
         api.close()
-    _print_summary(batch)
-    if not finished:
-        print("stopped at the call limit: the batch holds only what was judged before it")
-        print(_NO_RANDOM_GROUP)
-        return 2
-    return 0
+    _print_summary(result)
+    if result.batch.items:
+        print(f"batch saved in {OUTPUT_DIR}")
+        if result.stopped:
+            print(f"{result.stopped}: the batch holds only what was collected before it")
+            print(_NO_RANDOM_GROUP)
+    elif result.stopped:
+        print(f"{result.stopped}: no batch saved")
+    elif result.unread:
+        print("no batch saved: no trace could be read")
+    else:
+        print("no traces to review")
+        return 0
+    return 2 if result.stopped or not result.batch.items else 0
 
 
-def _print_summary(batch: Batch) -> None:
+def _print_summary(result: Collected) -> None:
     """Totals only. `review` shows the trace ids, so a line per trace would give the judge's
     verdict and the group away before the person has answered."""
+    batch = result.batch
     print(f"listed {batch.listed}, skipped {batch.skipped}, collected {len(batch.items)}")
     if batch.random_after is not None:
         after = batch.random_after.astimezone(UTC)
         print(f"random group: only traces that started after {after:%Y-%m-%d %H:%M:%S} UTC")
+    for error, count in sorted(result.unread.items()):
+        print(f"could not be read, {error}: {count}")
     if not batch.items:
-        print("no traces to review")
         return
     errors = Counter(i.triage_error for i in batch.items if i.triage_error)
     judged = sum(i.triage is not None for i in batch.items)
@@ -219,4 +238,3 @@ def _print_summary(batch: Batch) -> None:
     print(f"not judged, no evidence: {len(batch.items) - judged - errors.total()}")
     for error, count in sorted(errors.items()):
         print(f"failed, {error}: {count}")
-    print(f"batch saved in {OUTPUT_DIR}")

@@ -36,6 +36,7 @@ class Review(BaseModel):
     note: str
     case_id: str | None
     not_repeatable: bool
+    case_declined: bool = False
 
     @model_validator(mode="after")
     def _only_a_failure_has_a_cause(self) -> Self:
