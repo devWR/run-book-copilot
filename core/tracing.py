@@ -13,6 +13,7 @@ import uuid
 from collections.abc import Iterator, Mapping, Sequence
 from contextlib import contextmanager
 from contextvars import ContextVar
+from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Literal
 from urllib.parse import unquote, urlsplit
@@ -28,8 +29,16 @@ from opentelemetry.sdk.trace.export import (
     SpanExporter,
     SpanExportResult,
 )
+from opentelemetry.sdk.trace.id_generator import RandomIdGenerator
 from opentelemetry.sdk.trace.sampling import ALWAYS_OFF, ALWAYS_ON, ParentBased
-from opentelemetry.trace import Span, Status, StatusCode
+from opentelemetry.trace import (
+    NonRecordingSpan,
+    Span,
+    SpanContext,
+    Status,
+    StatusCode,
+    TraceFlags,
+)
 
 ObservationType = Literal[
     "span", "generation", "embedding", "agent", "chain", "tool", "retriever", "guardrail"
@@ -43,6 +52,24 @@ _ENVIRONMENT = "DEPLOYMENT_ENVIRONMENT"
 _VERSION = "SERVICE_VERSION"
 
 _SESSION_ID = "session.id"
+_TRACE_NAME = "langfuse.trace.name"
+_EXPERIMENT_ID = "langfuse.experiment.id"
+_EXPERIMENT_NAME = "langfuse.experiment.name"
+_DATASET_ID = "langfuse.experiment.dataset.id"
+_ITEM_ID = "langfuse.experiment.item.id"
+_ROOT_OBSERVATION_ID = "langfuse.experiment.item.root_observation_id"
+_EXPECTED_OUTPUT = "langfuse.experiment.item.expected_output"
+_ITEM_METADATA = "langfuse.experiment.item.metadata."
+# A fixed list, so baggage from a caller cannot put arbitrary attributes on our spans.
+_COPIED_BAGGAGE = (
+    _SESSION_ID,
+    _TRACE_NAME,
+    _EXPERIMENT_ID,
+    _EXPERIMENT_NAME,
+    _DATASET_ID,
+    _ITEM_ID,
+    _ROOT_OBSERVATION_ID,
+)
 _OBSERVATION_TYPE = "langfuse.observation.type"
 INPUT_MESSAGES = "gen_ai.input.messages"
 OUTPUT_MESSAGES = "gen_ai.output.messages"
@@ -54,10 +81,24 @@ _GIT_TIMEOUT_S = 1.0
 _log = logging.getLogger(__name__)
 _provider: TracerProvider | None = None
 _run_tokens: ContextVar[dict[str, int] | None] = ContextVar("run_tokens", default=None)
+_current_item: ContextVar["ExperimentItem | None"] = ContextVar("experiment_item", default=None)
 
 
-class _ConfigError(Exception):
+class TracingConfigError(Exception):
     """Its text is logged, so it names the variable and never contains the value."""
+
+
+@dataclass
+class ExperimentItem:
+    """One dataset item of an experiment run. The next question traced for it gets its values."""
+
+    experiment_id: str
+    experiment_name: str
+    dataset_id: str
+    item_id: str
+    expected_output: str | None = None
+    metadata: Mapping[str, str] = field(default_factory=dict)
+    trace_id: str | None = None
 
 
 def configure_tracing(
@@ -83,7 +124,7 @@ def configure_tracing(
         return False
     try:
         provider = _build_provider(service_name, env, trace_roots, exporter)
-    except _ConfigError as exc:
+    except TracingConfigError as exc:
         _log.warning("tracing is off: %s", exc)
         return False
     except Exception as exc:
@@ -124,21 +165,70 @@ def span(
 
 
 @contextmanager
+def experiment_item(item: ExperimentItem) -> Iterator[ExperimentItem]:
+    token = _current_item.set(item)
+    try:
+        yield item
+    finally:
+        _current_item.reset(token)
+
+
+@contextmanager
+def untraced() -> Iterator[None]:
+    """Spans opened inside, also in worker threads, are not recorded."""
+    if _provider is None:
+        yield
+        return
+    # The ids must be valid, or the parent-based sampler treats the next span as a new root.
+    ids = RandomIdGenerator()
+    unsampled = SpanContext(ids.generate_trace_id(), ids.generate_span_id(), False, TraceFlags(0))
+    token = context.attach(trace.set_span_in_context(NonRecordingSpan(unsampled), Context()))
+    try:
+        yield
+    finally:
+        context.detach(token)
+
+
+@contextmanager
 def question_span(name: str, kind: ObservationType, question: str) -> Iterator[Span]:
     """The root span of one question, with a new session id and its own token totals."""
     if _provider is None:
         yield trace.INVALID_SPAN
         return
+    item = _current_item.get()
     totals: dict[str, int] = {}
     totals_token = _run_tokens.set(totals)
-    # An empty context makes a new trace. Baggage carries the session id to the MCP servers.
-    context_token = context.attach(baggage.set_baggage(_SESSION_ID, uuid.uuid4().hex, Context()))
+    # An empty context makes a new trace. Baggage carries the values to the MCP servers.
+    values = {_SESSION_ID: uuid.uuid4().hex, _TRACE_NAME: name}
+    if item is not None:
+        values |= {
+            _EXPERIMENT_ID: item.experiment_id,
+            _EXPERIMENT_NAME: item.experiment_name,
+            _DATASET_ID: item.dataset_id,
+            _ITEM_ID: item.item_id,
+        }
+    fresh = Context()
+    for key, value in values.items():
+        fresh = baggage.set_baggage(key, value, fresh)
+    context_token = context.attach(fresh)
     try:
         messages = messages_json([{"role": "user", "content": question}])
         with span(name, kind, {INPUT_MESSAGES: messages}) as root:
+            root_context = root.get_span_context()
+            baggage_token = None
+            if item is not None:
+                item.trace_id = trace.format_trace_id(root_context.trace_id)
+                root_id = trace.format_span_id(root_context.span_id)
+                root.set_attribute(_ROOT_OBSERVATION_ID, root_id)
+                if item.expected_output is not None:
+                    root.set_attribute(_EXPECTED_OUTPUT, json.dumps(item.expected_output))
+                root.set_attributes({_ITEM_METADATA + k: v for k, v in item.metadata.items()})
+                baggage_token = context.attach(baggage.set_baggage(_ROOT_OBSERVATION_ID, root_id))
             try:
                 yield root
             finally:
+                if baggage_token is not None:
+                    context.detach(baggage_token)
                 root.set_attributes({TOKENS_PREFIX + k: v for k, v in totals.items()})
     finally:
         context.detach(context_token)
@@ -227,13 +317,12 @@ def _build_provider(
 ) -> TracerProvider:
     environment = env.get(_ENVIRONMENT) or "dev"
     if not re.fullmatch(r"[a-z0-9_-]{1,40}", environment):
-        raise _ConfigError(
+        raise TracingConfigError(
             f"{_ENVIRONMENT} needs 1 to 40 lowercase letters, digits, hyphens or underscores"
         )
     if exporter is None:
-        _check_endpoint(env[_ENDPOINT])
-        headers = _parse_headers(env.get(_HEADERS, ""))
-    version = env.get(_VERSION) or _git_version(Path(__file__).parent)
+        endpoint, headers = otlp_target(env)
+    version = service_version(env)
     provider = TracerProvider(
         sampler=ParentBased(ALWAYS_ON if trace_roots else ALWAYS_OFF),
         resource=Resource.create(
@@ -248,11 +337,24 @@ def _build_provider(
     )
     provider.add_span_processor(_CommonAttributes(version, environment))
     if exporter is None:
-        otlp = _CleanTextExporter(_otlp_exporter(env[_ENDPOINT], headers))
+        otlp = _CleanTextExporter(_otlp_exporter(endpoint, headers))
         provider.add_span_processor(BatchSpanProcessor(otlp, schedule_delay_millis=_BATCH_DELAY_MS))
     else:
         provider.add_span_processor(SimpleSpanProcessor(_CleanTextExporter(exporter)))
     return provider
+
+
+def service_version(env: Mapping[str, str]) -> str:
+    return env.get(_VERSION) or _git_version(Path(__file__).parent)
+
+
+def otlp_target(env: Mapping[str, str]) -> tuple[str, dict[str, str]]:
+    """The checked endpoint and headers. Raises TracingConfigError, which never shows a value."""
+    endpoint = env.get(_ENDPOINT)
+    if not endpoint:
+        raise TracingConfigError(f"{_ENDPOINT} is not set")
+    _check_endpoint(endpoint)
+    return endpoint, _parse_headers(env.get(_HEADERS, ""))
 
 
 def _check_endpoint(endpoint: str) -> None:
@@ -273,7 +375,7 @@ def _check_endpoint(endpoint: str) -> None:
             and re.fullmatch(r"[\x21-\x5b\x5d-\x7e]+", endpoint)
         )
     if not valid:
-        raise _ConfigError(f"{_ENDPOINT} is not a valid http or https URL")
+        raise TracingConfigError(f"{_ENDPOINT} is not a valid http or https URL")
 
 
 def _parse_headers(text: str) -> dict[str, str]:
@@ -285,10 +387,10 @@ def _parse_headers(text: str) -> dict[str, str]:
         if not re.fullmatch(r"[A-Za-z0-9!#$%&'*+.^_`|~-]+", name) or not re.fullmatch(
             r"[\x21-\x7e]([\x20-\x7e]*[\x21-\x7e])?", value
         ):
-            raise _ConfigError(f"{_HEADERS} is not a list of name=value pairs")
+            raise TracingConfigError(f"{_HEADERS} is not a list of name=value pairs")
         # A copied .env template must not start sending questions with a made-up key.
         if re.search(r"<[^<>]*>", value):
-            raise _ConfigError(f"{_HEADERS} still has a <placeholder> from the template")
+            raise TracingConfigError(f"{_HEADERS} still has a <placeholder> from the template")
         headers[name] = value
     return headers
 
@@ -345,14 +447,14 @@ class _CommonAttributes(SpanProcessor):
 
     def on_start(self, span: Span, parent_context: Context | None = None) -> None:
         span.set_attributes(self._attributes)
-        session_id = baggage.get_baggage(_SESSION_ID, parent_context)
-        if session_id is None:
-            # The mcp package makes its server span current, but not the baggage it received.
-            parent = trace.get_current_span(parent_context)
-            if isinstance(parent, ReadableSpan):
-                session_id = parent.attributes.get(_SESSION_ID)
-        if session_id is not None:
-            span.set_attribute(_SESSION_ID, str(session_id))
+        # The mcp package makes its server span current, but not the baggage it received.
+        parent = trace.get_current_span(parent_context)
+        for name in _COPIED_BAGGAGE:
+            value = baggage.get_baggage(name, parent_context)
+            if value is None and isinstance(parent, ReadableSpan):
+                value = parent.attributes.get(name)
+            if value is not None:
+                span.set_attribute(name, str(value))
 
 
 class _CleanTextExporter(SpanExporter):

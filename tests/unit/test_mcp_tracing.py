@@ -13,9 +13,17 @@ from otlp_collector import Collector, ReceivedSpan
 
 from agent.mcp_client import open_toolbox
 from core.settings import McpServerSettings, load_settings
-from core.tracing import configure_tracing, question_span
+from core.tracing import ExperimentItem, configure_tracing, experiment_item, question_span
 
 SECRET = "sk-lf-very-secret"
+ITEM = ExperimentItem("exp-1", "run", "ds-1", "item-1")
+EXPERIMENT_NAMES = (
+    "langfuse.experiment.id",
+    "langfuse.experiment.name",
+    "langfuse.experiment.dataset.id",
+    "langfuse.experiment.item.id",
+    "langfuse.experiment.item.root_observation_id",
+)
 # These children reach only loopback stubs, so a proxy of the machine must not get their requests.
 NO_PROXY = {"NO_PROXY": "127.0.0.1"}
 
@@ -45,7 +53,10 @@ def configured_servers(backends: StubBackends, env: dict[str, str]) -> list[McpS
 
 
 def check_trace(
-    received: list[ReceivedSpan], client: InMemorySpanExporter, expected: dict[str, tuple[str, str]]
+    received: list[ReceivedSpan],
+    client: InMemorySpanExporter,
+    expected: dict[str, tuple[str, str]],
+    item: ExperimentItem | None = None,
 ) -> None:
     """`expected` maps each server span to its service and its parent span."""
     assert {s.name: s.service for s in received} == {k: v[0] for k, v in expected.items()}
@@ -60,6 +71,15 @@ def check_trace(
         assert s.attributes["session.id"] == root.attributes["session.id"]
         assert s.attributes["langfuse.version"] == "v-test"
         assert s.attributes["deployment.environment.name"] == "test"
+        assert s.attributes["langfuse.trace.name"] == "invoke_agent"
+        if item is not None:
+            assert [s.attributes[n] for n in EXPERIMENT_NAMES] == [
+                item.experiment_id,
+                item.experiment_name,
+                item.dataset_id,
+                item.item_id,
+                f"{root.context.span_id:016x}",
+            ]
 
 
 def test_stdio_servers_trace_only_calls_from_a_traced_client(
@@ -76,7 +96,7 @@ def test_stdio_servers_trace_only_calls_from_a_traced_client(
                 assert (await box.call("search_runbooks", {"query": "x"})).is_error
 
                 assert configure_tracing("agent", {}, exporter=client)
-                with question_span("invoke_agent", "agent", "why?"):
+                with experiment_item(ITEM), question_span("invoke_agent", "agent", "why?"):
                     for tool, query in [
                         ("query_metrics", "up"),
                         ("search_logs", '{a="b"}'),
@@ -103,6 +123,7 @@ def test_stdio_servers_trace_only_calls_from_a_traced_client(
             "tools/call search_runbooks": (runbook, "MCP send tools/call search_runbooks"),
             embeddings: (runbook, "tools/call search_runbooks"),
         },
+        ITEM,
     )
     assert {headers["authorization"] for _, headers, _ in collector.requests} == {
         f"Bearer {SECRET}"
