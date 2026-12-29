@@ -7,16 +7,14 @@ import socket
 import subprocess
 import threading
 import time
-from collections.abc import Iterator
-from http.server import BaseHTTPRequestHandler, HTTPServer
 from pathlib import Path
 
 import pytest
 from opentelemetry import baggage, trace
 from opentelemetry.context import Context
-from opentelemetry.proto.collector.trace.v1.trace_service_pb2 import ExportTraceServiceRequest
 from opentelemetry.sdk.trace.export.in_memory_span_exporter import InMemorySpanExporter
 from opentelemetry.trace import StatusCode
+from otlp_collector import Collector
 
 from core import tracing
 from core.tracing import (
@@ -44,40 +42,6 @@ def finished(exporter: InMemorySpanExporter) -> dict:
 
 def exporter_threads() -> list[str]:
     return [t.name for t in threading.enumerate() if t.name.startswith("OtelBatch")]
-
-
-class Collector:
-    def __init__(self) -> None:
-        self.requests: list[tuple[str, dict[str, str], ExportTraceServiceRequest]] = []
-        collector = self
-
-        class Handler(BaseHTTPRequestHandler):
-            def do_POST(self) -> None:
-                body = self.rfile.read(int(self.headers["Content-Length"]))
-                message = ExportTraceServiceRequest.FromString(body)
-                headers = {k.lower(): v for k, v in self.headers.items()}
-                collector.requests.append((self.path, headers, message))
-                self.send_response(200)
-                self.end_headers()
-
-            def log_message(self, *args: object) -> None:
-                pass
-
-        self.server = HTTPServer(("127.0.0.1", 0), Handler)
-        self.url = f"http://127.0.0.1:{self.server.server_port}/v1/traces"
-
-
-@pytest.fixture
-def collector(monkeypatch: pytest.MonkeyPatch) -> Iterator[Collector]:
-    monkeypatch.setenv("NO_PROXY", "127.0.0.1")
-    collector = Collector()
-    # The default poll interval would make every shutdown wait half a second.
-    thread = threading.Thread(target=collector.server.serve_forever, args=(0.01,), daemon=True)
-    thread.start()
-    yield collector
-    collector.server.shutdown()
-    collector.server.server_close()
-    thread.join()
 
 
 # Turning tracing on

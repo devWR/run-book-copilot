@@ -89,12 +89,24 @@ forward_env = [
     "AZURE_SEARCH_ENDPOINT",
     "AZURE_SEARCH_API_KEY",
 ]
+forward_env_optional = [
+    "OTEL_EXPORTER_OTLP_TRACES_ENDPOINT",
+    "OTEL_EXPORTER_OTLP_TRACES_HEADERS",
+    "DEPLOYMENT_ENVIRONMENT",
+    "SERVICE_VERSION",
+]
 
 [[mcp_servers]]
 name = "telemetry"
 transport = "stdio"
 command = "python"
 args = ["-m", "mcp_servers.telemetry"]
+forward_env_optional = [
+    "OTEL_EXPORTER_OTLP_TRACES_ENDPOINT",
+    "OTEL_EXPORTER_OTLP_TRACES_HEADERS",
+    "DEPLOYMENT_ENVIRONMENT",
+    "SERVICE_VERSION",
+]
 
 [mcp_servers.env]
 TELEMETRY_PROMETHEUS_URL = "http://127.0.0.1:9090"

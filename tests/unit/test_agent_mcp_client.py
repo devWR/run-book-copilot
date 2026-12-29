@@ -31,6 +31,12 @@ def test_stdio_child_gets_only_listed_variables():
     assert params.env == {"PATH": "/bin", "LITERAL": "1", "WANTED": "w"}
 
 
+def test_optional_variables_are_passed_on_only_when_set():
+    server = stdio(forward_env_optional=("PRESENT", "EMPTY", "MISSING"))
+    params = stdio_params(server, {"PRESENT": "p", "EMPTY": "", "OTHER": "nope"})
+    assert params.env == {"PRESENT": "p"}
+
+
 def test_bearer_without_token_variable_names_it():
     server = McpServerSettings(
         name="my-server", transport="http", url="http://x/mcp", auth="bearer"
@@ -98,6 +104,21 @@ def test_repo_servers_start_from_a_plain_shell_environment(full_env):
     plain = {"PATH": "/usr/bin", **full_env}
     for server in settings.mcp_servers:
         assert stdio_params(server, plain).cwd == str(ROOT)
+
+
+def test_repo_servers_get_the_tracing_variables_when_set(full_env):
+    from core.settings import load_settings
+
+    tracing = {
+        "OTEL_EXPORTER_OTLP_TRACES_ENDPOINT": "http://127.0.0.1:9/v1/traces",
+        "OTEL_EXPORTER_OTLP_TRACES_HEADERS": "x-a=1",
+        "DEPLOYMENT_ENVIRONMENT": "test",
+        "SERVICE_VERSION": "v1",
+    }
+    settings = load_settings(Path("config/settings.toml"), full_env)
+    assert len(settings.mcp_servers) == 2
+    for server in settings.mcp_servers:
+        assert tracing.items() <= stdio_params(server, {**full_env, **tracing}).env.items()
 
 
 def test_refused_http_connection_is_a_plain_error_naming_the_server():

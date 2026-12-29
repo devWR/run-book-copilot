@@ -4,6 +4,7 @@ from typing import Any, Literal
 
 import httpx
 
+from core.tracing import span
 from mcp_servers.telemetry.summarise import one_line
 
 Backend = Literal["prometheus", "loki", "tempo"]
@@ -73,8 +74,13 @@ class ReadOnlyClient:
         if backend == "prometheus" and path in _TIMEOUT_PARAM_PATHS:
             query.setdefault("timeout", f"{self._timeout_s:g}s")
 
+        # The address stays out of traces. The agent's tool span already has the query.
+        attributes = {"http.request.method": "GET", "url.path": path, "copilot.backend": backend}
         try:
-            return self._client.get(base.rstrip("/") + path, params=query)
+            with span(f"GET {backend}", "span", attributes) as current:
+                response = self._client.get(base.rstrip("/") + path, params=query)
+                current.set_attribute("http.response.status_code", response.status_code)
+                return response
         except httpx.TimeoutException:
             raise BackendError("the backend timed out") from None
         except httpx.InvalidURL:

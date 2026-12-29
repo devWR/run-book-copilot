@@ -144,6 +144,8 @@ class McpServerSettings(_Strict):
     auth: Literal["none", "bearer"] = "none"
     env: dict[str, str] = Field(default_factory=dict)
     forward_env: tuple[str, ...] = ()
+    # Passed on when set. A missing one is not an error, unlike in `forward_env`.
+    forward_env_optional: tuple[str, ...] = ()
 
     @model_validator(mode="after")
     def _transport_fields(self) -> "McpServerSettings":

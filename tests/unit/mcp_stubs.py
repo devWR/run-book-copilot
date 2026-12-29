@@ -1,12 +1,24 @@
 import http.server
 import json
+import os
 import socket
+import subprocess
 import threading
+import time
+from pathlib import Path
 
 import httpx
+import pytest
 
 from mcp_servers.telemetry.backends import ReadOnlyClient
 
+ROOT = Path(__file__).resolve().parents[2]
+AZURE_ENV = {
+    "AZURE_OPENAI_ENDPOINT": "https://oai.invalid",
+    "AZURE_OPENAI_API_KEY": "dummy",
+    "AZURE_SEARCH_ENDPOINT": "https://search.invalid",
+    "AZURE_SEARCH_API_KEY": "dummy",
+}
 BASES = {
     "prometheus": "http://prom.test:9090",
     "loki": "http://loki.test:3100",
@@ -84,6 +96,41 @@ def free_port() -> int:
         return s.getsockname()[1]
 
 
+def minimal_env(extra: dict[str, str] | None = None) -> dict[str, str]:
+    env = {k: os.environ[k] for k in ("PATH", "SYSTEMROOT") if k in os.environ}
+    # The child needs the repo root and the test helpers on its import path, nothing else.
+    env["PYTHONPATH"] = os.pathsep.join([str(ROOT), str(ROOT / "tests" / "unit")])
+    env.update(extra or {})
+    return env
+
+
+def start_http(children, cmd: list[str], env: dict[str, str], host_args: list[str] | None = None):
+    port = free_port()
+    args = ["--transport", "http", "--port", str(port)] + (host_args or [])
+    proc = subprocess.Popen(
+        cmd + args,
+        env=env,
+        cwd=ROOT,
+        stdout=subprocess.DEVNULL,
+        stderr=subprocess.PIPE,
+        text=True,
+    )
+    children.append(proc)
+    deadline = time.monotonic() + 10
+    while time.monotonic() < deadline:
+        if proc.poll() is not None:
+            pytest.fail(f"server exited early: {proc.stderr.read()}")
+        try:
+            with httpx.Client(timeout=1) as c:
+                # Any HTTP answer, even an error status, shows the socket accepts connections.
+                c.get(f"http://127.0.0.1:{port}/mcp")
+            return port
+        except httpx.TransportError:
+            time.sleep(0.1)
+    proc.terminate()
+    pytest.fail(f"server did not listen within 10 s: {proc.stderr.read()}")
+
+
 class _Handler(http.server.BaseHTTPRequestHandler):
     def do_GET(self) -> None:  # noqa: N802
         path = self.path.split("?")[0]
@@ -104,6 +151,11 @@ class _Handler(http.server.BaseHTTPRequestHandler):
         self.send_header("Content-Length", str(len(data)))
         self.end_headers()
         self.wfile.write(data)
+
+    def do_POST(self) -> None:  # noqa: N802
+        # An embedding request. The openai SDK does not retry a 400.
+        self.rfile.read(int(self.headers["Content-Length"]))
+        self.send_error(400)
 
     def log_message(self, format: str, *args: object) -> None:
         pass

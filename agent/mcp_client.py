@@ -26,6 +26,7 @@ def stdio_params(server: McpServerSettings, env: Mapping[str, str]) -> StdioServ
         if name not in env:
             raise McpConnectError(f"MCP server {server.name} needs the environment variable {name}")
         child[name] = env[name]
+    child.update({k: env[k] for k in server.forward_env_optional if env.get(k)})
     assert server.command is not None
     return StdioServerParameters(
         command=server.command, args=list(server.args), env=child, cwd=str(ROOT)

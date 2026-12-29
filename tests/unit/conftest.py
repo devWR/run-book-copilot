@@ -1,9 +1,13 @@
+import subprocess
+import threading
 from collections.abc import Iterator
 
 import pytest
+from mcp_stubs import StubBackends
 from opentelemetry import trace
 from opentelemetry.sdk.trace.export.in_memory_span_exporter import InMemorySpanExporter
 from opentelemetry.util._once import Once
+from otlp_collector import Collector
 
 from core import tracing
 
@@ -41,3 +45,40 @@ def spans(fresh_tracing: None) -> InMemorySpanExporter:
     env = {"SERVICE_VERSION": "test-version", "DEPLOYMENT_ENVIRONMENT": "test"}
     assert tracing.configure_tracing("test-service", env, exporter=exporter)
     return exporter
+
+
+@pytest.fixture
+def collector(monkeypatch: pytest.MonkeyPatch) -> Iterator[Collector]:
+    monkeypatch.setenv("NO_PROXY", "127.0.0.1")
+    collector = Collector()
+    # The default poll interval would make every shutdown wait half a second.
+    thread = threading.Thread(target=collector.server.serve_forever, args=(0.01,), daemon=True)
+    thread.start()
+    yield collector
+    collector.server.shutdown()
+    collector.server.server_close()
+    thread.join()
+
+
+@pytest.fixture
+def backends() -> Iterator[StubBackends]:
+    stub = StubBackends()
+    yield stub
+    stub.stop()
+
+
+@pytest.fixture
+def children() -> Iterator[list[subprocess.Popen]]:
+    procs: list[subprocess.Popen] = []
+    yield procs
+    for p in procs:
+        if p.poll() is None:
+            p.terminate()
+            try:
+                p.wait(timeout=5)
+            except subprocess.TimeoutExpired:
+                p.kill()
+                p.wait()
+        for stream in (p.stdout, p.stderr):
+            if stream:
+                stream.close()
