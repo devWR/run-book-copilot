@@ -93,7 +93,7 @@ class FakeLlm:
         self.asked_deployments.append(deployment or self.chat_deployment)
         self.last_messages = messages
         result = self.chat.pop(0)
-        if isinstance(result, Exception):
+        if isinstance(result, BaseException):
             raise result
         return result
 
@@ -101,7 +101,7 @@ class FakeLlm:
         self._count()
         self.last_messages = messages
         result = self.chat.pop(0)
-        if isinstance(result, Exception):
+        if isinstance(result, BaseException):
             raise result
         return result
 
@@ -109,7 +109,7 @@ class FakeLlm:
         self._count()
         self.tool_calls_seen.append((list(messages), tools))
         result = self.chat.pop(0)
-        if isinstance(result, Exception):
+        if isinstance(result, BaseException):
             raise result
         return result
 
