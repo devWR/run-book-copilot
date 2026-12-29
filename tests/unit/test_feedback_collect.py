@@ -14,6 +14,7 @@ from evals.feedback import __main__ as command
 from evals.feedback import collect as collect_module
 from evals.feedback.batch import load_newest
 from evals.feedback.collect import collect, load_known_questions
+from evals.feedback.reviews import REVIEWS, Review, append_review
 from evals.feedback.triage import TriageVerdict
 from evals.langfuse_api import LangfuseError
 from fakes import FakeLlm
@@ -159,6 +160,7 @@ def environment(monkeypatch, full_env, tmp_path):
     for name, value in full_env.items():
         monkeypatch.setenv(name, value)
     monkeypatch.setattr(collect_module, "OUTPUT_DIR", tmp_path)
+    monkeypatch.setattr(collect_module, "REVIEWS", tmp_path / "none" / "reviews.jsonl")
     monkeypatch.setattr(collect_module, "_now", lambda: NOW)
 
     def use(api, llm):
@@ -183,6 +185,31 @@ def test_the_command_prints_no_text_of_a_trace(environment, tmp_path, capsys):
     for hidden in ("question 1", "The pool is full", "SECRET REASON", "host.example", "key"):
         assert hidden not in out + err
     assert len(list(tmp_path.iterdir())) == 1
+
+
+def test_the_command_skips_reviewed_traces(environment, monkeypatch, tmp_path, capsys):
+    assert collect_module.REVIEWS != REVIEWS
+    monkeypatch.setattr(collect_module, "REVIEWS", tmp_path / "reviews" / "reviews.jsonl")
+    reviewed = Review(
+        trace_id="t0",
+        reviewed_on=NOW.date(),
+        source="chat",
+        flagged=True,
+        random=False,
+        judge=None,
+        problem=None,
+        good=True,
+        cause=None,
+        note="",
+        case_id=None,
+        not_repeatable=False,
+    )
+    append_review(collect_module.REVIEWS, reviewed)
+    api = FakeApi(traces(2))
+    environment(api, FakeLlm(5, [OK]))
+    assert command.main(["collect"]) == 0
+    assert "listed 2, skipped 1, collected 1" in capsys.readouterr().out
+    assert api.traces_read == ["t1"]
 
 
 def test_the_command_exits_2_at_the_call_limit(environment, tmp_path, capsys):

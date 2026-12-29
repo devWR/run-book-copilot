@@ -18,6 +18,7 @@ from evals import m1_check
 from evals.agent_cases import load_agent_cases
 from evals.cases import load_cases
 from evals.feedback.batch import Batch, BatchItem, save
+from evals.feedback.reviews import REVIEWS, load_reviews
 from evals.feedback.select import EVAL_ENVIRONMENT, candidates, pick
 from evals.feedback.traces import ROOT_NAMES, FeedbackTrace, rebuild, roots
 from evals.feedback.triage import load_triage_prompt, triage
@@ -151,7 +152,7 @@ def main(days: int) -> int:
             settings.feedback,
             days=days,
             seed=random.SystemRandom().randrange(2**32),
-            reviewed=set(),
+            reviewed=load_reviews(REVIEWS).keys(),
             known_questions=load_known_questions(),
             out_dir=OUTPUT_DIR,
             now=_now(),
