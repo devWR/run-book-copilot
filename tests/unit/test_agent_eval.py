@@ -778,3 +778,149 @@ def test_langfuse_failing_after_the_access_check_changes_no_exit_code_and_leaks_
     for text in (captured.out, captured.err):
         assert HOST not in text and KEY not in text
     assert HOST not in json.dumps(run.record()) and KEY not in json.dumps(run.record())
+
+
+FEEDBACK_ROW = {
+    "id": "fb-1",
+    "fault": "slow_query",
+    "question": "checkout is slow again",
+    "expect_tools": ["search_runbooks", "list_services"],
+    "expect_diagnosis": "cause",
+    "expect_evidence": ["latency"],
+}
+
+
+def test_feedback_runs_only_those_cases_prints_one_line_each_and_no_verdict(
+    main_run, monkeypatch, capsys
+):
+    import evals.agent_eval as agent_eval
+
+    case = AgentCase.model_validate(FEEDBACK_ROW)
+    monkeypatch.setattr(agent_eval, "load_agent_feedback_cases", lambda: [case])
+    run = main_run()
+    assert agent_eval.main(["--feedback", "--repeats", "1"]) == 0
+    out = capsys.readouterr().out
+    assert "fb-1" in out and "milestone" not in out and "reported, not gated" in out
+    [file] = list(run.runs.glob("agent-*.json"))
+    assert file.name.endswith("-feedback.json")
+    record = json.loads(file.read_text())
+    assert record["feedback"] is True and record["case_ids"] == ["fb-1"]
+    assert [r["case_id"] for r in record["records"]] == ["fb-1"]
+
+
+def test_a_run_without_the_flag_has_no_feedback_keys(main_run):
+    run = main_run()
+    assert run() == 0
+    assert "feedback" not in run.record() and "case_ids" not in run.record()
+    assert not next(run.runs.glob("agent-*.json")).name.endswith("-feedback.json")
+
+
+@pytest.mark.parametrize("extra", [["--faults", "1"], ["--baseline"]])
+def test_feedback_with_faults_or_baseline_is_a_usage_error(extra):
+    from evals.agent_eval import main
+
+    with pytest.raises(SystemExit) as e:
+        main(["--feedback", *extra])
+    assert e.value.code == 2
+
+
+def test_feedback_without_cases_exits_2_before_the_stack(main_run, monkeypatch, capsys):
+    import evals.agent_eval as agent_eval
+
+    monkeypatch.setattr(agent_eval, "load_agent_feedback_cases", lambda: [])
+    run = main_run()
+    assert agent_eval.main(["--feedback"]) == 2
+    assert "no feedback cases" in capsys.readouterr().err
+    assert run.stack is None and run.model_calls == 0
+
+
+def test_a_broken_feedback_file_exits_2_without_a_traceback(main_run, monkeypatch, capsys):
+    import evals.agent_eval as agent_eval
+
+    def broken():
+        raise ValueError("agent_feedback_cases.jsonl line 3: not valid JSON")
+
+    monkeypatch.setattr(agent_eval, "load_agent_feedback_cases", broken)
+    run = main_run()
+    assert agent_eval.main(["--feedback"]) == 2
+    err = capsys.readouterr().err
+    assert "line 3" in err and "Traceback" not in err
+    assert run.stack is None and run.model_calls == 0
+
+
+def test_feedback_experiment_set_is_named_feedback(main_run, spans, monkeypatch):
+    import evals.agent_eval as agent_eval
+    from evals.agent_cases import AgentCase
+
+    case = AgentCase.model_validate(FEEDBACK_ROW)
+    monkeypatch.setattr(agent_eval, "load_agent_feedback_cases", lambda: [case])
+    run = main_run(langfuse=Langfuse())
+    assert agent_eval.main(["--feedback", "--repeats", "1", "--langfuse"]) == 0
+    assert run.record()["experiment"].startswith("agent-feedback-")
+
+
+def test_feedback_works_with_cases_and_only_those_run(main_run, monkeypatch):
+    import evals.agent_eval as agent_eval
+
+    one = AgentCase.model_validate(FEEDBACK_ROW)
+    two = AgentCase.model_validate({**FEEDBACK_ROW, "id": "fb-2"})
+    monkeypatch.setattr(agent_eval, "load_agent_feedback_cases", lambda: [one, two])
+    run = main_run()
+    assert agent_eval.main(["--feedback", "--cases", "fb-2", "--repeats", "1"]) == 0
+    assert [r["case_id"] for r in run.record()["records"]] == ["fb-2"]
+
+
+def test_a_stopped_feedback_run_is_incomplete(main_run, monkeypatch):
+    import agent.run
+    import evals.agent_eval as agent_eval
+
+    async def interrupted(question, settings, **kwargs):
+        with question_span("invoke_agent", "agent", question):
+            raise KeyboardInterrupt
+
+    case = AgentCase.model_validate(FEEDBACK_ROW)
+    monkeypatch.setattr(agent_eval, "load_agent_feedback_cases", lambda: [case])
+    run = main_run(langfuse=Langfuse())
+    monkeypatch.setattr(agent.run, "run_question", interrupted)
+    with pytest.raises(KeyboardInterrupt):
+        agent_eval.main(["--feedback", "--repeats", "1", "--langfuse"])
+    assert run.record()["experiment_complete"] is False
+
+
+def test_an_ordinary_run_does_not_read_the_feedback_file(main_run, monkeypatch):
+    import evals.agent_eval as agent_eval
+
+    def never():
+        raise AssertionError("the feedback file was read")
+
+    monkeypatch.setattr(agent_eval, "load_agent_feedback_cases", never)
+    run = main_run()
+    assert run() == 0
+
+
+def test_an_error_in_the_main_dataset_is_not_reported_as_a_feedback_error(main_run, monkeypatch):
+    import evals.agent_eval as agent_eval
+
+    def broken():
+        raise ValueError("main dataset")
+
+    monkeypatch.setattr(agent_eval, "load_agent_cases", broken)
+    main_run()
+    with pytest.raises(ValueError, match="main dataset"):
+        agent_eval.main([])
+
+
+def test_a_broken_file_on_disk_exits_2_without_a_traceback(main_run, monkeypatch, tmp_path, capsys):
+    import evals.agent_cases as agent_cases
+    import evals.agent_eval as agent_eval
+
+    bad = tmp_path / "agent_feedback_cases.jsonl"
+    bad.write_text("{broken SENTINEL\n")
+    monkeypatch.setattr(
+        agent_eval, "load_agent_feedback_cases", lambda: agent_cases.load_agent_feedback_cases(bad)
+    )
+    run = main_run()
+    assert agent_eval.main(["--feedback"]) == 2
+    err = capsys.readouterr().err
+    assert "line 1" in err and "SENTINEL" not in err and "Traceback" not in err
+    assert run.stack is None and run.model_calls == 0

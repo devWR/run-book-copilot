@@ -30,7 +30,7 @@ The documents describe a made-up shop with three services: `frontend`, `orders` 
 ## What comes next (planned)
 
 1. **Investigate (built, see "Ask the agent").** An agent calls the read-only MCP tools. Examples: a PromQL query for the error rate, a Loki log search, a Tempo trace search.
-2. **Observe (tracing and eval experiments are built, see "Tracing").** Every question produces a trace with token cost and latency, and eval runs can be compared in Langfuse. The feedback loop comes next.
+2. **Observe (tracing and eval experiments are built, see "Tracing").** Every question produces a trace with token cost and latency, and eval runs can be compared in Langfuse. The feedback loop is built (see "The feedback loop"), but no person has reviewed real traces with it yet.
 3. **Evaluate diagnoses.** Eval runs score the agent against faults with a known root cause. The runner exists; the first full run is still to do.
 
 The project runs against a demo system with injected faults. It uses no real customer data.
@@ -187,7 +187,34 @@ Add `--langfuse` to `evals.gate` or `evals.agent_eval` to send the run as an exp
 - After that, a Langfuse failure never changes a score or an exit code. The output and the run record say when the experiment is incomplete: a case without a trace, lost scores or spans, or a run stopped early. Spans that an MCP server itself fails to send are not noticed.
 - The run record in `evals/runs/` stays the official result. It holds the experiment name and the trace ids.
 
-`docs/dashboard.json` is a dashboard with cost per answer and eval scores that you can import. `docs/dashboard.md` has the steps and explains each widget.
+`docs/dashboard.json` is a dashboard with cost per answer, eval scores and confirmed failures that you can import. `docs/dashboard.md` has the steps and explains each widget.
+
+## The feedback loop
+
+The eval set was written before anyone used the copilot, so it tests the failures its authors imagined. The feedback loop adds failures that really happened. A person samples real traces, a judge points at the suspicious ones, the person decides, and a confirmed failure can become an eval case.
+
+> **Status:** the commands are built and tested with made-up traces. No human review has been done, so there are no reviews, no feedback cases and no weekly report yet. The judge prompt has not been compared with a person's verdicts. This page claims no failure rate, no judge agreement and no improvement.
+
+```bash
+uv run --env-file .env python -m evals.feedback collect [--days 7]     # pick traces and let the judge look
+uv run --env-file .env python -m evals.feedback review                 # decide, in the terminal
+uv run --env-file .env python -m evals.feedback report [--week 2027-W01] [--trial]
+uv run --env-file .env python -m evals.gate --feedback                 # run the new /chat cases
+uv run --env-file .env python -m evals.agent_eval --feedback           # run the new agent cases
+```
+
+- **Collect** reads root spans of the last `--days` days (1 to 30, default 7) from Langfuse and skips environment `eval`, reviewed traces and the questions of the milestone 1 check, the 40 retrieval cases and the 15 agent cases. The question of a feedback case is not skipped, because leaving out questions that failed before would lower the failure rate. It picks up to 10 flagged traces (an error, a refusal, invalid model output or a run that hit a limit) and 10 random ones. The judge looks at each pick that has a question, an answer and evidence, and the batch is saved to `evals/output/feedback/`. A trace whose spans cannot be read is left out, and `collect` prints how many by error type.
+- **A fair sample.** The random group holds only traces that started after the last reviewed `collect`, because a review takes most failures out of the older ones and a second sample from them would look too good. Older traces can still be picked as flagged, and `collect` prints from when the random group was drawn. A `collect` that is cut short, by the call limit or Ctrl+C, has no random group, because the traces it misses are the ones that looked fine.
+- **Older traces.** Traces from before this version show their citations as "not recorded in this trace", and their refusals are not flagged unless an agent run also ended at a limit or with an error.
+- **Cost.** One `gpt-4o` call per picked trace, at most 25 calls per `collect` (`judge_max_calls`) and normally at most 20.
+- **What is read and written.** `collect` reads spans and `report` reads cost totals. Of the three commands only `review` writes to Langfuse: the scores `human_ok` and, when the judge ran, `judge_ok`, on the reviewed trace. At its start it sends the scores of the last 7 days again with the same ids, because an earlier send may have failed. Trace text stays in `evals/output/` (ignored by git) until a person confirms an eval case, and that file is public.
+- **Review is blind.** The judge's verdict, the group and the reason a trace was picked stay hidden until the person's answer is stored. It goes through every batch with open traces, oldest first, and shows a trace that is in several batches once. A failure whose case the person declines is stored as declined and not asked again. Decisions go to `evals/feedback/reviews.jsonl` without question or answer text.
+- **New cases** go to `evals/datasets/feedback_cases.jsonl` (`/chat`) and `evals/agent_feedback_cases.jsonl` (agent). The person writes the reference answer or, for the agent, the expected diagnosis, tools and evidence, and the tool shows the exact line and asks for confirmation before it writes. `--feedback` reports these cases and does not gate them, and they stay out of the 40 and 15 gated cases.
+- **Report** writes `docs/feedback/<ISO week>.md`: cost per answer, the failure rate of the random group only, causes, how the judge did, and the new cases, each with its newest result from any `--feedback` run. "not reproduced (support not checked)" means that the case passed its check when it ran again, but the result leaves out whether every claim in the answer has support. The default week is the current ISO week, and a repeated run replaces the file, but it keeps known costs when they can no longer be read. Costs show "no data" without Langfuse access or for a week older than 30 days, and the file is still written. Traces from before 2026-12-29 have no entry point name on their model calls, so their cost is listed on its own line, and cost per answer is too low for weeks that contain them (seen live on 2026-12-29). `--trial` marks a practice week whose rate is not to be quoted.
+- **What each command needs.** Langfuse access uses the variables of "Tracing". `collect` also needs the Azure OpenAI settings in `.env`, and stops with exit code 2 without Langfuse access. `review` also needs the Azure settings, because it loads the same configuration, but it makes no model call. Without Langfuse access it only warns that scores were not sent. `report` writes without Langfuse access, with costs as "no data". `agent_eval --feedback` needs the demo system and `FAULT_ADMIN_TOKEN`.
+- **A limit of the judge.** It sees only the retrieved evidence, so it cannot notice that retrieval missed the right document or that the agent never queried the right metric. A person finds those in the random group.
+
+The trial round, a real week, the weekly review and a gate comparison with and without the feedback files are optional. Design: `docs/superpowers/specs/2026-12-28-milestone-6c-feedback-loop-design.md`, decision D62.
 
 ## Repository layout
 
@@ -229,7 +256,8 @@ evals/               evaluation
   prompts/judge.md   system prompt of the judge
   report.py          prints the score table and writes the output file
   experiment.py      sends a run to Langfuse as an experiment (--langfuse)
-  langfuse_api.py    small REST client for scores
+  langfuse_api.py    small REST client for scores, spans and metrics
+  feedback/          the feedback loop: collect, review, report (see "The feedback loop")
   output/            every answer and verdict of a run; ignored by git
 mcp_servers/        MCP servers, each its own package
   serving.py         shared start-up: arguments, stderr logging, transport switch; no server logic

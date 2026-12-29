@@ -1,16 +1,24 @@
 import json
+from datetime import date
 from pathlib import Path
 from typing import Self
 
 from pydantic import BaseModel, ConfigDict, field_validator, model_validator
 
 from demo_system.ground_truth import load_faults
+from evals.cases import parse_jsonl
 
 DATASET = Path(__file__).parent / "agent_cases.jsonl"
+FEEDBACK_DATASET = Path(__file__).parent / "agent_feedback_cases.jsonl"
 TOOLS = frozenset(
     {"search_runbooks", "list_services", "query_metrics", "search_logs", "find_traces", "get_trace"}
 )
 CASES_PER_FAULT = 3
+
+
+def names_fault(question: str, fault: str) -> bool:
+    q = question.lower()
+    return fault in q or fault.replace("_", " ") in q
 
 
 class AgentCase(BaseModel):
@@ -22,6 +30,8 @@ class AgentCase(BaseModel):
     expect_tools: tuple[str, ...]
     expect_diagnosis: str
     expect_evidence: tuple[str, ...]
+    source_trace_id: str | None = None
+    added_on: date | None = None
 
     @field_validator("expect_tools")
     @classmethod
@@ -40,8 +50,7 @@ class AgentCase(BaseModel):
 
     @model_validator(mode="after")
     def _question_does_not_name_the_fault(self) -> Self:
-        q = self.question.lower()
-        if self.fault in q or self.fault.replace("_", " ") in q:
+        if names_fault(self.question, self.fault):
             raise ValueError(f"case {self.id}: the question names the fault")
         return self
 
@@ -62,3 +71,10 @@ def load_agent_cases(path: Path = DATASET) -> list[AgentCase]:
         if sum(c.fault == switch for c in cases) != CASES_PER_FAULT:
             raise ValueError(f"fault {switch} needs exactly {CASES_PER_FAULT} cases")
     return cases
+
+
+def load_agent_feedback_cases(path: Path = FEEDBACK_DATASET) -> list[AgentCase]:
+    if not path.exists():
+        return []
+    known = {f.switch for f in load_faults()}
+    return parse_jsonl(path, AgentCase, lambda c: None if c.fault in known else "unknown fault")

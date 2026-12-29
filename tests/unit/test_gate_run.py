@@ -696,3 +696,170 @@ def test_main_without_the_endpoint_exits_2_and_builds_no_client(monkeypatch, cap
     assert main(["--langfuse"]) == 2
     out = capsys.readouterr().out
     assert out.startswith("gate not run: ") and "Traceback" not in out
+
+
+def _feedback_run(full_env, tmp_path, monkeypatch, cases=None, **kwargs):
+    import evals.gate
+
+    cases = [case("fb1"), case("fb2")] if cases is None else cases
+    monkeypatch.setattr(evals.gate, "load_feedback_cases", lambda: cases)
+    return execute(
+        _settings(full_env, tmp_path),
+        full=False,
+        feedback=True,
+        prompt_text="PROMPT",
+        prompt_source="rag/prompts/answer.md",
+        index=_Index(),
+        answer_llm=kwargs.pop("llm", _llm_that_answers()),
+        correctness=lambda c, t: Verdict(reason="r", correct=True),
+        ragas=lambda q, a, ctx: 0.0,
+        deepeval=lambda q, a, ctx: 0.0,
+        out_dir=tmp_path,
+        now=NOW,
+        **kwargs,
+    )
+
+
+def test_feedback_scores_only_those_cases_and_exits_0_whatever_the_scores(
+    full_env, tmp_path, monkeypatch, capsys
+):
+    assert _feedback_run(full_env, tmp_path, monkeypatch) == 0
+    out = capsys.readouterr().out
+    assert "reported, not gated" in out and "FAIL" not in out and "threshold" not in out
+    [path] = list(tmp_path.glob("gate-*.json"))
+    assert path.name == "gate-20261229T100000Z-feedback.json"
+    record = json.loads(path.read_text())
+    assert record["feedback"] is True and record["set"] == "feedback"
+    assert record["config"]["case_ids"] == ["fb1", "fb2"]
+    assert record["failures"] == [] and record["exit_code"] == 0
+    assert [o["case_id"] for o in record["outcomes"]] == ["fb1", "fb2"]
+
+
+def test_a_run_without_the_flag_has_no_feedback_key_and_its_usual_name(full_env, tmp_path):
+    assert _run(full_env, tmp_path) == 0
+    [path] = list(tmp_path.glob("gate-*.json"))
+    assert path.name == "gate-20261229T100000Z.json"
+    assert "feedback" not in json.loads(path.read_text())
+
+
+def test_feedback_that_did_not_finish_exits_2(full_env, tmp_path, monkeypatch):
+    llm = FakeLlm(50, chat=[ModelOutputError("bad")] * 4)
+    assert _feedback_run(full_env, tmp_path, monkeypatch, llm=llm) == 2
+
+
+def test_feedback_without_cases_exits_2_before_any_model_call(
+    full_env, tmp_path, monkeypatch, capsys
+):
+    llm = _llm_that_answers()
+    assert _feedback_run(full_env, tmp_path, monkeypatch, cases=[], llm=llm) == 2
+    assert llm.calls == 0 and "no feedback cases" in capsys.readouterr().out
+
+
+def test_a_broken_feedback_file_exits_2_with_a_message_and_no_model_call(
+    full_env, tmp_path, monkeypatch, capsys
+):
+    import evals.gate
+
+    def broken():
+        raise ValueError("feedback_cases.jsonl line 2: not valid JSON")
+
+    monkeypatch.setattr(evals.gate, "load_feedback_cases", broken)
+    llm = _llm_that_answers()
+    code = execute(
+        _settings(full_env, tmp_path),
+        full=False,
+        feedback=True,
+        prompt_text="P",
+        prompt_source="x",
+        index=_Index(),
+        answer_llm=llm,
+        correctness=lambda c, t: Verdict(reason="r", correct=True),
+        ragas=lambda q, a, ctx: 0.0,
+        deepeval=lambda q, a, ctx: 0.0,
+        out_dir=tmp_path,
+        now=NOW,
+    )
+    assert code == 2 and llm.calls == 0
+    assert "line 2" in capsys.readouterr().out
+
+
+def test_feedback_experiment_set_is_named_feedback(full_env, tmp_path, monkeypatch, spans):
+    assert (
+        _feedback_run(full_env, tmp_path, monkeypatch, langfuse=Langfuse().api(), version="v1") == 0
+    )
+    assert _record(tmp_path)["experiment"].startswith("gate-feedback-v1-")
+
+
+def test_feedback_with_full_is_a_usage_error():
+    from evals.gate import main
+
+    with pytest.raises(SystemExit) as e:
+        main(["--feedback", "--full"])
+    assert e.value.code == 2
+
+
+def test_a_stopped_feedback_experiment_is_incomplete(full_env, tmp_path, monkeypatch, spans):
+    code = _feedback_run(
+        full_env, tmp_path, monkeypatch, llm=FakeLlm(1), langfuse=Langfuse().api(), version="v1"
+    )
+    record = _record(tmp_path)
+    assert code == 2 and record["stopped"] and record["experiment_complete"] is False
+
+
+def test_feedback_works_with_a_prompt_file(full_env, tmp_path, monkeypatch):
+    import evals.gate as gate
+
+    cases = [case("fb1")]
+    monkeypatch.setattr(gate, "load_feedback_cases", lambda: cases)
+    seen = {}
+
+    def fake_run(args, prompt_text, prompt_source, langfuse, version):
+        seen.update(feedback=args.feedback, prompt=prompt_text, source=prompt_source)
+        return 0
+
+    monkeypatch.setattr(gate, "_run", fake_run)
+    prompt = tmp_path / "p.md"
+    prompt.write_text("MY PROMPT")
+    assert gate.main(["--feedback", "--prompt-file", str(prompt)]) == 0
+    assert seen == {"feedback": True, "prompt": "MY PROMPT", "source": "p.md"}
+
+
+def test_an_ordinary_run_is_unchanged_while_feedback_files_have_cases(
+    full_env, tmp_path, monkeypatch
+):
+    import evals.gate as gate
+
+    def never():
+        raise AssertionError("the feedback file was read")
+
+    monkeypatch.setattr(gate, "load_feedback_cases", never)
+    assert _run(full_env, tmp_path) == 0
+    assert "feedback" not in _record(tmp_path)
+
+
+def test_a_broken_file_on_disk_exits_2_with_a_message_and_no_model_call(
+    full_env, tmp_path, monkeypatch, capsys
+):
+    import evals.cases as cases_module
+    import evals.gate as gate
+
+    bad = tmp_path / "feedback_cases.jsonl"
+    bad.write_text("{broken SENTINEL\n")
+    monkeypatch.setattr(gate, "load_feedback_cases", lambda: cases_module.load_feedback_cases(bad))
+    llm = _llm_that_answers()
+    code = execute(
+        _settings(full_env, tmp_path),
+        full=False,
+        feedback=True,
+        prompt_text="P",
+        prompt_source="x",
+        index=_Index(),
+        answer_llm=llm,
+        correctness=lambda c, t: Verdict(reason="r", correct=True),
+        ragas=lambda q, a, ctx: 0.0,
+        deepeval=lambda q, a, ctx: 0.0,
+        out_dir=tmp_path,
+        now=NOW,
+    )
+    out = capsys.readouterr().out
+    assert code == 2 and llm.calls == 0 and "line 1" in out and "SENTINEL" not in out

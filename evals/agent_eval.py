@@ -2,6 +2,7 @@
 
 uv run --env-file .env python -m evals.agent_eval [--faults 1,3] [--cases id,id] [--repeats 2]
     [--langfuse]
+uv run --env-file .env python -m evals.agent_eval --feedback [--cases id,id] [--repeats 2]
 """
 
 import argparse
@@ -21,7 +22,7 @@ from adapters.azure.llm_client import CallLimitExceeded
 from agent.models import AgentResult
 from core.tracing import ExperimentItem, service_version, untraced
 from demo_system.ground_truth import Fault, load_faults
-from evals.agent_cases import AgentCase, load_agent_cases
+from evals.agent_cases import AgentCase, load_agent_cases, load_agent_feedback_cases
 from evals.agent_scoring import case_passes, evidence_found, tool_choice
 from evals.corpus import corpus_version
 from evals.experiment import (
@@ -248,7 +249,8 @@ def write_record(
     now: datetime,
 ) -> Path:
     stamp = now.astimezone(UTC).strftime("%Y%m%dT%H%M%SZ")
-    path = out_dir / f"agent-{stamp}{'-baseline' if baseline else ''}.json"
+    suffix = "-baseline" if baseline else "-feedback" if meta.get("feedback") else ""
+    path = out_dir / f"agent-{stamp}{suffix}.json"
     write_json(path, {**meta, "records": [asdict(r) for r in records]})
     return path
 
@@ -265,10 +267,11 @@ def run_meta(
     baseline: bool,
     experiment: str | None = None,
     experiment_complete: bool | None = None,
+    feedback_case_ids: Sequence[str] | None = None,
 ) -> dict[str, Any]:
     from agent.loop import prompt_version
 
-    return {
+    meta = {
         "chat_deployment": chat_deployment,
         "judge_deployment": judge_deployment,
         "prompt_version": prompt_version(prompt),
@@ -280,6 +283,10 @@ def run_meta(
         "experiment": experiment,
         "experiment_complete": experiment_complete,
     }
+    if feedback_case_ids is not None:
+        # Only in feedback runs, so the records of other runs stay as they were.
+        meta |= {"feedback": True, "case_ids": list(feedback_case_ids)}
+    return meta
 
 
 def _select(
@@ -299,6 +306,11 @@ def _ids(raw: str) -> list[str]:
 
 def main(argv: Sequence[str] | None = None) -> int:
     parser = argparse.ArgumentParser(prog="python -m evals.agent_eval")
+    parser.add_argument(
+        "--feedback",
+        action="store_true",
+        help="only the cases from real questions; reported, never gated",
+    )
     parser.add_argument("--faults", type=lambda r: [int(i) for i in _ids(r)])
     parser.add_argument("--cases", type=_ids)
     parser.add_argument("--repeats", type=int, default=2)
@@ -311,6 +323,8 @@ def main(argv: Sequence[str] | None = None) -> int:
     args = parser.parse_args(argv)
     if args.repeats < 1:
         parser.error("--repeats must be at least 1")
+    if args.feedback and (args.faults or args.baseline):
+        parser.error("--feedback cannot be combined with --faults or --baseline")
     now = datetime.now(UTC)
 
     token = os.environ.get("FAULT_ADMIN_TOKEN", "")
@@ -318,9 +332,21 @@ def main(argv: Sequence[str] | None = None) -> int:
         print("FAULT_ADMIN_TOKEN must be set", file=sys.stderr)
         return 2
     faults = load_faults()
-    cases = _select(load_agent_cases(), args, faults)
+    try:
+        loaded = load_agent_feedback_cases() if args.feedback else load_agent_cases()
+    except ValueError as exc:
+        if not args.feedback:
+            raise
+        print(f"agent eval not run: {exc}", file=sys.stderr)
+        return 2
+    cases = _select(loaded, args, faults)
     if not cases:
-        print("no cases selected", file=sys.stderr)
+        print(
+            "agent eval not run: no feedback cases selected"
+            if args.feedback
+            else "no cases selected",
+            file=sys.stderr,
+        )
         return 2
 
     langfuse: LangfuseApi | None = None
@@ -353,12 +379,20 @@ def _run(
     from core.settings import load_settings
     from demo_system.stack import StackClient, StackUrls, set_load_profile, wait_for
     from demo_system.verify import CLEARS, PRESENT, failures, measure
-    from evals.agent_report import format_report
+    from evals.agent_report import format_case_results, format_report
     from evals.judge import judge_text, load_agent_judge_prompt
 
     experiment: Experiment | None = None
     if langfuse is not None:
-        set_name = "baseline" if args.baseline else "subset" if args.faults or args.cases else "all"
+        set_name = (
+            "feedback"
+            if args.feedback
+            else "baseline"
+            if args.baseline
+            else "subset"
+            if args.faults or args.cases
+            else "all"
+        )
         items = [CaseItem(c.id, c.question, c.expect_diagnosis, {"fault": c.fault}) for c in cases]
         try:
             # Before the stack is touched: a bad key must not cost a settle and a clear.
@@ -470,6 +504,7 @@ def _run(
                 baseline=args.baseline,
                 experiment=None if experiment is None else experiment.name,
                 experiment_complete=None if experiment is None else False,
+                feedback_case_ids=[c.id for c in cases] if args.feedback else None,
             )
             path = write_record(records, meta, args.baseline, RUNS_DIR, now)
             print(f"run record: {path}")
@@ -482,7 +517,7 @@ def _run(
                 )
                 if not complete:
                     print("the experiment is incomplete in Langfuse; the scores are not affected")
-    print(format_report(records, args.repeats))
+    print(format_case_results(records) if args.feedback else format_report(records, args.repeats))
     return code
 
 

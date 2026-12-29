@@ -61,6 +61,23 @@ def format_report(records: Sequence[RunRecord], repeats: int) -> str:
     return "\n".join(lines)
 
 
+def format_case_results(records: Sequence[RunRecord]) -> str:
+    # No fault or milestone verdict: those need 2 passing cases per fault, which a handful of
+    # feedback cases can never give.
+    lines = ["case                          fault                 repeats      calls  seconds"]
+    for (fault, case_id), runs in _by_case(records).items():
+        errors = sorted({r.error for r in runs if r.error})
+        lines.append(
+            f"{case_id:<29} {fault:<21} {' '.join(_mark(r) for r in runs):<12} "
+            f"{_mean([r.model_calls for r in runs]):>5.1f}  "
+            f"{_mean([r.wall_seconds for r in runs]):>7.0f}"
+            + (f"  error: {', '.join(errors)}" if errors else "")
+        )
+    lines.append("")
+    lines.append("feedback cases: reported, not gated")
+    return "\n".join(lines)
+
+
 def format_comparison(agent: Sequence[RunRecord], baseline: Sequence[RunRecord]) -> str:
     def tally(records: Sequence[RunRecord]) -> dict[str, tuple[int, int]]:
         out: dict[str, list[int]] = defaultdict(lambda: [0, 0])
@@ -95,7 +112,15 @@ def main(argv: Sequence[str] | None = None) -> int:
             file=sys.stderr,
         )
         return 2
+    feedback = [json.loads(p.read_text(encoding="utf-8")).get("feedback") for p in paths]
+    if len(paths) == 2 and any(feedback):
+        # Feedback cases are not the 15 cases, so a comparison would mix two different sets.
+        print("a feedback record cannot be compared with another run", file=sys.stderr)
+        return 2
     records, repeats = load_records(paths[0])
+    if feedback[0]:
+        print(format_case_results(records))
+        return 0
     print(format_report(records, repeats))
     if len(paths) == 2:
         print("\n" + format_comparison(records, load_records(paths[1])[0]))

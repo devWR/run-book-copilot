@@ -357,3 +357,37 @@ def test_one_chat_request_exports_one_trace(chat, spans):
 def test_health_exports_no_spans(spans):
     assert TestClient(app).get("/health").status_code == 200
     assert spans.get_finished_spans() == ()
+
+
+def test_answered_root_has_the_checked_citations_and_no_refusal_reason(chat, spans):
+    chat(_llm([GOOD]), _index([_row()]))
+    root = _by_name(spans)["chat_request"].attributes
+    assert json.loads(root["copilot.citations"]) == [{"chunk_id": CID, "quote": CHUNK}]
+    assert "copilot.refusal_reason" not in root
+
+
+@pytest.mark.parametrize(
+    ("replies", "rows", "reason"),
+    [
+        ([REFUSED], [_row()], "model_refused"),
+        ([UNCITED], [_row()], "no_valid_citation"),
+        ([], [], "no_documents"),
+        ([None, None], [_row()], "invalid_model_output"),
+    ],
+)
+def test_refused_root_has_the_reason_and_no_citations(chat, spans, replies, rows, reason):
+    chat(_llm(replies), _index(rows))
+    root = _by_name(spans)["chat_request"].attributes
+    assert root["copilot.refusal_reason"] == reason
+    assert root["copilot.citations"] == "[]"
+
+
+def test_rejected_citation_is_not_on_the_root(chat, spans):
+    mixed = ModelAnswer(
+        answerable=True,
+        answer="Restart.",
+        citations=[Citation(chunk_id=CID, quote=CHUNK), Citation(chunk_id=CID, quote="never said")],
+    )
+    chat(_llm([mixed]), _index([_row()]))
+    root = _by_name(spans)["chat_request"].attributes
+    assert json.loads(root["copilot.citations"]) == [{"chunk_id": CID, "quote": CHUNK}]

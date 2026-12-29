@@ -243,6 +243,17 @@ def set_output(span: Span, text: str) -> None:
     span.set_attribute(OUTPUT_MESSAGES, messages_json([{"role": "assistant", "content": text}]))
 
 
+def set_answer(
+    span: Span, text: str, refusal_reason: str | None, citations: Sequence[Mapping[str, str]]
+) -> None:
+    """The output and the checked result, so a later job can read both from the root span alone."""
+    set_output(span, text)
+    if refusal_reason is not None:
+        span.set_attribute("copilot.refusal_reason", refusal_reason)
+    cited = [{"chunk_id": c["chunk_id"], "quote": c["quote"]} for c in citations]
+    span.set_attribute("copilot.citations", json.dumps(cited, ensure_ascii=False))
+
+
 def current_trace_id() -> str | None:
     span_context = trace.get_current_span().get_span_context()
     return trace.format_trace_id(span_context.trace_id) if span_context.is_valid else None

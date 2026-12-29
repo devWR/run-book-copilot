@@ -21,7 +21,7 @@ from adapters.azure.llm_client import (
 from adapters.azure.vector_index import AzureVectorIndex
 from core.index import VectorIndex
 from core.settings import Settings, load_settings
-from core.tracing import configure_tracing, flush_tracing, question_span, set_output
+from core.tracing import configure_tracing, flush_tracing, question_span, set_answer
 from rag.answering import answer_question, load_prompt
 from rag.models import Citation, RefusalReason
 
@@ -114,7 +114,13 @@ def chat(
     try:
         with question_span("chat_request", "chain", request.question) as root:
             result = answer_question(request.question, llm, index, settings.search, prompt)
-            set_output(root, result.answer.answer)
+            answer = result.answer
+            set_answer(
+                root,
+                answer.answer,
+                answer.refusal_reason,
+                [c.model_dump() for c in answer.citations],
+            )
     except CallLimitExceeded:
         raise HTTPException(
             status_code=503, detail="LLM call limit reached for this request"

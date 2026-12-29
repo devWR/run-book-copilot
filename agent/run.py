@@ -7,7 +7,7 @@ from agent.loop import ToolLlm, load_agent_prompt, prompt_version, run_agent
 from agent.mcp_client import open_toolbox
 from agent.models import AgentResult
 from core.settings import Settings
-from core.tracing import current_trace_id, question_span, set_output
+from core.tracing import current_trace_id, question_span, set_answer
 
 
 def build_agent_llm(settings: Settings) -> LlmClient:
@@ -70,7 +70,13 @@ async def run_question(
             invalid_calls = int(result.answer.refusal_reason == "invalid_model_output")
             root.set_attribute("copilot.model_calls", result.model_calls + invalid_calls)
             root.set_attribute("copilot.wall_seconds", result.wall_seconds)
-            set_output(root, result.answer.answer)
+            answer = result.answer
+            set_answer(
+                root,
+                answer.answer,
+                answer.refusal_reason,
+                [c.model_dump() for c in answer.citations],
+            )
             result.trace_id = current_trace_id()
         if on_result is not None:
             on_result(result)

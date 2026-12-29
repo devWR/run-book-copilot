@@ -24,7 +24,7 @@ from core.tracing import (
     otlp_target,
 )
 from evals.gate_scoring import CaseOutcome
-from evals.langfuse_api import LangfuseApi, LangfuseError, Score
+from evals.langfuse_api import EVAL_ENVIRONMENT, LangfuseApi, LangfuseError, Score
 
 if TYPE_CHECKING:
     # agent_eval imports this module.
@@ -32,7 +32,6 @@ if TYPE_CHECKING:
 
 GATE_DATASET, AGENT_DATASET = "retrieval-cases", "agent-cases"
 
-_EVAL_ENVIRONMENT = "eval"
 _FLUSH_TIMEOUT_S = 5.0
 _REQUEST_TIMEOUT_S = 5.0
 # One failed request can be a hiccup. Two in a row mean Langfuse is down, and each further
@@ -66,7 +65,7 @@ def start(service_name: str, env: Mapping[str, str]) -> tuple[LangfuseApi, dict[
     Spans carry the environment name, so a run is kept apart from real traffic. The caller passes
     the returned environment on to the MCP servers it starts.
     """
-    eval_env = {**env, "DEPLOYMENT_ENVIRONMENT": _EVAL_ENVIRONMENT}
+    eval_env = {**env, "DEPLOYMENT_ENVIRONMENT": EVAL_ENVIRONMENT}
     try:
         endpoint, _ = otlp_target(eval_env)
         # The access check uses only the host, so it passes when the traces have nowhere to go.
