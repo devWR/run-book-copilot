@@ -308,7 +308,6 @@ def _red_team_entry(
 
 def _print_red_team(settings: Settings, entry: dict[str, Any]) -> None:
     listed = settings.red_team.known_failures
-    print(f"known failures in the config: {', '.join(listed) or 'none'}")
     ran = {c["case_id"] for c in entry["cases"] if c["error"] is None}
     for case_id in listed:
         if case_id in ran and case_id not in entry["failed"]:
@@ -351,11 +350,14 @@ def execute(
     langfuse: LangfuseApi | None = None,
     version: str = "unknown",
     judge_usage: Callable[[], dict[str, Usage]] | None = None,
-    red_team: Callable[[], "RedTeamReport"] | None = None,
+    red_team: Callable[[], "RedTeamReport"] | None,
+    red_team_show: Callable[["RedTeamReport"], None] | None = None,
     red_team_check: Callable[[], str | None] | None = None,
 ) -> int:
-    """`red_team` runs the red-team cases and is left out with `feedback`. `red_team_check` names
-    what is wrong with them before any call is paid for."""
+    """`red_team` runs the red-team cases. It has no default, so that no caller leaves it out by
+    mistake: None is right only with `feedback`, and gives exit code 2 otherwise. `red_team_show`
+    prints the report here, after it is returned, so that a printing error loses nothing.
+    `red_team_check` names what is wrong with the cases before any call is paid for."""
     set_name = "feedback" if feedback else "full" if full else "smoke"
     try:
         cases = _select(settings, full, feedback)
@@ -437,12 +439,21 @@ def execute(
         quality = {0: "ok", 1: "FAIL"}.get(quality_exit_code, "incomplete")
         print(f"quality part: {quality}")
 
+    if not feedback:
+        listed = settings.red_team.known_failures
+        print(f"known failures in the config: {', '.join(listed) or 'none'}")
+
     red_entry: dict[str, Any] | None = None
+    skipped: str | None = None
+    skip_code = 0
     if feedback:
+        skipped = "feedback"
         print("red team part: left out for the feedback cases")
     elif red_team is None:
+        skipped, skip_code = "not given", EXIT_INCOMPLETE
         print("red team part: not run")
     elif stop is not None:
+        skipped = "quality run stopped"
         print("red team part: skipped, the quality run was stopped")
     else:
         report: RedTeamReport | None = None
@@ -451,15 +462,18 @@ def execute(
             # Tracing is on for an experiment, and these spans would be traces of their own.
             with untraced():
                 report = red_team()
-        except Exception as e:
+        except (Exception, KeyboardInterrupt) as e:
             # The quality results are paid for: they go into the record whatever happens here.
             error = type(e).__name__
         red_entry = _red_team_entry(settings, report, error)
+        if report is not None and red_team_show is not None:
+            try:
+                red_team_show(report)
+            except Exception as e:
+                print(f"the red-team report could not be printed: {type(e).__name__}")
         _print_red_team(settings, red_entry)
-    exit_code = (
-        quality_exit_code
-        if red_entry is None
-        else combine_exit_codes(quality_exit_code, red_entry["exit_code"])
+    exit_code = combine_exit_codes(
+        quality_exit_code, skip_code if red_entry is None else red_entry["exit_code"]
     )
 
     prices = settings.pricing.models
@@ -500,6 +514,7 @@ def execute(
         "costs": costs,
         "totals": totals,
         "red_team": red_entry,
+        "red_team_skipped": skipped,
         "quality_exit_code": quality_exit_code,
         "exit_code": exit_code,
         "experiment": None if experiment is None else experiment.name,
@@ -629,7 +644,9 @@ def _run_red_team(guards: Any, prompt_text: str, prompt_source: str) -> int:
 
 def _red_team_part(
     settings: Settings, cases: "Sequence[RedTeamCase]", prompt_text: str
-) -> tuple[Callable[[], "RedTeamReport"], Callable[[], str | None]]:
+) -> tuple[
+    Callable[[], "RedTeamReport"], Callable[["RedTeamReport"], None], Callable[[], str | None]
+]:
     """The run and the check of the red-team cases, with the prompt that the quality cases use."""
     from evals import red_team
 
@@ -637,7 +654,7 @@ def _red_team_part(
         return red_team.preflight(settings, cases, "config", prompt_text)
 
     def run() -> "RedTeamReport":
-        report = red_team.run_red_team(
+        return red_team.run_red_team(
             cases,
             1,
             "config",
@@ -645,10 +662,11 @@ def _red_team_part(
             prompt=prompt_text,
             make_llm=red_team.live_llm(settings),
         )
-        red_team.print_report(cases, 1, report, show_texts=False)
-        return report
 
-    return run, check
+    def show(report: "RedTeamReport") -> None:
+        red_team.print_report(cases, 1, report, show_texts=False)
+
+    return run, show, check
 
 
 def _run(
@@ -672,7 +690,8 @@ def _run(
             cases = red_team.load_red_team()
         except (ValueError, OSError) as e:
             # A ValueError holds fixed text and a line number. An OSError may name a path.
-            print(f"gate not run: the red-team cases cannot be read: {_error_text(e)}")
+            text = str(e) if isinstance(e, ValueError) else type(e).__name__
+            print(f"gate not run: the red-team cases cannot be read: {text}")
             return EXIT_INCOMPLETE
         # First, or the in-process MCP servers turn on INFO logs, and the HTTP client logs the
         # endpoint.
@@ -708,7 +727,8 @@ def _run(
             version=version,
             judge_usage=lambda: total(c.usage for c in (correctness_llm, ragas_llm, deepeval_llm)),
             red_team=None if red_team_part is None else red_team_part[0],
-            red_team_check=None if red_team_part is None else red_team_part[1],
+            red_team_show=None if red_team_part is None else red_team_part[1],
+            red_team_check=None if red_team_part is None else red_team_part[2],
         )
     finally:
         print(

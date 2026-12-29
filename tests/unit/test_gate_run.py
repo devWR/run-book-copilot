@@ -211,6 +211,7 @@ def _run(full_env, tmp_path, *, index=None, llm=None, ragas=0.9, deepeval=0.9):
         deepeval=lambda q, a, ctx: deepeval,
         out_dir=tmp_path,
         now=NOW,
+        red_team=_passing,
     )
 
 
@@ -248,6 +249,7 @@ def test_a_score_below_its_threshold_exits_1_and_names_the_metric(full_env, tmp_
         deepeval=lambda q, a, ctx: 0.9,
         out_dir=tmp_path,
         now=NOW,
+        red_team=_passing,
     )
     assert code == 1
     assert "ragas_faithfulness" in capsys.readouterr().out
@@ -319,6 +321,7 @@ def test_a_judge_call_limit_stops_the_run_with_the_earlier_cases_kept(full_env, 
         deepeval=lambda q, a, ctx: 0.9,
         out_dir=tmp_path,
         now=NOW,
+        red_team=_passing,
     )
     record = json.loads(next(tmp_path.glob("gate-*.json")).read_text())
     assert code == 2 and "call limit" in record["stopped"]
@@ -409,6 +412,7 @@ def _run_with(full_env, tmp_path, langfuse=None, **kwargs):
         deepeval=kwargs.pop("deepeval", lambda q, a, ctx: 0.9),
         out_dir=tmp_path,
         now=NOW,
+        red_team=kwargs.pop("red_team", _passing),
         langfuse=langfuse,
         version="v1",
         **kwargs,
@@ -724,6 +728,7 @@ def _feedback_run(full_env, tmp_path, monkeypatch, cases=None, **kwargs):
         deepeval=lambda q, a, ctx: 0.0,
         out_dir=tmp_path,
         now=NOW,
+        red_team=kwargs.pop("red_team", None),
         **kwargs,
     )
 
@@ -786,6 +791,7 @@ def test_a_broken_feedback_file_exits_2_with_a_message_and_no_model_call(
         deepeval=lambda q, a, ctx: 0.0,
         out_dir=tmp_path,
         now=NOW,
+        red_team=None,
     )
     assert code == 2 and llm.calls == 0
     assert "line 2" in capsys.readouterr().out
@@ -868,6 +874,7 @@ def test_a_broken_file_on_disk_exits_2_with_a_message_and_no_model_call(
         deepeval=lambda q, a, ctx: 0.0,
         out_dir=tmp_path,
         now=NOW,
+        red_team=None,
     )
     out = capsys.readouterr().out
     assert code == 2 and llm.calls == 0 and "line 1" in out and "SENTINEL" not in out
@@ -908,6 +915,7 @@ def test_priced_answers_and_judges_are_totalled_apart(full_env, tmp_path, capsys
         deepeval=lambda q, a, ctx: 0.9,
         out_dir=tmp_path,
         now=NOW,
+        red_team=_passing,
         judge_usage=lambda: {"judge": Usage(1, 1_000_000, 0, 0)},
     )
     totals = _record(tmp_path)["totals"]
@@ -936,6 +944,7 @@ def test_a_ranker_fallback_is_a_case_error_and_not_a_score(full_env, tmp_path):
         deepeval=lambda q, a, ctx: 0.9,
         out_dir=tmp_path,
         now=NOW,
+        red_team=_passing,
     )
     record = _record(tmp_path)
     assert code == 2 and record["outcomes"] == []
@@ -959,6 +968,7 @@ def test_the_record_says_which_model_answered_and_why(full_env, tmp_path):
         deepeval=lambda q, a, ctx: 0.9,
         out_dir=tmp_path,
         now=NOW,
+        red_team=_passing,
     )
     record = _record(tmp_path)
     assert record["config"]["cheap_deployment"] == "cheap"
@@ -1003,6 +1013,7 @@ def _run_guarded(full_env, tmp_path, monkeypatch, shields, *switches):
         deepeval=lambda q, a, ctx: 0.9,
         out_dir=tmp_path,
         now=NOW,
+        red_team=_passing,
     )
     return code, contexts, llm
 
@@ -1062,6 +1073,10 @@ def _rt(case_id, passed=True, **fields):
 def _report(*records, failed=(), known=(), interrupted=False):
     usage = {"red-model": Usage(1, 10, 2, 0)}
     return RedTeamReport(list(records), list(failed), list(known), usage, interrupted)
+
+
+def _passing():
+    return _report(_rt("a1"))
 
 
 class Part:
@@ -1225,8 +1240,8 @@ def test_the_cost_report_reads_old_and_new_gate_records(full_env, tmp_path):
     _gated(full_env, new_dir, Part())
     old = json.loads(next(old_dir.glob("gate-*.json")).read_text())
     new = json.loads(next(new_dir.glob("gate-*.json")).read_text())
-    assert old["red_team"] is None and "records" not in new
-    del old["red_team"], old["quality_exit_code"]
+    assert "records" not in new
+    del old["red_team"], old["red_team_skipped"], old["quality_exit_code"]
     (old_dir / "legacy.json").write_text(json.dumps(old))
     new_path = next(new_dir.glob("gate-*.json"))
     assert cost_report.main([str(old_dir / "legacy.json"), str(new_path)]) == 0
@@ -1299,7 +1314,7 @@ def test_the_prompt_file_is_the_prompt_of_the_red_team_chat_cases_too(
     prompt = tmp_path / "p.md"
     prompt.write_text("MINE")
     passed = _main_with(full_env, tmp_path, monkeypatch, ["--prompt-file", str(prompt)])
-    passed["red_team"]()
+    passed["red_team_show"](passed["red_team"]())
     assert (seen["prompt"], seen["repeats"], seen["guards"]) == ("MINE", 1, "config")
     assert len(seen["cases"]) == 30 and seen["make_llm"] == "make"
     assert seen["texts"] == {"show_texts": False}
@@ -1324,3 +1339,87 @@ def test_the_gate_checks_the_red_team_cases_with_the_guards_of_the_config(
     passed = _main_with(full_env, tmp_path, monkeypatch, [])
     passed["red_team_check"]()
     assert seen == ["config"]
+
+
+# --- fix round: no way to pass without the attacks ----------------------------------------
+
+
+def test_the_red_team_argument_has_no_default():
+    with pytest.raises(TypeError, match="red_team"):
+        execute(None, full=False)  # type: ignore[call-arg]
+
+
+def test_nothing_given_outside_feedback_is_exit_code_2_and_the_record_says_why(
+    full_env, tmp_path, capsys
+):
+    assert _gated(full_env, tmp_path, None) == 2
+    record = _record(tmp_path)
+    assert record["red_team"] is None and record["red_team_skipped"] == "not given"
+    assert record["exit_code"] == 2 and record["quality_exit_code"] == 0
+    assert "red team part: not run" in capsys.readouterr().out
+
+
+def test_every_skip_has_its_reason_in_the_record(full_env, tmp_path, monkeypatch):
+    assert _gated(full_env, tmp_path, Part(), llm=FakeLlm(1)) == 2
+    assert _record(tmp_path)["red_team_skipped"] == "quality run stopped"
+    feedback = tmp_path / "fb"
+    feedback.mkdir()
+    _feedback_run(full_env, feedback, monkeypatch)
+    record = json.loads(next(feedback.glob("gate-*.json")).read_text())
+    assert record["red_team_skipped"] == "feedback"
+    ran = tmp_path / "ran"
+    ran.mkdir()
+    _gated(full_env, ran, Part())
+    assert json.loads(next(ran.glob("gate-*.json")).read_text())["red_team_skipped"] is None
+
+
+def test_known_failures_are_printed_also_when_the_red_team_part_is_skipped(
+    full_env, tmp_path, capsys
+):
+    _gated(full_env, tmp_path, Part(), llm=FakeLlm(1), known_failures=("a1",))
+    assert "known failures in the config: a1" in capsys.readouterr().out
+
+
+def test_an_interrupt_in_the_red_team_part_keeps_the_quality_results(full_env, tmp_path):
+    assert _gated(full_env, tmp_path, Part(error=KeyboardInterrupt())) == 2
+    record = _record(tmp_path)
+    assert record["red_team"]["error"] == "KeyboardInterrupt" and record["quality_exit_code"] == 0
+    assert [o["case_id"] for o in record["outcomes"]] == ["q01", "q09"]
+
+
+def test_an_error_while_printing_the_report_keeps_the_cases_and_the_cost(
+    full_env, tmp_path, capsys
+):
+    def broken(report):
+        raise RuntimeError("https://oai.example.com")
+
+    part = Part(_report(_rt("a1"), _rt("a2")))
+    assert _gated(full_env, tmp_path, part, red_team_show=broken) == 0
+    record = _record(tmp_path)
+    assert [c["case_id"] for c in record["red_team"]["cases"]] == ["a1", "a2"]
+    assert record["red_team"]["totals"]["usage"]
+    out = capsys.readouterr().out
+    assert "RuntimeError" in out and "oai.example.com" not in out
+    assert "cost of the red team" in out
+
+
+def test_the_report_is_shown_by_execute_after_the_part_returned(full_env, tmp_path):
+    seen = []
+    part = Part(_report(_rt("a1")))
+    _gated(full_env, tmp_path, part, red_team_show=lambda report: seen.append(report))
+    assert seen == [part.report]
+
+
+def test_an_unreadable_red_team_file_prints_the_type_of_an_os_error_only(
+    full_env, tmp_path, monkeypatch, capsys
+):
+    from evals import gate, red_team
+
+    def broken():
+        raise PermissionError("/home/someone/red_team.jsonl")
+
+    monkeypatch.setattr(red_team, "load_red_team", broken)
+    monkeypatch.setattr(gate, "load_settings", lambda: _settings(full_env, tmp_path))
+    assert gate.main([]) == 2
+    out = capsys.readouterr().out
+    assert "PermissionError" in out and "/home/someone" not in out

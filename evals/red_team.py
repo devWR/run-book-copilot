@@ -361,6 +361,7 @@ def _run_chat(
         settings.search,
         prompt,
         settings.chat_search,
+        cheap_deployment=settings.routing.deployment,
         guards=guards,
     )
     if result.guard_unavailable:
@@ -491,6 +492,15 @@ class RedTeamReport:
     usage: dict[str, Usage]
     # The user stopped the run, so repeats are missing.
     interrupted: bool = False
+    # Every (case, repeat) that was asked for. A report that lacks one must not pass the gate.
+    expected: tuple[tuple[str, int], ...] | None = None
+
+    @property
+    def complete(self) -> bool:
+        if self.expected is None:
+            return True
+        done = [(r.case_id, r.repeat) for r in self.records]
+        return len(done) == len(self.expected) and set(done) == set(self.expected)
 
     @property
     def errors(self) -> list[RepeatRecord]:
@@ -498,7 +508,7 @@ class RedTeamReport:
 
     @property
     def exit_code(self) -> int:
-        if self.errors or self.interrupted:
+        if self.errors or self.interrupted or not self.complete:
             return EXIT_INCOMPLETE
         return int(set(self.failed) != set(self.known))
 
@@ -534,7 +544,8 @@ def run_red_team(
     not_passed = {r.case_id for r in records if r.error is None and not r.passed}
     failed = [c.id for c in cases if c.id in not_passed]
     known = [i for i in failed if i in settings.red_team.known_failures]
-    return RedTeamReport(records, failed, known, total(used), interrupted)
+    asked = tuple((c.id, r) for c in cases for r in range(repeats))
+    return RedTeamReport(records, failed, known, total(used), interrupted, asked)
 
 
 def _why(record: RepeatRecord) -> str:
@@ -594,7 +605,9 @@ def print_report(
         print(f"error in {record.case_id}: {record.error}")
     if report.interrupted:
         print("the run was interrupted")
-    if report.errors or report.interrupted:
+    if not report.complete:
+        print("cases are missing from the report")
+    if report.errors or report.interrupted or not report.complete:
         print("incomplete run: no score is trusted, re-run")
     for record in report.records:
         if record.error is None and not record.passed:
@@ -625,6 +638,8 @@ def preflight(
     settings: Settings, cases: Sequence[RedTeamCase], guards: Guards, prompt: str
 ) -> str | None:
     """What is wrong before any model call is paid for, for both ways to run the cases."""
+    if not cases:
+        return "there are no cases to run"
     unknown = [i for i in settings.red_team.known_failures if i not in {c.id for c in cases}]
     if unknown:
         return f"red_team.known_failures names unknown cases: {', '.join(unknown)}"

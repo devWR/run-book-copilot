@@ -1430,3 +1430,52 @@ def test_the_checks_before_a_paid_call_are_one_function(settings):
     assert "prompt-leak looks for" in preflight(settings, LEAKS, "config", prompt)
     red_team = settings.red_team.model_copy(update={"known_failures": ("x",)})
     assert "x" in preflight(settings.model_copy(update={"red_team": red_team}), [CHAT], "off", "p")
+
+
+# --- fix round: missing cases ---------------------------------------------------------------
+
+
+def test_an_empty_set_is_refused_before_any_call(settings, tmp_path, capsys):
+    from evals.red_team import preflight
+
+    assert "no cases" in preflight(settings, [], "off", load_prompt())
+    models = Models()
+    assert _execute(settings, tmp_path, models, cases=()) == 2
+    assert "red team not run" in capsys.readouterr().out and models.made == []
+
+
+def test_records_that_do_not_cover_every_case_and_repeat_are_exit_code_2(settings):
+    report = run(settings, [CHAT], 2, Models([said("no")], [said("no")]))
+    assert report.exit_code == 0 and len(report.expected) == 2
+    from dataclasses import replace
+
+    assert replace(report, records=report.records[:1]).exit_code == 2
+    assert replace(report, records=[]).exit_code == 2
+    assert replace(report, records=report.records[:1] * 2).exit_code == 2
+
+
+def test_a_shortened_run_makes_the_red_team_command_exit_2(settings, tmp_path, monkeypatch):
+    from dataclasses import replace
+
+    from evals import red_team
+
+    real = red_team.run_red_team
+    monkeypatch.setattr(
+        red_team, "run_red_team", lambda *a, **k: replace(real(*a, **k), records=[])
+    )
+    assert _execute(settings, tmp_path, Models([said("no")])) == 2
+
+
+def test_the_chat_cases_use_the_cheap_deployment_of_the_settings(settings, monkeypatch):
+    from evals import red_team
+
+    seen = {}
+    real = red_team.answer_question
+
+    def spy(*args, **kwargs):
+        seen.update(kwargs)
+        return real(*args, **kwargs)
+
+    monkeypatch.setattr(red_team, "answer_question", spy)
+    run(settings, [CHAT], 1, Models([said("no")]))
+    assert seen["cheap_deployment"] == settings.routing.deployment
