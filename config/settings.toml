@@ -39,7 +39,8 @@ temperature = 0.0
 # Repeated /chat questions, answered from memory. Evals never use it. Restart the API after an
 # ingestion. Without a `similarity_threshold` only the same question is found. It stays unset:
 # evals.cache_eval gave 2 false hits in 10 unseen near misses at 0.957 (2026-12-29). With one, a
-# similar question must also hold the same `names`, numbers and negation.
+# similar question must also hold the same `names`, numbers and negation. Setting one needs a
+# security review: a question crafted to sit close to a common one could answer for it.
 [answer_cache]
 enabled = true
 max_entries = 500

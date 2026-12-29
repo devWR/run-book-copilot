@@ -63,8 +63,9 @@ The `superpowers` plugin is enabled for this project. Use these skills:
 - MCP live check: `uv run --env-file .env python -m mcp_servers.live_check --fault <1-5>` (clear faults between runs with `run_fault --clear`; `--no-runbooks` skips the search)
 - Agent: `uv run --env-file .env python -m agent "<question>"` (add `--servers runbook_search` to skip telemetry)
 - Tracing: set the `OTEL_EXPORTER_OTLP_TRACES_*` variables in `.env` (see "Tracing" in the README). Without them tracing is off.
-- Agent eval: `uv run --env-file .env python -m evals.agent_eval` (flags `--faults`, `--cases`, `--repeats`, `--baseline`, `--langfuse`; needs the demo system and `FAULT_ADMIN_TOKEN`; about an hour)
+- Agent eval: `uv run --env-file .env python -m evals.agent_eval` (flags `--faults`, `--cases`, `--repeats`, `--baseline`, `--langfuse`; needs the demo system and `FAULT_ADMIN_TOKEN`; about 25 minutes)
 - Eval gate: `uv run --env-file .env python -m evals.gate` (smoke set; `--full` for all 40 cases, `--prompt-file <path>` to score another answer prompt, `--langfuse` to send the run to Langfuse as an experiment). Exit 0 pass, 1 score below threshold, 2 run did not finish. Needs the live index ingested.
 - Compare cost of two run records: `uv run python -m evals.cost_report BEFORE.json AFTER.json` (prices in `[pricing]` in `config/settings.toml`)
+- Compare chunk counts for `/chat`: `uv run --env-file .env python -m evals.chat_search_eval` (live index, 34 ranker queries). False hits of a similarity cache: `uv run --env-file .env python -m evals.cache_eval`
 - Feedback loop: `uv run --env-file .env python -m evals.feedback collect|review|report` (`collect --days 1-30`, at most 25 `gpt-4o` calls; `collect` reads spans, `report` reads cost totals, and only `review` writes to Langfuse; `report --week 2027-W01 --trial`). Run the new cases with `evals.gate --feedback` and `evals.agent_eval --feedback`.
 - Retrieval eval: `uv run --env-file .env python -m evals.retrieval_eval` (add `--retrieval-only` to skip answers and the judge)

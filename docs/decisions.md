@@ -718,6 +718,82 @@ The rule in D32 still keeps 2000 hybrid. Counting the 2 borderline fails as corr
 - **Not tried live.** The dashboard widget "Confirmed failures" was written from the Langfuse 4.106.0 source and not imported yet.
 - **Status.** Decided and built. Not yet used on real traces.
 
+### D63. Count cost in code, and compare runs with it
+- **Decision.** `LlmClient` adds up tokens per deployment, and `core/usage.py` turns them into dollars with the prices in `[pricing]`. Both evals store usage, cost, latency and model calls per case. `evals.cost_report` compares two records.
+- **Alternatives.** Langfuse, which already shows cost. It needs tracing on, and a public record in git cannot depend on it.
+- **Why.**
+  - A missing price or missing usage gives "no cost", never zero. A partial sum would look like a saving.
+  - Two costs are shown. The billed one is what Azure charges. The other counts all input at the full price, because the cached share depends on how recently the same prompt was sent.
+- **Rules set before measuring.** `/chat`: every full gate run of a changed setup meets all thresholds and has at least 16 of 34 correct answers (at most 2 below the three baselines of D54: 17, 18, 18). Agent: at most 3 fewer passed runs of 30. The goal is a billed cost at least 10% lower for each. One round of tuning per technique.
+- **Spent.** About 5 USD for all runs of milestone 7. The judge is about 97% of a gate run.
+- **Status.** Decided.
+
+### D64. `/chat` shows four reranked chunks instead of five plain ones
+- **Decision.** `[chat_search] top_k = 4, rerank = true`. The Azure semantic ranker orders the hybrid results. The agent's search is unchanged.
+- **Measured, retrieval only.** 34 answerable cases, right document among the chunks shown:
+
+| Chunks | Plain | Reranked |
+|---|---|---|
+| 3 | 24 | 31 |
+| 4 | 27 | 31 |
+| 5 | 30 (before) | 32 |
+
+- **Measured, full gate on 2026-12-29:**
+
+| Setup | Correct of 34 | Billed cost per answer | Without cached input |
+|---|---|---|---|
+| 5 plain (before) | 18 | $0.00068 | $0.00068 |
+| 3 reranked, three runs | 16, at most 15, 16 | 20% to 25% lower | 20% to 21% lower |
+| 4 reranked, two runs | 17, 17 | 14% and 16% lower | 10% and 11% lower |
+
+- **Why.** Three chunks failed the rule. One of those runs was incomplete, because the ranker timed out on one case, but it could not have passed: 14 correct, plus that case. The loss was steady: `q03` and `q36` failed in every run. Finding the right document was not enough to answer as well as before.
+- **If the ranker fails,** the answer uses five plain chunks after at most 8 seconds. The gate counts that as a case error, because it would score another setup.
+- **Keep in mind.**
+  - Part of the billed saving is luck of timing: the runs came right after each other, so some input was cached, and none was in the baseline. The honest figure is 10% to 11%.
+  - Latency did not change (median 2.4 s before, 2.5 s after).
+  - 17 against 18 correct answers is within the noise of the gate. It is not proof of equal quality.
+  - The ranker has a free monthly allowance on this tier. Its price is not in these costs.
+- **Status.** Decided and on.
+
+### D65. The agent loop makes the first two tool calls
+- **Decision.** `[agent] prefetch = true`. The loop calls `list_services` and `search_runbooks` with the question before the first model call. They are normal steps with spans, citations and limits. The call limit drops from 8 to 6, unless one of the two failed.
+- **Why.** The model made these two calls first in all 30 baseline runs, one per model call. Paying a model to choose them bought nothing. D60 had pointed at tool definitions as the largest part of the input. They are sent with every call, so fewer calls shrink them, the system prompt and the runbook text together.
+- **Measured.** 30 runs before and after, on 2026-12-29:
+
+| Per run | Before | After |
+|---|---|---|
+| Billed cost | $0.0036 | $0.0025 (31% lower) |
+| Without cached input | $0.0058 | $0.0044 (24% lower) |
+| Latency | 14.8 s | 9.9 s |
+| Model calls | 6.4 | 3.4 |
+| Stopped at the call limit | 10 of 30 | 2 of 30 |
+| Passed | 7 of 30 | 10 of 30 |
+
+- **Keep in mind.**
+  - Three more passed runs are noise. The same prompt passed 14 of 30 the day before (D56) and 7 now, so one run on each side cannot show that quality held. It shows only that no large drop is visible.
+  - The agent also asks for less telemetry now. Its answers are not better checked than before.
+  - 1 of 5 faults passes in both runs. The D50 rule stays unmet.
+  - The tool score of a run counts only what the model chose, so it cannot be compared with earlier records.
+- **Status.** Decided and on.
+
+### D66. The answer cache finds identical questions only
+- **Decision.** `/chat` keeps answers in memory for an hour, up to 500. A question must be the same, apart from case and spaces. Refusals and answers from the fallback search are not kept. The evals never use the cache.
+- **What was planned.** A semantic cache: a similar question gets the stored answer when the vectors are close and both name the same services, numbers and negation.
+- **Measured.** 40 pairs, half to choose the threshold and half to test it. The lowest threshold without a false hit on the first half was 0.957. On the second half it found 2 of 10 paraphrases and gave **2 false hits in 10 near misses**: "before a release" matched "after a release" (0.980), and "turn on" matched "turn off" (0.967).
+- **Why.** The rule was no false hit. Opposite questions are closer to each other than most paraphrases, so no threshold on these vectors can work, and a wrong answer during an incident costs far more than $0.0006.
+- **Keep in mind.**
+  - No hit rate is claimed. There is no real traffic to measure it on.
+  - The cache lives in one process and does not notice an ingestion. Restart the API after one.
+  - A `similarity_threshold` in the config turns similar matches on. Review that first: a question crafted to sit close to a common one could then put its answer in front of other people.
+- **Status.** Decided. On for identical questions.
+
+### D67. Routing to a cheaper model is built, off and not measured
+- **Decision.** With `[routing]` on, a cheaper model answers `/chat` first. `gpt-4.1-mini` answers again when that model refuses, returns invalid output, has no valid citation or cannot be reached. The citation check that already existed decides, so no classifier is needed.
+- **Why it is off.** No cheaper model could be deployed on 2026-12-29. Azure refused `gpt-4o-mini` (closed to new deployments), and the subscription has no quota for the nano models. It is tested with fakes only. **No saving is claimed.**
+- **Before turning it on.** Add the deployment and its price, then run `evals.gate --full`. At list prices `gpt-4o-mini` would have cost about 40% of `gpt-4.1-mini`, so routing pays only while clearly fewer than 60% of questions go to the second model. A small reasoning model may reject the temperature that `LlmClient` sends.
+- **Known weakness.** A valid citation does not prove a correct answer. A confident wrong answer from the cheap model would not be caught.
+- **Status.** Built, not measured.
+
 ## Open items
 
 These were not decided. Decide them while you build.
@@ -736,7 +812,7 @@ These came from memory or older docs. Check them before you rely on them.
 - Langfuse free plan monthly usage limit. Verified in milestone 6 (D8). The dataset-run SDK calls are not used (D61).
 - Container Apps pricing and free allowance.
 - Whether OTLP over Container Apps ingress works with scale to zero.
-- Current price of `gpt-4o` (`gpt-4.1-mini` and `text-embedding-ada-002` are in D60), and whether Batch deployments are cheaper for big eval runs.
+- Current price of `gpt-4o`: read on 2026-12-29, in `[pricing]` (D63). Still open: whether Batch deployments are cheaper for big eval runs.
 - The current OpenTelemetry attribute name for the environment. Verified in milestone 6: `deployment.environment.name`.
 - Current features of RAGAS and DeepEval.
 - Whether `gpt-6.1-sol` exists in your catalog. It is not needed now.
