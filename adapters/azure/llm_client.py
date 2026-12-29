@@ -10,7 +10,15 @@ from pydantic import BaseModel, ValidationError
 
 from core.models import ToolCall, ToolReply
 from core.settings import AzureOpenAISettings
-from core.tracing import add_run_tokens, estimate_tokens, messages_json, span
+from core.tracing import (
+    INPUT_MESSAGES,
+    OUTPUT_MESSAGES,
+    TOKENS_PREFIX,
+    add_run_tokens,
+    estimate_tokens,
+    messages_json,
+    span,
+)
 
 T = TypeVar("T", bound=BaseModel)
 
@@ -122,7 +130,7 @@ class _Recorder:
         self._span.set_attributes(attrs)
         if choices:
             message = _output_message(getattr(choices[0], "message", None))
-            self._span.set_attribute("gen_ai.output.messages", messages_json([message]))
+            self._span.set_attribute(OUTPUT_MESSAGES, messages_json([message]))
 
     def _estimate(self, input_tokens: int) -> None:
         chars = dict(self._prompt_chars or {})
@@ -131,9 +139,7 @@ class _Recorder:
         if self._schema is not None:
             chars["response_schema"] = len(json.dumps(self._schema()))
         estimate = estimate_tokens(chars, input_tokens)
-        self._span.set_attributes(
-            {f"copilot.prompt_tokens_est.{k}": v for k, v in estimate.items()}
-        )
+        self._span.set_attributes({TOKENS_PREFIX + k: v for k, v in estimate.items()})
         add_run_tokens(estimate)
 
 
@@ -203,9 +209,7 @@ class LlmClient:
         kind = "generation" if chat else "embedding"
         with span(f"{operation} {deployment}", kind, attrs) as current:
             if messages is not None and current.is_recording():
-                _guarded(
-                    lambda: current.set_attribute("gen_ai.input.messages", messages_json(messages))
-                )
+                _guarded(lambda: current.set_attribute(INPUT_MESSAGES, messages_json(messages)))
             recorder = _Recorder(current, prompt_chars, tools, schema)
             try:
                 yield recorder

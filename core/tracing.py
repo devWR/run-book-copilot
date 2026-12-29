@@ -44,9 +44,9 @@ _VERSION = "SERVICE_VERSION"
 
 _SESSION_ID = "session.id"
 _OBSERVATION_TYPE = "langfuse.observation.type"
-_INPUT_MESSAGES = "gen_ai.input.messages"
-_OUTPUT_MESSAGES = "gen_ai.output.messages"
-_TOKENS_PREFIX = "copilot.prompt_tokens_est."
+INPUT_MESSAGES = "gen_ai.input.messages"
+OUTPUT_MESSAGES = "gen_ai.output.messages"
+TOKENS_PREFIX = "copilot.prompt_tokens_est."
 
 _BATCH_DELAY_MS = 1000
 _GIT_TIMEOUT_S = 1.0
@@ -135,18 +135,18 @@ def question_span(name: str, kind: ObservationType, question: str) -> Iterator[S
     context_token = context.attach(baggage.set_baggage(_SESSION_ID, uuid.uuid4().hex, Context()))
     try:
         messages = messages_json([{"role": "user", "content": question}])
-        with span(name, kind, {_INPUT_MESSAGES: messages}) as root:
+        with span(name, kind, {INPUT_MESSAGES: messages}) as root:
             try:
                 yield root
             finally:
-                root.set_attributes({_TOKENS_PREFIX + k: v for k, v in totals.items()})
+                root.set_attributes({TOKENS_PREFIX + k: v for k, v in totals.items()})
     finally:
         context.detach(context_token)
         _run_tokens.reset(totals_token)
 
 
 def set_output(span: Span, text: str) -> None:
-    span.set_attribute(_OUTPUT_MESSAGES, messages_json([{"role": "assistant", "content": text}]))
+    span.set_attribute(OUTPUT_MESSAGES, messages_json([{"role": "assistant", "content": text}]))
 
 
 def current_trace_id() -> str | None:
