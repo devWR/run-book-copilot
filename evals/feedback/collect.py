@@ -2,6 +2,7 @@
 
 import os
 import random
+from collections import Counter
 from collections.abc import Set
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
@@ -173,15 +174,16 @@ def main(days: int) -> int:
 
 
 def _print_summary(batch: Batch) -> None:
-    """No text of a trace: a terminal is easily copied into a public place."""
+    """Totals only. `review` shows the trace ids, so a line per trace would give the judge's
+    verdict and the group away before the person has answered."""
     print(f"listed {batch.listed}, skipped {batch.skipped}, collected {len(batch.items)}")
     if not batch.items:
         print("no traces to review")
         return
-    for item in batch.items:
-        if item.triage is None:
-            result = f"not judged, {item.triage_error or 'nothing to compare'}"
-        else:
-            result = ", ".join(filter(None, (item.triage.verdict, item.triage.problem)))
-        print(f"{item.trace.trace_id}: {result}")
+    errors = Counter(i.triage_error for i in batch.items if i.triage_error)
+    judged = sum(i.triage is not None for i in batch.items)
+    print(f"judged: {judged}")
+    print(f"not judged, no evidence: {len(batch.items) - judged - errors.total()}")
+    for error, count in sorted(errors.items()):
+        print(f"failed, {error}: {count}")
     print(f"batch saved in {OUTPUT_DIR}")

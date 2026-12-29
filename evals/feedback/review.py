@@ -19,7 +19,7 @@ from pydantic import ValidationError
 from core.settings import SettingsError, load_settings
 from demo_system.ground_truth import load_faults
 from evals import agent_cases, cases
-from evals.agent_cases import AgentCase, load_agent_feedback_cases
+from evals.agent_cases import AgentCase, load_agent_feedback_cases, names_fault
 from evals.cases import EvalCase, load_feedback_cases
 from evals.feedback.batch import Batch, BatchItem, load_newest
 from evals.feedback.collect import OUTPUT_DIR
@@ -38,7 +38,7 @@ from evals.langfuse_api import LangfuseApi, Score
 CHAT_CASES = cases.FEEDBACK_DATASET
 AGENT_CASES = agent_cases.FEEDBACK_DATASET
 
-_YES_NO = {"y": True, "n": False}
+_YES_NO = {"y": True, "n": False, "yes": True, "no": False}
 _CAUSES: dict[str, Cause] = {
     "r": "retrieval",
     "p": "prompt",
@@ -57,6 +57,7 @@ _TYPES = {
     "ambiguous": "ambiguous",
     "unanswerable": "unanswerable",
 }
+_MAX_SIMILAR = 10
 _CASE_ID = re.compile(r"f([0-9]+)")
 _SCORE_NAMESPACE = uuid.UUID("5b0c7f0e-3a53-4c1c-9a53-0d6a3f1f6c2e")
 
@@ -88,7 +89,7 @@ class _Terminal:
 
     def choose[T](self, prompt: str, options: Mapping[str, T]) -> T:
         while (typed := self.ask(prompt).lower()) not in options:
-            pass
+            self.say(f"Enter one of: {', '.join(options)}")
         return options[typed]
 
     def pick(self, prompt: str, offered: tuple[str, ...], known: Set[str], kind: str) -> list[str]:
@@ -96,6 +97,8 @@ class _Terminal:
         numbers = {str(n): name for n, name in enumerate(offered, 1)}
         for number, name in numbers.items():
             self.say(f"  {number}. {name}")
+        if not offered:
+            self.say("  (none)")
         while True:
             typed = [part.strip() for part in self.ask(prompt).split(",") if part.strip()]
             names = list(dict.fromkeys(numbers.get(part, part) for part in typed))
@@ -104,6 +107,9 @@ class _Terminal:
                 return names
             for name in unknown:
                 self.say(f"{name}: not {kind}")
+                similar = sorted(k for k in known if name.lower() in k.lower())[:_MAX_SIMILAR]
+                if similar:
+                    self.say("  Similar names:\n    " + "\n    ".join(similar))
             if not names:
                 self.say("Name at least one.")
 
@@ -121,14 +127,19 @@ def review(
     today: date,
 ) -> int:
     terminal = _Terminal(input_fn, print_fn)
-    writer = _CaseWriter(terminal, chat_cases_path, agent_cases_path, corpus_dir, today)
+    stored = load_reviews(reviews_path)
+    used_ids = {r.case_id for r in stored.values() if r.case_id}
+    writer = _CaseWriter(terminal, chat_cases_path, agent_cases_path, corpus_dir, today, used_ids)
     try:
         writer.existing()
     except ValueError as exc:
         # The loaders name the file and the line. A new case would not make the file readable.
         terminal.say(f"review not run: {exc}")
         return 2
-    stored = load_reviews(reviews_path)
+    here = {i.trace.trace_id for i in batch.items}
+    lost = sum(_is_open(r) for trace_id, r in stored.items() if trace_id not in here)
+    if lost:
+        terminal.say(f"{lost} failure(s) of earlier batches can no longer become cases here.")
     pending = [i for i in _order(batch) if _is_open(stored.get(i.trace.trace_id))]
     if not pending:
         terminal.say("nothing left to review")
@@ -174,12 +185,13 @@ def _screen(item: BatchItem) -> str:
     """Leaves out the error, the refusal reason and the stop reason: they are what flags a trace."""
     trace = item.trace
     citations = "\n".join(f"{c.chunk_id}: {c.quote}" for c in trace.citations)
-    # The answer comes last, so that long evidence does not push it off the screen.
+    # Long evidence pushes what is above it off the screen, so the answer comes after it.
     blocks = [("Trace", f"{trace.trace_id} ({trace.source})"), ("Question", trace.question)]
     if trace.source == "agent":
         blocks.append(("Tool calls", "\n".join(trace.tool_calls)))
     blocks += [
         ("Evidence", trace.evidence),
+        ("Question, again", trace.question),
         ("Answer", trace.answer or ""),
         ("Citations", citations),
     ]
@@ -242,13 +254,20 @@ def _verdict(item: BatchItem) -> str:
 
 class _CaseWriter:
     def __init__(
-        self, terminal: _Terminal, chat_path: Path, agent_path: Path, corpus_dir: Path, today: date
+        self,
+        terminal: _Terminal,
+        chat_path: Path,
+        agent_path: Path,
+        corpus_dir: Path,
+        today: date,
+        used_ids: Set[str],
     ) -> None:
         self._terminal = terminal
         self._chat_path = chat_path
         self._agent_path = agent_path
         self._corpus_dir = corpus_dir
         self._today = today
+        self._used_ids = used_ids
 
     def existing(self) -> list[EvalCase | AgentCase]:
         return [
@@ -269,11 +288,11 @@ class _CaseWriter:
             return {}
         if not self._terminal.choose("Make it an eval case? [y/n]: ", _YES_NO):
             return {}
-        fields = self._chat(item, decided) if trace.source == "chat" else self._agent()
+        fields = self._chat(item, decided) if trace.source == "chat" else self._agent(item)
         if fields is None:
             self._terminal.say("Without a known fault the runner cannot repeat it. Counted only.")
             return {"not_repeatable": True}
-        case_id = _next_id(existing)
+        case_id = _next_id({c.id for c in existing} | self._used_ids)
         line = json_line(
             {
                 "id": case_id,
@@ -325,7 +344,7 @@ class _CaseWriter:
             "notes": decided.note or f"cause: {decided.cause}",
         }
 
-    def _agent(self) -> dict[str, Any] | None:
+    def _agent(self, item: BatchItem) -> dict[str, Any] | None:
         faults = load_faults()
         self._terminal.say("Which fault was active?")
         # Without its cause: that would suggest the diagnosis.
@@ -333,9 +352,13 @@ class _CaseWriter:
             self._terminal.say(f"  {fault.id}. {fault.switch} ({fault.service})")
         self._terminal.say("  0. none or unknown")
         options = {str(f.id): f.switch for f in faults} | {"0": None}
-        switch = self._terminal.choose("Fault number: ", options)
-        if switch is None:
-            return None
+        while True:
+            switch = self._terminal.choose("Fault number: ", options)
+            if switch is None:
+                return None
+            if not names_fault(item.trace.question, switch):
+                break
+            self._terminal.say("The question names it, so it cannot be used with this fault.")
         diagnosis = self._terminal.ask_text("Expected diagnosis, in your own words: ")
         self._terminal.say("Tools:")
         tools = self._terminal.pick(
@@ -356,8 +379,9 @@ class _CaseWriter:
         }
 
 
-def _next_id(existing: list[EvalCase | AgentCase]) -> str:
-    numbers = [int(m[1]) for c in existing if (m := _CASE_ID.fullmatch(c.id))]
+def _next_id(used: Set[str]) -> str:
+    # A case that was moved to the main set is only known from its review.
+    numbers = [int(m[1]) for case_id in used if (m := _CASE_ID.fullmatch(case_id))]
     return f"f{max(numbers, default=0) + 1:03d}"
 
 

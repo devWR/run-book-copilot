@@ -174,16 +174,28 @@ def test_batches_go_to_the_ignored_directory():
     assert collect_module.OUTPUT_DIR.as_posix().endswith("evals/output/feedback")
 
 
-def test_the_command_prints_no_text_of_a_trace(environment, tmp_path, capsys):
-    environment(FakeApi(traces(3)), FakeLlm(5, [SUSPECT, provider_error(), OK]))
+def test_the_command_prints_only_totals(environment, tmp_path, capsys):
+    unread = chat_trace("t4", 400, question="question 4")
+    no_evidence = [root_span(trace_id="t3", seconds=300, question="question 3")]
+    api = FakeApi([*traces(3), *no_evidence, *unread], unreadable=["t4"])
+    environment(api, FakeLlm(5, [SUSPECT, provider_error(), OK]))
     assert command.main(["collect"]) == 0
     out, err = capsys.readouterr()
-    assert "listed 3" in out
-    assert "t2: suspect, unsupported" in out
-    assert "t1: not judged, APIConnectionError" in out
-    assert "t0: ok" in out
-    for hidden in ("question 1", "The pool is full", "SECRET REASON", "host.example", "key"):
-        assert hidden not in out + err
+    for total in (
+        "listed 5, skipped 0, collected 5",
+        "judged: 2",
+        "not judged, no evidence: 1",
+        "failed, APIConnectionError: 1",
+        "failed, HTTP 500: 1",
+        str(tmp_path),
+    ):
+        assert total in out
+    # `review` shows the trace id, so a line per trace here would give the verdict away.
+    shown = (out + err).replace(str(tmp_path), "")
+    for hidden in ("t0", "t1", "t2", "t3", "t4", "suspect", "ok", "unsupported", "flagged"):
+        assert hidden not in shown
+    for hidden in ("random", "question 1", "The pool is full", "REASON", "host.example", "key"):
+        assert hidden not in shown
     assert len(list(tmp_path.iterdir())) == 1
 
 

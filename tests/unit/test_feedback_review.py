@@ -470,12 +470,80 @@ def test_no_or_an_unknown_fault_is_not_repeatable_and_makes_no_case(desk):
     assert "nothing left to review" in desk.screen
 
 
-def test_a_case_that_the_model_refuses_is_not_written(desk):
+def test_a_question_that_names_the_fault_asks_for_the_fault_again_at_once(desk):
     trace = agent_item(question="is payment errors on?")
-    assert desk.run(batch(trace), *FAILED, *AGENT_CASE[:-1]) == 0
-    assert "names the fault" in desk.screen
+    desk.run(batch(trace), *FAILED, "y", "2", "1", *AGENT_CASE[2:])
+    assert desk.screen.count("cannot be used with this fault") == 1
+    assert [p for p in desk.prompts if "Fault" in p] == ["Fault number: "] * 2
+    assert load_agent_feedback_cases(desk.agent)[0].fault == "slow_handler"
+
+
+def test_a_question_that_names_the_fault_can_still_be_not_repeatable(desk):
+    desk.run(batch(agent_item(question="is payment_errors on?")), *FAILED, "y", "2", "0")
+    assert desk.stored["t1"].not_repeatable
     assert not desk.agent.exists()
-    assert desk.stored["t1"].case_id is None
+
+
+def test_no_retrieved_documents_are_shown_as_none(desk):
+    desk.run(batch(item(documents=())), *FAILED, "y", "easy", DOCUMENT, "Text.", "y")
+    assert "Retrieved documents:\n  (none)\n" in desk.screen
+
+
+def test_an_unknown_document_lists_at_most_ten_corpus_paths_that_contain_it(desk):
+    for n in range(12):
+        (desk.corpus / f"services/pay-{n:02d}.md").write_text("text")
+    desk.run(batch(item()), *FAILED, "y", "easy", "PAY-", "503.md", "1", "Text.", "y")
+    listed = [line for line in desk.screen.splitlines() if "services/pay-" in line]
+    assert len(listed) == 10
+    assert f"    {DOCUMENT}\n" in desk.screen
+
+
+@pytest.mark.parametrize(("typed", "good"), [("yes", True), ("NO", False)])
+def test_yes_and_no_can_be_written_out(desk, typed, good):
+    desk.run(batch(item()), typed, *(("",) if good else ("m", "", "no")))
+    assert desk.stored["t1"].good is good
+
+
+def test_a_wrong_input_names_the_valid_ones(desk):
+    desk.run(batch(item()), "maybe", "n", "luck", "m", "", "n")
+    assert "Enter one of: y, n, yes, no" in desk.screen
+    assert "Enter one of: r, p, t, m, retrieval, prompt, tool, model" in desk.screen
+
+
+def test_an_id_of_a_case_that_was_moved_away_is_not_used_again(desk):
+    append_review(desk.reviews, make_review("moved", case_id="f007"))
+    desk.run(batch(item()), *FAILED, *CHAT_CASE)
+    assert desk.stored["t1"].case_id == "f008"
+
+
+def test_failures_that_lost_their_batch_are_counted_in_one_line(desk):
+    for review_ in (
+        make_review("lost1"),
+        make_review("lost2"),
+        make_review("done", case_id="f001"),
+        make_review("counted", not_repeatable=True),
+        make_review("fine", good=True, cause=None),
+    ):
+        append_review(desk.reviews, review_)
+    assert desk.run(batch(item()), *FAILED, "n") == 0
+    [line] = [x for x in desk.screen.splitlines() if "can no longer become" in x]
+    assert line.startswith("2 ")
+    append_review(desk.reviews, make_review("t1", case_id="f002"))
+    assert desk.run(batch(item())) == 0
+    assert "can no longer become" in desk.screen
+    assert "nothing left to review" in desk.screen
+
+
+def test_an_open_failure_of_this_batch_is_not_called_lost(desk):
+    append_review(desk.reviews, make_review())
+    desk.run(batch(item()), "n")
+    assert "can no longer become" not in desk.screen
+
+
+def test_the_question_is_repeated_just_before_the_answer(desk):
+    desk.run(batch(agent_item()), "y", "")
+    after_evidence = desk.screen.partition("EVIDENCE TEXT")[2]
+    assert "QUESTION of t1" in after_evidence.partition("ANSWER TEXT")[0]
 
 
 def test_a_trace_without_a_question_cannot_become_a_case(desk):

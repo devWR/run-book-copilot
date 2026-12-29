@@ -16,6 +16,11 @@ TOOLS = frozenset(
 CASES_PER_FAULT = 3
 
 
+def names_fault(question: str, fault: str) -> bool:
+    q = question.lower()
+    return fault in q or fault.replace("_", " ") in q
+
+
 class AgentCase(BaseModel):
     model_config = ConfigDict(frozen=True, extra="forbid")
 
@@ -45,8 +50,7 @@ class AgentCase(BaseModel):
 
     @model_validator(mode="after")
     def _question_does_not_name_the_fault(self) -> Self:
-        q = self.question.lower()
-        if self.fault in q or self.fault.replace("_", " ") in q:
+        if names_fault(self.question, self.fault):
             raise ValueError(f"case {self.id}: the question names the fault")
         return self
 
