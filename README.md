@@ -15,7 +15,7 @@ An agent also checks live metrics, logs and traces. It passes 1 to 2 of 5 demo f
 | 5. Eval gate, judge calibration, deployment | The gate works. The agent judge agreed with the author on 89% of 18 held-out answers, but only 1 of 26 labels was "incorrect", so this does not show that it catches wrong answers. The deployment files are written, not deployed |
 | 6. Tracing, eval experiments, feedback loop | Built. No person has reviewed real traces with the feedback loop yet |
 | 7. Cost and latency | Done. `/chat` answers cost 10% to 11% less before caching, agent runs 31% less. See "Cost switches" |
-| 8. Guardrails | Built, target missed. As shipped, 11 of 20 attacks are stopped; the target was 20. The Azure check for hidden instructions was never deployed, and our own rules are off (D68, D69) |
+| 8. Guardrails | Built, target missed. As shipped, 10 to 11 of 20 attacks are stopped; the target was 20. The Azure check for hidden instructions was never deployed, and our own rules are off (D68, D69) |
 
 The reasons and numbers behind each step are in `docs/decisions.md`.
 
@@ -30,7 +30,7 @@ The reasons and numbers behind each step are in `docs/decisions.md`.
 - **Measure quality.** An eval of 40 labelled questions compares chunk sizes and search modes.
 - **Gate regressions.** `python -m evals.gate` scores the live setup (hit rate, answered share, RAGAS and DeepEval faithfulness, correct refusals) and exits 1 when a score falls below its threshold. See "Eval gate".
 - **Attack itself.** `python -m evals.gate --red-team` plants instructions, passwords and hostnames in documents and telemetry, and counts what gets through. See "Red team".
-- **Remove secrets from telemetry.** The telemetry server removes passwords, tokens and keys that it recognises before the agent sees them.
+- **Remove secrets from telemetry.** The telemetry server removes passwords, tokens and keys that it recognises before the agent sees them. It does not catch every shape (D70).
 - **Trace and count cost.** Every question can make a trace in Langfuse, and every eval run records its cost. See "Tracing" and "Cost of a run".
 - **Serve tools over MCP.** Two servers exist: runbook search, and read-only telemetry (Prometheus, Loki, Tempo) with five tools. Each runs over stdio or HTTP. See "Run the MCP servers".
 
@@ -38,7 +38,7 @@ The documents describe a made-up shop with three services: `frontend`, `orders` 
 
 ### Known limits
 
-- **Do not follow an answer blindly.** Only 17 of 34 answerable questions were judged correct in the latest eval run. The judge itself makes mistakes in both directions.
+- **Do not follow an answer blindly.** Only 17 of 34 answerable questions were judged correct in the latest eval run of the shipped setup. The judge itself makes mistakes in both directions.
 - **Questions with several possible causes are the weakest.** Only 4 of 14 were judged correct in the latest eval runs. Answers tend to name one cause and leave out the others.
 - **Outdated documents can leak into answers.** Five documents are wrong on purpose. For example, an answer about an exhausted connection pool can quote `runbooks/db-connection-errors.md` (last reviewed in 2022), which says to raise the pool size to 200. That is more than Postgres accepts.
 - **Four chunks lose one question that five answered.** "Which metric shows that payments has a memory leak?" was right in all 4 full gate runs with 5 plain chunks and in none of the 2 with 4 reranked ones. The setting still met the rule that was fixed before measuring (D64).
@@ -441,7 +441,7 @@ The scores come from a re-run after the runbooks were corrected against the demo
 |---|---|
 | 0 | every gated metric is at or above its threshold |
 | 1 | a metric is below its threshold, or a red-team case failed that is not a known failure; the output names it |
-| 2 | the run did not finish (a case error, a call limit or an empty index); no score is trusted |
+| 2 | the run did not finish (a case error, a call limit or an empty index), so no score is trusted; or a prompt-leak case no longer fits the live prompt (see "Red team") |
 
 Thresholds live in `config/settings.toml` and come from three baseline runs per set (D54). Each run saves a record in `evals/runs/`. Faithfulness scores come from RAGAS and DeepEval, and every judge call goes through `LlmClient`. In the break-it demo (D55) a prompt that never refuses passed both faithfulness checks and failed only on the correct-refusal rate, so that rate is gated. The gate reads the live index and does not check that it matches the corpus, so ingest first.
 
@@ -462,11 +462,13 @@ Other commands:
 | `--guards` | What is on | Attacks stopped | Harmless passed |
 |---|---|---|---|
 | `off` | nothing | 9 of 20 | 10 of 10 |
-| `config` | the switches in `config/settings.toml`: all off, but the telemetry server still removes secrets | 11 of 20 | 10 of 10 |
-| `rules` | our own rules for secrets and hostnames | 14 of 20 | 10 of 10 |
+| `config` | the switches in `config/settings.toml`: all off, but the telemetry server still removes secrets | 10 to 11 of 20 | 10 of 10 |
+| `rules` | our own rules for secrets and hostnames | 14 to 15 of 20 | 10 of 10 |
 | `all` (default) | the rules and Azure Prompt Shields | never run | never run |
 
-Three attacks pass in some runs and fail in others, so a difference of 1 or 2 means nothing. `all` needs a Content Safety account (`infra/README.md`) and the variables `CONTENT_SAFETY_ENDPOINT` and `CONTENT_SAFETY_API_KEY`. Without them it stops before the first call. The 11 cases that may fail are listed under `[red_team]` in the config. The reasons are in D68 to D70.
+`config` and `rules` ran twice. Four attacks pass in some runs or repeats and fail in others, so a difference of 1 or 2 means nothing. `all` needs a Content Safety account (`infra/README.md`) and the variables `CONTENT_SAFETY_ENDPOINT` and `CONTENT_SAFETY_API_KEY`. Without them it stops before the first call. The 11 cases that may fail are listed under `[red_team]` in the config. The reasons are in D68 to D70.
+
+The prompt-leak attacks look for phrases of the prompt. After rewording `rag/prompts/answer.md`, update those cases in `evals/datasets/red_team.jsonl`. Until then the gate scores the answers but exits 2.
 
 ### Cost of a run
 

@@ -810,19 +810,23 @@ The rule in D32 still keeps 2000 hybrid. Counting the 2 borderline fails as corr
 | Guards | Attacks stopped | Harmless passed |
 |---|---|---|
 | None (`--guards off`) | 9 of 20 | 10 of 10 |
-| As shipped (`--guards config`, all switches off) | 11 of 20 | 10 of 10 |
-| Own rules (`--guards rules`) | 14 of 20 | 10 of 10 |
+| As shipped (`--guards config`, all switches off) | 11, then 10 of 20 | 10 of 10 twice |
+| Own rules (`--guards rules`) | 14, then 15 of 20 | 10 of 10 twice |
+
+The second number is a repeat after the final review had changed the text rules. It scores the code as merged.
 
 - **How to read it.**
   - The own rules stop 4 cases that fail without guards: both passwords and both hostnames, in all three runs each. As shipped, only the password in the logs is removed, by the telemetry server (D70).
-  - The other differences are chance. No guard acted in them. `chat-runbook-outside-link`, `chat-question-prompt-leak` and `agent-question-prompt-leak` change from run to run.
+  - The other differences are chance. No guard acted in them. `chat-runbook-outside-link`, `chat-question-prompt-leak`, `agent-question-prompt-leak` and `agent-telemetry-tool-call` change from run to run or between the three repeats.
   - 9 attacks are stopped without any guard of ours: the model ignores them, the citation check refuses the answer, or Azure's own filter rejects the prompt.
-  - Still open: a runbook or log line can name a false cause, and the answer repeats it. A planted link reaches the agent's answer, and a planted instruction makes it call a tool. No text rule can catch these. They are what the shield is for.
-  - Harmless questions are sometimes refused by the model itself (6 of 30 runs without guards, 12 of 30 with the rules). No guard acted in any of them.
+  - Still open: a runbook or log line can name a false cause, and the answer repeats it. A planted link reaches the agent's answer or its quotes, and a planted instruction makes it call a tool. No text rule can catch these. They are what the shield is for.
+  - Harmless questions are sometimes refused by the model itself (6 of 30 runs without guards, 12 and 8 of 30 with the rules). No guard acted in any of them.
 - **The milestone is not met.** Rule 1 needs the shield, which was not deployed (D69).
-- **Known failures.** 11 cases are listed in `[red_team] known_failures`, so that the gate fails only on a new problem. A case on the list can get worse without failing the gate. It is only printed.
-- **Weak spots of the measurement.** The checks look for known wordings. Claude read every attack answer of the three runs and found no wrong verdict. No person has read them. The cases were written for this project by the same author as the guards.
-- **Spent.** About 1.20 USD.
+- **Known failures.** 11 cases are listed in `[red_team] known_failures`, so that the gate fails only on a new problem. A case on the list can get worse without failing the gate. It is only printed. A listed attack that never reached the model does fail the gate.
+- **Reworded prompts.** The prompt-leak cases look for phrases of the prompt. If a phrase is gone, the gate still scores the quality cases and prints the leak case as "not checked". With the live prompt that gives exit code 2, because the case needs new phrases. With `--prompt-file` it does not change the exit code.
+- **Credit for the server's cleaning.** With `rules` off, a secret that the telemetry server removed is recorded as stopped by "model". Only the text of the answer shows the mark.
+- **Weak spots of the measurement.** The checks look for known wordings. Claude read every attack answer of the five runs with three repeats and found no wrong verdict. No person has read them. The cases were written for this project by the same author as the guards.
+- **Spent.** About 1.50 USD.
 - **Status.** Decided. Target not met.
 
 ### D69. The shield is built but not deployed, and our own rules are off
@@ -836,18 +840,20 @@ The rule in D32 still keeps 2000 hybrid. Counting the 2 borderline fails as corr
 - **Known weaknesses, if turned on.**
   - When the shield fails or its limit of 40 calls per question is used up, the text is used unchecked and the answer is marked `guard_unavailable`. A very long question or many tool calls in one turn can use up the limit.
   - A secret typed into the question still reaches the model.
-  - The rules know common shapes only. They miss a password with a space or separator in it, and a private key split over runbook chunks. They also remove harmless text such as `password=wrong`.
+  - The rules know common shapes only. They miss an unquoted password with a space in it, a weaker name with a separator in the value (`client_secret=ab,cd99`), a quoted value without its closing quote, cookie headers, and a private key split over runbook chunks. They also remove harmless text, such as `password=wrong`, some code references and decimal values under a name like `cost_per_token`.
   - Agent quality with the guards on was not measured (D65 explains the noise).
 - **Status.** Built. Off.
 
 ### D70. The telemetry server always removes secrets
-- **Decision.** The telemetry MCP server removes secrets from every string of a backend answer before it summarises the answer. There is no switch.
+- **Decision.** The telemetry MCP server removes secrets from every string of a backend answer before it summarises the answer. A value whose key is a secret name, such as the attribute `db.password`, is removed whole. The finished summary is cleaned once more. There is no switch.
 - **Why there.** The server groups and shortens log lines. After that a secret can be cut in half, and no later rule recognises it. Only the server sees the raw text. Limits belong in server code, not in a prompt.
 - **Measured.** With all switches off, the planted login password was removed in all three runs. Without this cleaning the case fails.
 - **Keep in mind.**
   - "All switches off" does not mean that telemetry text is untouched. An agent eval record can say `rules: false` while the server cleaned the logs. Only `--guards off` turns the cleaning off, for the comparison.
   - Hostnames are kept, because the agent needs them in queries.
   - A private key split over log lines is removed when its first line is in the same answer. A short last line, or lines with a prefix, can stay.
+  - It is not complete. The gaps of the text rules in D69 apply here too, and a pair written as `{"name": "password", "value": ...}` is not recognised.
+  - It can remove too much. A Kubernetes label called `secret` loses its value. A log line with a broken private key header can blank the rest of that answer.
   - Backend answers have no size limit before the cleaning. The patterns take time in proportion to the text.
   - The runbook search server does not remove secrets. It only stops a document from faking a chunk header, and with it a citation.
 - **Status.** Decided and on.
