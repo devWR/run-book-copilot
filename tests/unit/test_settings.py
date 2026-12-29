@@ -79,3 +79,8 @@ def test_eval_chunk_sizes_must_be_positive_and_unique(tmp_path, full_env, sizes)
     bad = _variant(tmp_path, "chunk_sizes = [300, 800, 2000]", f"chunk_sizes = {sizes}")
     with pytest.raises(SettingsError):
         load_settings(bad, full_env)
+
+
+def test_loads_feedback_section(full_env):
+    f = load_settings(TOML, full_env).feedback
+    assert (f.flagged_max, f.random_size, f.judge_max_calls) == (10, 10, 25)

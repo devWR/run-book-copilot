@@ -1,0 +1,216 @@
+import json
+from datetime import timedelta
+from pathlib import Path
+
+import httpx
+import openai
+import pytest
+from feedback_spans import T0, FakeApi, chat_trace, root_span, search_span
+
+from adapters.azure.llm_client import ModelOutputError
+from core.settings import FeedbackSettings
+from evals.feedback import __main__ as command
+from evals.feedback import collect as collect_module
+from evals.feedback.batch import load_newest
+from evals.feedback.collect import collect, load_known_questions
+from evals.feedback.triage import TriageVerdict
+from evals.langfuse_api import LangfuseError
+from fakes import FakeLlm
+
+OK = TriageVerdict(reason="fine", verdict="ok", problem=None)
+SUSPECT = TriageVerdict(reason="SECRET REASON", verdict="suspect", problem="unsupported")
+SETTINGS = FeedbackSettings(flagged_max=10, random_size=10, judge_max_calls=25)
+NOW = T0 + timedelta(hours=5)
+SECRET = "https://host.example.com key=abc"
+
+
+def provider_error() -> openai.APIError:
+    return openai.APIConnectionError(message=SECRET, request=httpx.Request("POST", SECRET[:24]))
+
+
+def run(api, llm, out_dir, **options):
+    defaults = {
+        "days": 7,
+        "seed": 3,
+        "reviewed": set(),
+        "known_questions": set(),
+        "out_dir": out_dir,
+        "now": NOW,
+    }
+    return collect(api, llm, "PROMPT", SETTINGS, **defaults | options)
+
+
+def traces(count: int) -> list[dict]:
+    return [
+        s
+        for n in range(count)
+        for s in chat_trace(f"t{n}", n * 60, question=f"question {n}", error="E")
+    ]
+
+
+def test_picked_traces_are_judged_and_saved(tmp_path):
+    api = FakeApi([*traces(2), *chat_trace("e1", 500, environment="eval")])
+    batch, finished = run(api, FakeLlm(5, [SUSPECT, OK]), tmp_path, reviewed={"t0"})
+    assert finished
+    assert sorted(api.names_read) == ["chat_request", "invoke_agent"]
+    assert api.traces_read == ["t1"]
+    assert (batch.listed, batch.skipped, batch.days, batch.seed) == (2, 1, 7, 3)
+    assert batch.created_at == NOW
+    [item] = batch.items
+    assert item.triage == SUSPECT
+    assert item.triage_error is None
+    assert (item.picked.flagged, item.picked.random) == (True, True)
+    assert "check the connection pool" in item.trace.evidence
+    assert load_newest(tmp_path) == batch
+
+
+def test_the_newest_batch_is_loaded(tmp_path):
+    run(FakeApi(traces(1)), FakeLlm(5, [OK]), tmp_path)
+    later = NOW + timedelta(days=1)
+    newest, _ = run(FakeApi(traces(2)), FakeLlm(5, [OK, OK]), tmp_path, now=later)
+    assert load_newest(tmp_path) == newest
+
+
+def test_only_the_asked_days_are_listed(tmp_path):
+    batch, _ = run(FakeApi(traces(1)), FakeLlm(5), tmp_path, now=T0 + timedelta(days=8))
+    assert batch.listed == 0
+
+
+@pytest.mark.parametrize(
+    "spans",
+    [
+        [root_span(answer=None, error="APIError")],
+        [search_span(), root_span()],
+        chat_trace(question=""),
+    ],
+    ids=["no answer", "no evidence", "no question"],
+)
+def test_a_trace_that_cannot_be_rebuilt_gets_no_judge_call(tmp_path, spans):
+    llm = FakeLlm(5)
+    batch, finished = run(FakeApi(spans), llm, tmp_path)
+    assert finished
+    assert llm.calls == 0
+    assert (batch.items[0].triage, batch.items[0].triage_error) == (None, None)
+
+
+@pytest.mark.parametrize("error", [provider_error(), ModelOutputError(SECRET)])
+def test_a_judge_error_is_stored_as_its_type_and_the_next_is_judged(tmp_path, error):
+    batch, finished = run(FakeApi(traces(2)), FakeLlm(5, [error, OK]), tmp_path)
+    assert finished
+    assert [i.triage_error for i in batch.items] == [type(error).__name__, None]
+    assert [i.triage for i in batch.items] == [None, OK]
+    [path] = tmp_path.iterdir()
+    assert "host.example.com" not in path.read_text()
+
+
+def test_a_trace_that_cannot_be_read_is_kept_and_the_next_goes_on(tmp_path):
+    api = FakeApi(traces(2), unreadable=["t1"])
+    batch, finished = run(api, FakeLlm(5, [OK]), tmp_path)
+    assert finished
+    first, second = batch.items
+    assert (first.trace.trace_id, first.trace.evidence) == ("t1", "")
+    assert (first.triage, first.triage_error) == (None, "HTTP 500")
+    assert second.triage == OK
+
+
+def test_the_call_limit_keeps_what_was_judged(tmp_path):
+    batch, finished = run(FakeApi(traces(3)), FakeLlm(2, [OK, SUSPECT]), tmp_path)
+    assert not finished
+    assert [i.triage for i in batch.items] == [OK, SUSPECT]
+    assert load_newest(tmp_path) == batch
+
+
+def test_an_empty_batch_does_not_hide_the_one_before(tmp_path):
+    batch, finished = run(FakeApi([]), FakeLlm(5), tmp_path)
+    assert finished
+    assert batch.items == ()
+    assert list(tmp_path.iterdir()) == []
+
+
+def test_known_questions_come_from_all_three_eval_files():
+    known = load_known_questions()
+    assert len(known) >= 40
+    m1 = Path("evals/datasets/m1_questions.jsonl").read_text(encoding="utf-8").splitlines()
+    retrieval = Path("evals/datasets/retrieval_cases.jsonl").read_text(encoding="utf-8")
+    agent = Path("evals/agent_cases.jsonl").read_text(encoding="utf-8").splitlines()
+    for line in (*m1, *retrieval.splitlines(), *agent):
+        assert json.loads(line)["question"] in known
+
+
+@pytest.fixture
+def environment(monkeypatch, full_env, tmp_path):
+    """The command with fake clients. `use` sets what they return."""
+    for name, value in full_env.items():
+        monkeypatch.setenv(name, value)
+    monkeypatch.setattr(collect_module, "OUTPUT_DIR", tmp_path)
+    monkeypatch.setattr(collect_module, "_now", lambda: NOW)
+
+    def use(api, llm):
+        monkeypatch.setattr(collect_module.LangfuseApi, "from_env", lambda env: api)
+        monkeypatch.setattr(collect_module, "_judge", lambda settings: llm)
+
+    return use
+
+
+def test_batches_go_to_the_ignored_directory():
+    assert collect_module.OUTPUT_DIR.as_posix().endswith("evals/output/feedback")
+
+
+def test_the_command_prints_no_text_of_a_trace(environment, tmp_path, capsys):
+    environment(FakeApi(traces(3)), FakeLlm(5, [SUSPECT, provider_error(), OK]))
+    assert command.main(["collect"]) == 0
+    out, err = capsys.readouterr()
+    assert "listed 3" in out
+    assert "t2: suspect, unsupported" in out
+    assert "t1: not judged, APIConnectionError" in out
+    assert "t0: ok" in out
+    for hidden in ("question 1", "The pool is full", "SECRET REASON", "host.example", "key"):
+        assert hidden not in out + err
+    assert len(list(tmp_path.iterdir())) == 1
+
+
+def test_the_command_exits_2_at_the_call_limit(environment, tmp_path, capsys):
+    environment(FakeApi(traces(2)), FakeLlm(1, [OK]))
+    assert command.main(["collect"]) == 2
+    assert "call limit" in capsys.readouterr().out
+    assert len(load_newest(tmp_path).items) == 1
+
+
+def test_no_traces_is_said_and_is_no_failure(environment, capsys):
+    environment(FakeApi([]), FakeLlm(5))
+    assert command.main(["collect", "--days", "30"]) == 0
+    assert "no traces" in capsys.readouterr().out
+
+
+def test_a_failed_listing_exits_2_with_the_status_only(environment, capsys):
+    class Refused(FakeApi):
+        def list_spans(self, **_):
+            raise LangfuseError("HTTP 401")
+
+    environment(Refused([]), FakeLlm(5))
+    assert command.main(["collect"]) == 2
+    assert "HTTP 401" in capsys.readouterr().out
+
+
+def test_missing_langfuse_variables_stop_before_the_judge(monkeypatch, capsys):
+    monkeypatch.setattr(collect_module, "_judge", lambda settings: pytest.fail("built a judge"))
+    assert command.main(["collect"]) == 2
+    assert "OTEL_EXPORTER_OTLP_TRACES_ENDPOINT" in capsys.readouterr().out
+
+
+def test_a_setup_error_is_printed_as_its_type(monkeypatch, capsys):
+    def fail(env):
+        raise httpx.InvalidURL(SECRET)
+
+    monkeypatch.setattr(collect_module.LangfuseApi, "from_env", fail)
+    assert command.main(["collect"]) == 2
+    out, err = capsys.readouterr()
+    assert "InvalidURL" in out
+    assert "host.example" not in out + err
+
+
+@pytest.mark.parametrize("days", ["0", "31", "x"])
+def test_days_outside_the_kept_30_are_refused(days):
+    with pytest.raises(SystemExit) as caught:
+        command.main(["collect", "--days", days])
+    assert caught.value.code == 2

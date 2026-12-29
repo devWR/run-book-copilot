@@ -126,6 +126,12 @@ class GateSettings(_Strict):
         return v
 
 
+class FeedbackSettings(_Strict):
+    flagged_max: int = Field(ge=0)
+    random_size: int = Field(ge=0)
+    judge_max_calls: int = Field(gt=0)
+
+
 class AgentSettings(_Strict):
     max_model_calls: int = Field(ge=2)  # one call is kept for the final answer without tools
     token_budget: int = Field(gt=0)
@@ -167,6 +173,7 @@ class Settings(_Strict):
     answer: AnswerSettings
     eval: EvalSettings
     gate: GateSettings
+    feedback: FeedbackSettings
     agent: AgentSettings
     mcp_servers: tuple[McpServerSettings, ...] = ()
 

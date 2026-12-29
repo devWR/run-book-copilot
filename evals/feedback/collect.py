@@ -1,0 +1,171 @@
+"""Reads real traces from Langfuse, picks some and asks the judge about each one."""
+
+import os
+import random
+from collections.abc import Set
+from datetime import UTC, datetime, timedelta
+from pathlib import Path
+
+import openai
+
+from adapters.azure.llm_client import (
+    CallLimitExceeded,
+    LlmClient,
+    ModelOutputError,
+    build_sdk_client,
+)
+from agent.loop import prompt_version
+from core.settings import FeedbackSettings, Settings, SettingsError, load_settings
+from core.tracing import TracingConfigError
+from evals import m1_check
+from evals.agent_cases import load_agent_cases
+from evals.cases import load_cases
+from evals.feedback.batch import Batch, BatchItem, save
+from evals.feedback.select import EVAL_ENVIRONMENT, candidates, pick
+from evals.feedback.traces import ROOT_NAMES, FeedbackTrace, rebuild, roots
+from evals.feedback.triage import load_triage_prompt, triage
+from evals.langfuse_api import LangfuseApi, LangfuseError
+
+OUTPUT_DIR = Path(__file__).parents[1] / "output" / "feedback"
+
+# Far longer than any run may take, and it keeps the query small.
+_LONGEST_TRACE = timedelta(hours=1)
+
+
+def collect(
+    api: LangfuseApi,
+    llm: LlmClient,
+    prompt: str,
+    settings: FeedbackSettings,
+    *,
+    days: int,
+    seed: int,
+    reviewed: Set[str],
+    known_questions: Set[str],
+    out_dir: Path,
+    now: datetime,
+) -> tuple[Batch, bool]:
+    """Returns the batch, and False if the call limit stopped it. An empty batch is not saved."""
+    start = now - timedelta(days=days)
+    spans = [s for name in ROOT_NAMES for s in api.list_spans(start=start, end=now, name=name)]
+    listed = [t for t in roots(spans) if t.environment != EVAL_ENVIRONMENT]
+    kept = candidates(listed, reviewed=reviewed, known_questions=known_questions)
+    by_id = {t.trace_id: t for t in kept}
+    items: list[BatchItem] = []
+    finished = True
+    for picked in pick(
+        listed,
+        reviewed=reviewed,
+        known_questions=known_questions,
+        flagged_max=settings.flagged_max,
+        random_size=settings.random_size,
+        seed=seed,
+    ):
+        trace = by_id[picked.trace_id]
+        verdict, error = None, None
+        try:
+            trace = _read(api, trace)
+            # The judge compares the answer with the evidence, so it needs both.
+            if trace.question and trace.answer and trace.evidence:
+                verdict = triage(trace, llm, prompt)
+        except CallLimitExceeded:
+            finished = False
+            break
+        except LangfuseError as exc:
+            error = str(exc)
+        except (openai.APIError, ModelOutputError) as exc:
+            error = type(exc).__name__
+        items.append(BatchItem(trace=trace, picked=picked, triage=verdict, triage_error=error))
+    batch = Batch(
+        created_at=now,
+        days=days,
+        seed=seed,
+        prompt_version=prompt_version(prompt),
+        listed=len(listed),
+        skipped=len(listed) - len(kept),
+        items=tuple(items),
+    )
+    if items:
+        # `review` opens the newest file. An empty one would hide a batch that still waits.
+        save(batch, out_dir)
+    return batch, finished
+
+
+def _read(api: LangfuseApi, root: FeedbackTrace) -> FeedbackTrace:
+    end = root.started_at + _LONGEST_TRACE
+    return rebuild(root, api.list_spans(start=root.started_at, end=end, trace_id=root.trace_id))
+
+
+def load_known_questions() -> set[str]:
+    return {
+        *(c.question for c in load_cases()),
+        *(c.question for c in load_agent_cases()),
+        *(c["question"] for c in m1_check.load_cases()),
+    }
+
+
+def _now() -> datetime:
+    return datetime.now(UTC)
+
+
+def _judge(settings: Settings) -> LlmClient:
+    oai = settings.azure_openai
+    return LlmClient(
+        build_sdk_client(oai),
+        settings.eval.judge_deployment,
+        oai.embedding_deployment,
+        oai.embedding_dimensions,
+        max_calls=settings.feedback.judge_max_calls,
+        temperature=0.0,
+    )
+
+
+def main(days: int) -> int:
+    try:
+        api = LangfuseApi.from_env(os.environ)
+    except TracingConfigError as exc:
+        print(f"collect not run: {exc}")
+        return 2
+    except Exception as exc:
+        # The text of a client error can hold the URL.
+        print(f"collect not run: Langfuse setup failed with {type(exc).__name__}")
+        return 2
+    try:
+        settings = load_settings()
+        batch, finished = collect(
+            api,
+            _judge(settings),
+            load_triage_prompt(),
+            settings.feedback,
+            days=days,
+            seed=random.SystemRandom().randrange(2**32),
+            reviewed=set(),
+            known_questions=load_known_questions(),
+            out_dir=OUTPUT_DIR,
+            now=_now(),
+        )
+    except (SettingsError, LangfuseError) as exc:
+        print(f"collect not run: {exc}")
+        return 2
+    finally:
+        api.close()
+    _print_summary(batch)
+    if not finished:
+        print("stopped at the call limit: the batch holds only what was judged before it")
+        return 2
+    return 0
+
+
+def _print_summary(batch: Batch) -> None:
+    """No text of a trace: a terminal is easily copied into a public place."""
+    print(f"listed {batch.listed}, skipped {batch.skipped}, collected {len(batch.items)}")
+    if not batch.items:
+        print("no traces to review")
+        return
+    for item in batch.items:
+        if item.triage is None:
+            result = f"not judged, {item.triage_error or 'nothing to compare'}"
+        else:
+            result = ", ".join(filter(None, (item.triage.verdict, item.triage.problem)))
+        print(f"{item.trace.trace_id}: {result}")
+    print(f"batch saved in {OUTPUT_DIR}")

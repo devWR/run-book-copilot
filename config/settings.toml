@@ -71,6 +71,12 @@ deepeval_faithfulness = 0.95
 correct_refusal_rate = 0.83        # 5 of the 6 unanswerable cases
 min_answered = 15
 
+# The feedback loop (python -m evals.feedback). Each collected trace costs at most one judge call.
+[feedback]
+flagged_max = 10
+random_size = 10
+judge_max_calls = 25    # at most 20 traces, with headroom
+
 [agent]
 max_model_calls = 8          # 7 with tools, the last one is the final answer without tools
 token_budget = 40000         # first guess, to be retuned from live runs
