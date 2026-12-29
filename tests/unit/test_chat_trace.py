@@ -154,7 +154,7 @@ def test_refusal_is_the_output_of_the_root(chat, spans):
     assert "no valid citation" in root["gen_ai.output.messages"]
 
 
-def test_search_span_has_query_documents_and_top_score(chat, spans):
+def test_search_span_has_query_documents_and_top_score(chat, spans, full_env):
     chat(_llm([GOOD]), _index([_row(0.9), _row(0.4)]))
     s = _by_name(spans)["search runbooks"].attributes
     assert s["langfuse.observation.type"] == "retriever"
@@ -166,7 +166,9 @@ def test_search_span_has_query_documents_and_top_score(chat, spans):
     ]
     assert s["copilot.top_score"] == 0.9
     assert s["copilot.search.mode"] == "hybrid"
-    assert s["copilot.search.top_k"] == 5
+    chat_search = load_settings(env=full_env).chat_search
+    assert s["copilot.search.top_k"] == chat_search.top_k
+    assert s["copilot.search.rerank"] == chat_search.rerank
 
 
 def test_search_span_without_hits_has_no_top_score(spans):

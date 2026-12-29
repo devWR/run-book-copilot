@@ -17,8 +17,8 @@ vector_candidates = 50
 # /chat only; the agent's runbook tool keeps the values above. `rerank` uses the Azure semantic
 # ranker, which has a monthly free allowance. If it fails, /chat uses the values above.
 [chat_search]
-top_k = 5
-rerank = false
+top_k = 3
+rerank = true
 
 [chunking]
 max_chars = 2000

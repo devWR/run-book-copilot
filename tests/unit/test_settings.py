@@ -102,6 +102,6 @@ def test_reranking_needs_hybrid_search(tmp_path, full_env):
 
 
 def test_chat_may_not_show_more_chunks_than_the_fallback(tmp_path, full_env):
-    path = _variant(tmp_path, "top_k = 5\nrerank", "top_k = 6\nrerank")
+    path = _variant(tmp_path, "top_k = 3\nrerank", "top_k = 6\nrerank")
     with pytest.raises(SettingsError, match=r"chat_search\.top_k"):
         load_settings(path, env=full_env)
