@@ -3,7 +3,7 @@
 import os
 import random
 from collections import Counter
-from collections.abc import Set
+from collections.abc import Sequence, Set
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
@@ -18,12 +18,12 @@ from core.tracing import TracingConfigError
 from evals import m1_check
 from evals.agent_cases import load_agent_cases
 from evals.cases import load_cases
-from evals.feedback.batch import Batch, BatchItem, save
+from evals.feedback.batch import Batch, BatchItem, load_readable, save
 from evals.feedback.reviews import REVIEWS, load_reviews
-from evals.feedback.select import EVAL_ENVIRONMENT, candidates, pick
+from evals.feedback.select import candidates, pick
 from evals.feedback.traces import ROOT_NAMES, FeedbackTrace, rebuild, roots
 from evals.feedback.triage import load_triage_prompt, triage
-from evals.langfuse_api import LangfuseApi, LangfuseError
+from evals.langfuse_api import EVAL_ENVIRONMENT, LangfuseApi, LangfuseError
 
 OUTPUT_DIR = Path(__file__).parents[1] / "output" / "feedback"
 
@@ -53,6 +53,9 @@ def collect(
     listed = [t for t in roots(spans) if t.environment != EVAL_ENVIRONMENT]
     kept = candidates(listed, reviewed=reviewed, known_questions=known_questions)
     by_id = {t.trace_id: t for t in kept}
+    random_after = _last_reviewed_collect(listed, reviewed, out_dir)
+    if random_after is not None and random_after <= start:
+        random_after = None
     items: list[BatchItem] = []
     finished, interrupted = True, False
     for picked in pick(
@@ -61,6 +64,7 @@ def collect(
         known_questions=known_questions,
         flagged_max=settings.flagged_max,
         random_size=settings.random_size,
+        random_after=random_after,
         seed=seed,
     ):
         trace = by_id[picked.trace_id]
@@ -89,6 +93,7 @@ def collect(
         prompt_version=prompt_version(prompt),
         listed=len(listed),
         skipped=len(listed) - len(kept),
+        random_after=random_after,
         items=tuple(items),
     )
     if items:
@@ -99,12 +104,27 @@ def collect(
     return batch, finished
 
 
+def _last_reviewed_collect(
+    listed: Sequence[FeedbackTrace], reviewed: Set[str], out_dir: Path
+) -> datetime | None:
+    collected = [
+        b.created_at
+        for b in load_readable(out_dir)
+        if any(i.trace.trace_id in reviewed for i in b.items)
+    ]
+    # Batches stay on one machine and can be deleted. The reviews are in git.
+    started = [t.started_at for t in listed if t.trace_id in reviewed]
+    return max([*collected, *started], default=None)
+
+
 def _read(api: LangfuseApi, root: FeedbackTrace) -> FeedbackTrace:
     end = root.started_at + _LONGEST_TRACE
     return rebuild(root, api.list_spans(start=root.started_at, end=end, trace_id=root.trace_id))
 
 
 def load_known_questions() -> set[str]:
+    # Without the feedback cases: skipping questions that failed before would lower the failure
+    # rate.
     return {
         *(c.question for c in load_cases()),
         *(c.question for c in load_agent_cases()),
@@ -177,6 +197,9 @@ def _print_summary(batch: Batch) -> None:
     """Totals only. `review` shows the trace ids, so a line per trace would give the judge's
     verdict and the group away before the person has answered."""
     print(f"listed {batch.listed}, skipped {batch.skipped}, collected {len(batch.items)}")
+    if batch.random_after is not None:
+        after = batch.random_after.astimezone(UTC)
+        print(f"random group: only traces that started after {after:%Y-%m-%d %H:%M:%S} UTC")
     if not batch.items:
         print("no traces to review")
         return

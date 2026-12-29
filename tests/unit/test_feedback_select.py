@@ -33,6 +33,7 @@ def picked(traces, **options) -> list[Picked]:
         "known_questions": set(),
         "flagged_max": 10,
         "random_size": 10,
+        "random_after": None,
         "seed": 1,
     }
     return pick(traces, **defaults | options)
@@ -93,6 +94,16 @@ def test_a_flagged_trace_above_the_limit_can_still_be_random():
         ("t02", True, True),
         ("t01", False, True),
     ]
+
+
+def test_only_traces_after_the_cutoff_are_random_and_older_ones_can_still_be_flagged():
+    traces = [trace(1, error="E"), trace(2), trace(3), trace(4, error="E"), trace(5)]
+    result = picked(traces, random_after=trace(3).started_at)
+    assert {p.trace_id: (p.flagged, p.random) for p in result} == {
+        "t01": (True, False),
+        "t04": (True, True),
+        "t05": (False, True),
+    }
 
 
 def test_the_seed_decides_the_sample_and_the_input_order_does_not():

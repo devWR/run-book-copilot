@@ -18,6 +18,8 @@ import httpx
 
 from core.tracing import TracingConfigError, otlp_target
 
+EVAL_ENVIRONMENT = "eval"
+
 _HEADERS_VARIABLE = "OTEL_EXPORTER_OTLP_TRACES_HEADERS"
 _KEPT_HEADERS = ("authorization", "langfuse-project-id")
 _REQUEST_TIMEOUT_S = 10.0
@@ -50,7 +52,7 @@ class Score:
     observation_id: str  # the root span: Langfuse averages by experiment only with it
     name: str
     value: float | str  # str is sent as TEXT, anything else as NUMERIC
-    environment: str = "eval"
+    environment: str = EVAL_ENVIRONMENT
 
 
 def _unexpected() -> LangfuseError:

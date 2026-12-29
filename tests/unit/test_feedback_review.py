@@ -8,7 +8,7 @@ from evals.agent_cases import load_agent_feedback_cases
 from evals.cases import load_feedback_cases
 from evals.feedback import __main__ as command
 from evals.feedback import review as review_module
-from evals.feedback.batch import Batch, BatchItem, save
+from evals.feedback.batch import Batch, BatchItem, load_newest, save
 from evals.feedback.review import review
 from evals.feedback.reviews import REVIEWS, Review, append_review, load_reviews
 from evals.feedback.select import Picked
@@ -482,6 +482,15 @@ def test_a_question_that_names_the_fault_can_still_be_not_repeatable(desk):
     desk.run(batch(agent_item(question="is payment_errors on?")), *FAILED, "y", "2", "0")
     assert desk.stored["t1"].not_repeatable
     assert not desk.agent.exists()
+
+
+@pytest.mark.parametrize(
+    ("citations", "shown"), [((), "(none)"), (None, "(not recorded in this trace)")]
+)
+def test_citations_that_were_not_recorded_are_not_shown_as_none(desk, tmp_path, citations, shown):
+    save(batch(item(citations=citations)), tmp_path / "output")
+    desk.run(load_newest(tmp_path / "output"), "y", "")
+    assert f"Citations:\n  {shown}\n" in desk.screen
 
 
 def test_no_retrieved_documents_are_shown_as_none(desk):

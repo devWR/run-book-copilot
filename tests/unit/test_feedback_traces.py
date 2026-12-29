@@ -16,7 +16,7 @@ from feedback_spans import (
     tool_request,
 )
 
-from core.tracing import messages_json
+from core.tracing import messages_json, question_span, set_answer
 from evals.feedback.traces import rebuild, roots
 
 
@@ -37,6 +37,29 @@ def test_a_chat_trace_is_rebuilt():
     assert trace.documents == ("runbooks/orders-503.md",)
     assert trace.tool_calls == ()
     assert (trace.refusal_reason, trace.stop_reason, trace.error) == (None, None, None)
+
+
+def as_langfuse_returns(exported):
+    """The names are written out here, so that a renamed attribute fails."""
+    attributes = exported.attributes
+    return {
+        **root_span(exported.name),
+        "input": attributes["gen_ai.input.messages"],
+        "output": attributes["gen_ai.output.messages"],
+        "metadata": {f"attributes.{name}": value for name, value in attributes.items()},
+    }
+
+
+@pytest.mark.parametrize(("refusal", "cited"), [(None, CITED), ("model_refused", [])])
+def test_what_the_app_writes_on_the_root_is_read_back(spans, refusal, cited):
+    with question_span("chat_request", "chain", "why does orders fail?") as root:
+        set_answer(root, "The pool is full.", refusal, cited)
+    [exported] = spans.get_finished_spans()
+    [read] = roots([as_langfuse_returns(exported)])
+    assert (read.question, read.answer) == ("why does orders fail?", "The pool is full.")
+    assert read.refusal_reason == refusal
+    assert read.citations is not None
+    assert [c.model_dump() for c in read.citations] == cited
 
 
 def test_roots_leave_what_needs_the_other_spans_empty():
@@ -111,8 +134,8 @@ def test_missing_model_spans_leave_the_evidence_empty():
 
 
 @pytest.mark.parametrize("citations", [None, '[{"chunk_id": "a", "quo', '"text"', '[{"x": 1}]'])
-def test_missing_or_unreadable_citations_are_no_citations(citations):
-    assert rebuilt(chat_trace(citations=citations)).citations == ()
+def test_missing_or_unreadable_citations_are_not_recorded(citations):
+    assert rebuilt(chat_trace(citations=citations)).citations is None
 
 
 @pytest.mark.parametrize(
@@ -160,10 +183,10 @@ def test_citations_may_arrive_as_a_list():
 
 
 @pytest.mark.parametrize("value", [7, {"chunk_id": "a", "quote": "b"}, [7]])
-def test_citations_of_another_type_are_no_citations(value):
+def test_citations_of_another_type_are_not_recorded(value):
     top = root_span()
     top["metadata"]["attributes.copilot.citations"] = value
-    assert roots([top])[0].citations == ()
+    assert roots([top])[0].citations is None
 
 
 def test_a_root_without_an_id_is_ignored():

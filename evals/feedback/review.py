@@ -184,7 +184,10 @@ def _is_open(stored: Review | None) -> bool:
 def _screen(item: BatchItem) -> str:
     """Leaves out the error, the refusal reason and the stop reason: they are what flags a trace."""
     trace = item.trace
-    citations = "\n".join(f"{c.chunk_id}: {c.quote}" for c in trace.citations)
+    if trace.citations is None:
+        citations = "(not recorded in this trace)"
+    else:
+        citations = "\n".join(f"{c.chunk_id}: {c.quote}" for c in trace.citations)
     # Long evidence pushes what is above it off the screen, so the answer comes after it.
     blocks = [("Trace", f"{trace.trace_id} ({trace.source})"), ("Question", trace.question)]
     if trace.source == "agent":

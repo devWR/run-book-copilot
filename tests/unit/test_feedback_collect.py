@@ -1,4 +1,5 @@
 import json
+import random
 from datetime import timedelta
 from pathlib import Path
 from types import SimpleNamespace
@@ -144,6 +145,105 @@ def test_an_empty_batch_does_not_hide_the_one_before(tmp_path):
     assert list(tmp_path.iterdir()) == []
 
 
+def windows(*starts, count=20):
+    """Unjudged traces, one a minute from each start. Every fourth one is a failure."""
+    return [
+        root_span(
+            trace_id=f"w{number}-{n}",
+            seconds=start + n * 60,
+            question=f"question {number} {n}",
+            answer=None,
+            error="E" if n % 4 == 0 else None,
+        )
+        for number, start in enumerate(starts)
+        for n in range(count)
+    ]
+
+
+def drawn(batch):
+    return {i.trace.trace_id for i in batch.items if i.picked.random}
+
+
+def ids(batch):
+    return {i.trace.trace_id for i in batch.items}
+
+
+LATER = NOW + timedelta(days=1)
+AFTER_FIRST = (NOW - T0).total_seconds() + 60
+
+
+def test_a_second_collect_draws_no_random_trace_from_the_window_of_the_first(tmp_path):
+    spans = [*windows(0), root_span(trace_id="late", seconds=3000, error="E")]
+    first, _ = run(FakeApi(windows(0)), FakeLlm(5), tmp_path)
+    second, _ = run(FakeApi(spans), FakeLlm(5), tmp_path, now=LATER, reviewed=ids(first))
+    assert drawn(first) and not drawn(second)
+    # It started before the first collect, and it is still worth a look.
+    assert [(i.trace.trace_id, i.picked.flagged) for i in second.items] == [("late", True)]
+    assert second.random_after == NOW
+
+
+def test_new_traces_after_a_reviewed_collect_are_drawn_failures_included(tmp_path):
+    first, _ = run(FakeApi(windows(0)), FakeLlm(5), tmp_path)
+    api = FakeApi(windows(0, AFTER_FIRST, count=10))
+    second, _ = run(api, FakeLlm(5), tmp_path, now=LATER, reviewed=ids(first))
+    assert drawn(second) == {f"w1-{n}" for n in range(10)}
+
+
+def test_a_collect_that_nobody_reviewed_sets_no_cutoff(tmp_path):
+    first, _ = run(FakeApi(windows(0)), FakeLlm(5), tmp_path)
+    again, _ = run(FakeApi(windows(0)), FakeLlm(5), tmp_path, now=LATER)
+    assert drawn(again) == drawn(first)
+    assert again.random_after is None
+
+
+@pytest.mark.parametrize("content", [None, "{SECRET", b"\xff", '{"created_at": 1}'])
+def test_without_a_readable_batch_the_newest_reviewed_trace_is_the_cutoff(tmp_path, content):
+    if content is not None:
+        data = content if isinstance(content, bytes) else content.encode()
+        (tmp_path / "batch-20261228T150000Z.json").write_bytes(data)
+    batch, _ = run(FakeApi(windows(0)), FakeLlm(5), tmp_path, reviewed={"w0-3", "w0-14", "gone"})
+    assert batch.random_after == T0 + timedelta(minutes=14)
+    assert drawn(batch) == {f"w0-{n}" for n in range(15, 20)}
+
+
+def test_a_cutoff_before_the_window_changes_nothing(tmp_path):
+    first, _ = run(FakeApi(windows(0)), FakeLlm(5), tmp_path)
+    api = FakeApi(windows(0, AFTER_FIRST + 10 * 86400))
+    now = NOW + timedelta(days=11)
+    batch, _ = run(api, FakeLlm(5), tmp_path, now=now, reviewed=ids(first))
+    assert batch.listed == 20
+    assert len(drawn(batch)) == 10
+    assert batch.random_after is None
+
+
+def test_the_random_failure_rate_of_two_collects_is_the_true_rate(tmp_path):
+    true_rate, failures, total = 0.25, 0, 0
+    for seed in range(100):
+        chance = random.Random(seed)
+        spans = [
+            root_span(
+                trace_id=f"{start}-{n}",
+                seconds=start + n * 60,
+                question=f"question {start} {n}",
+                answer=None,
+                error="E" if chance.random() < true_rate else None,
+            )
+            for start in (0, AFTER_FIRST)
+            for n in range(30)
+        ]
+        out_dir, reviewed = tmp_path / str(seed), set()
+        for now in (NOW, LATER):
+            batch, _ = run(
+                FakeApi(spans), FakeLlm(5), out_dir, now=now, seed=seed, reviewed=reviewed
+            )
+            reviewed |= ids(batch)
+            sample = [i for i in batch.items if i.picked.random]
+            total += len(sample)
+            failures += sum(i.trace.error is not None for i in sample)
+    assert total == 2000
+    assert failures / total == pytest.approx(true_rate, abs=0.03)
+
+
 def test_known_questions_come_from_all_three_eval_files():
     known = load_known_questions()
     assert len(known) >= 40
@@ -222,6 +322,22 @@ def test_the_command_skips_reviewed_traces(environment, monkeypatch, tmp_path, c
     assert command.main(["collect"]) == 0
     assert "listed 2, skipped 1, collected 1" in capsys.readouterr().out
     assert api.traces_read == ["t1"]
+
+
+def test_the_command_says_from_when_the_random_group_was_drawn(
+    environment, monkeypatch, tmp_path, capsys
+):
+    environment(FakeApi(traces(3)), FakeLlm(5, [OK, OK, OK]))
+    assert command.main(["collect"]) == 0
+    assert "started after" not in capsys.readouterr().out
+    monkeypatch.setattr(collect_module, "load_reviews", lambda path: {"t0": None})
+    environment(FakeApi(traces(3)), FakeLlm(5, [OK, SUSPECT]))
+    assert command.main(["collect"]) == 0
+    out = capsys.readouterr().out
+    [line] = [x for x in out.splitlines() if "random" in x]
+    assert line == "random group: only traces that started after 2026-12-28 15:00:00 UTC"
+    for hidden in ("suspect", "flagged", "t1", "t2"):
+        assert hidden not in out.replace(str(tmp_path), "")
 
 
 def test_the_command_exits_2_at_the_call_limit(environment, tmp_path, capsys):

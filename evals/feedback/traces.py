@@ -31,7 +31,8 @@ class FeedbackTrace(BaseModel):
     question: str
     answer: str | None
     refusal_reason: str | None
-    citations: tuple[Citation, ...]
+    # None if the trace does not say, which is not the same as an answer without citations.
+    citations: tuple[Citation, ...] | None
     stop_reason: str | None
     error: str | None
     evidence: str
@@ -122,13 +123,13 @@ def _documents(spans: Sequence[Mapping[str, Any]]) -> tuple[str, ...]:
     return tuple(paths)
 
 
-def _citations(value: Any) -> tuple[Citation, ...]:
+def _citations(value: Any) -> tuple[Citation, ...] | None:
     try:
         if isinstance(value, str):
             return _CITATIONS.validate_json(value)
-        return _CITATIONS.validate_python(value) if isinstance(value, list) else ()
+        return _CITATIONS.validate_python(value) if isinstance(value, list) else None
     except ValidationError:
-        return ()
+        return None
 
 
 def _error(span: Mapping[str, Any]) -> str | None:

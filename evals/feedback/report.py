@@ -19,8 +19,7 @@ from evals import agent_cases, cases
 from evals.agent_cases import AgentCase, load_agent_feedback_cases
 from evals.cases import EvalCase, load_feedback_cases
 from evals.feedback.reviews import REVIEWS, Review, count_unreadable, escape, load_reviews
-from evals.feedback.select import EVAL_ENVIRONMENT
-from evals.langfuse_api import LangfuseApi, LangfuseError
+from evals.langfuse_api import EVAL_ENVIRONMENT, LangfuseApi, LangfuseError
 
 CHAT_CASES = cases.FEEDBACK_DATASET
 AGENT_CASES = agent_cases.FEEDBACK_DATASET

@@ -1,9 +1,9 @@
 """The file that `collect` writes and `review` reads. It holds trace text, so git ignores it."""
 
-from datetime import UTC, datetime
+from datetime import UTC
 from pathlib import Path
 
-from pydantic import BaseModel, ConfigDict
+from pydantic import AwareDatetime, BaseModel, ConfigDict
 
 from evals.feedback.select import Picked
 from evals.feedback.traces import FeedbackTrace
@@ -24,12 +24,14 @@ class BatchItem(BaseModel):
 class Batch(BaseModel):
     model_config = ConfigDict(frozen=True)
 
-    created_at: datetime
+    created_at: AwareDatetime
     days: int
     seed: int
     prompt_version: str
     listed: int
     skipped: int
+    # None if every listed trace could be drawn, and in batches from before this field.
+    random_after: AwareDatetime | None = None
     items: tuple[BatchItem, ...]
 
 
@@ -37,6 +39,16 @@ def save(batch: Batch, directory: Path) -> Path:
     path = directory / f"batch-{batch.created_at.astimezone(UTC):%Y%m%dT%H%M%SZ}.json"
     write_json(path, batch.model_dump(mode="json"))
     return path
+
+
+def load_readable(directory: Path) -> list[Batch]:
+    batches = []
+    for path in directory.glob("batch-*.json"):
+        try:
+            batches.append(Batch.model_validate_json(path.read_text(encoding="utf-8")))
+        except (OSError, ValueError):
+            continue
+    return batches
 
 
 def load_newest(directory: Path) -> Batch:

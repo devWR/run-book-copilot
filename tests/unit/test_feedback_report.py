@@ -4,10 +4,18 @@ from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
-from feedback_spans import T0, FakeApi, chat_trace
+from feedback_spans import (
+    T0,
+    FakeApi,
+    chat_trace,
+    model_span,
+    root_span,
+    tool_message,
+    tool_request,
+)
 
 from evals import agent_eval, gate
-from evals.agent_cases import AgentCase
+from evals.agent_cases import AgentCase, load_agent_feedback_cases
 from evals.agent_eval import RunRecord
 from evals.cases import EvalCase
 from evals.feedback import __main__ as command
@@ -660,6 +668,51 @@ def test_the_whole_loop_from_spans_to_a_report(environment, monkeypatch, tmp_pat
     row = "| f001 | why does orders &#124; fail? | retrieval | failed again |"
     assert row in section(text, "New eval cases")
     for hidden in ("MY NOTE", "JUDGE REASON", "is orders fine", "The pool is full"):
+        assert hidden not in text
+
+
+def test_the_whole_loop_for_an_agent_trace(environment, monkeypatch, tmp_path):
+    question = "why does checkout fail?"
+    messages = [
+        {"role": "user", "content": question},
+        tool_request("c1", "query_metrics", '{"service": "payments"}'),
+        tool_message("c1", "EVIDENCE errors 0.4"),
+    ]
+    spans = [
+        model_span(messages, "run"),
+        root_span("invoke_agent", "run", question=question, stop="answered"),
+    ]
+    environment(MetricsApi(spans, costs=COSTS, answers=ANSWERS))
+    settings = SimpleNamespace(ingestion=SimpleNamespace(corpus_dir=tmp_path))
+    monkeypatch.setattr(review_module, "load_settings", lambda: settings)
+    ok = TriageVerdict(reason="JUDGE REASON", verdict="ok", problem=None)
+    monkeypatch.setattr(collect_module, "_judge", lambda settings: FakeLlm(5, [ok]))
+    assert command.main(["collect"]) == 0
+
+    monkeypatch.setattr(review_module, "_today", NOW.date)
+    decision = ["n", "tool", "MY NOTE"]
+    case = ["y", "2", "MY DIAGNOSIS", "query_metrics", "payments", "", "y"]
+    typed = [*decision, *case]
+    screen = []
+    monkeypatch.setattr("builtins.print", lambda *a, **k: screen.append(" ".join(map(str, a))))
+    monkeypatch.setattr("builtins.input", lambda prompt: typed.pop(0))
+    assert command.main(["review"]) == 0
+    assert typed == []
+    [shown] = [text for text in screen if "Trace:\n" in text]
+    assert "run (agent)" in shown
+    assert 'query_metrics {"service": "payments"}' in shown
+    assert "EVIDENCE errors 0.4" in shown
+    [written] = load_agent_feedback_cases(tmp_path / "agent_feedback_cases.jsonl")
+    assert (written.id, written.question, written.source_trace_id) == ("f001", question, "run")
+
+    write_agent(tmp_path / "runs", agent_run("f001"), agent_run("f001", passed=True))
+    assert command.main(["report"]) == 0
+    text = (tmp_path / "reports" / f"{WEEK}.md").read_text(encoding="utf-8")
+    assert "1 of 1" in section(text, "Failure rate")
+    assert "Failures it missed: 1 of 1" in section(text, JUDGE)
+    row = f"| f001 | {question} | tool | failed again, 1 of 2 finished runs failed |"
+    assert row in section(text, "New eval cases")
+    for hidden in ("MY NOTE", "MY DIAGNOSIS", "JUDGE REASON", "EVIDENCE", "The pool is full"):
         assert hidden not in text
 
 
