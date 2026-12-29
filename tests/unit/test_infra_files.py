@@ -329,8 +329,12 @@ def test_content_safety_account_is_free_tier_in_sweden_central() -> None:
     assert "output contentSafetyEndpoint" in text
 
 
-def test_main_example_params_name_the_content_safety_account() -> None:
-    assert "param contentSafetyName" in _text("main.example.bicepparam")
+def test_content_safety_is_optional_in_main() -> None:
+    text = _text("main.bicep")
+    # A parameter file from before this account must still deploy, and must not create it.
+    assert "param contentSafetyName string = ''" in text
+    assert "= if (!empty(contentSafetyName)) {" in text
+    assert "param contentSafetyName = ''" in _text("main.example.bicepparam")
 
 
 def test_only_the_api_gets_the_content_safety_settings() -> None:

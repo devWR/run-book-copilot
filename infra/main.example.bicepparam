@@ -31,7 +31,7 @@ param deployments = [
 ]
 param searchName = 'srch-example'
 param searchLocation = 'westeurope'
-param contentSafetyName = 'cs-example'
+param contentSafetyName = ''
 param contentSafetyLocation = 'swedencentral'
 param budgetStartDate = '2026-12-01T00:00:00Z'
 param budgetEndDate = '2036-12-01T00:00:00Z'

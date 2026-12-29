@@ -16,8 +16,8 @@ param searchName string
 
 param searchLocation string
 
-@description('Content Safety account for Prompt Shields. Its name becomes the endpoint host, so it must be unique across Azure.')
-param contentSafetyName string
+@description('Content Safety account for Prompt Shields. Empty: no account. Its name becomes the endpoint host, so it must be unique across Azure.')
+param contentSafetyName string = ''
 
 @description('Region of the Content Safety account.')
 param contentSafetyLocation string = 'swedencentral'
@@ -105,7 +105,7 @@ resource search 'Microsoft.Search/searchServices@2023-11-01' = {
 }
 
 // AWS: Amazon Bedrock Guardrails
-resource contentSafety 'Microsoft.CognitiveServices/accounts@2025-06-01' = {
+resource contentSafety 'Microsoft.CognitiveServices/accounts@2025-06-01' = if (!empty(contentSafetyName)) {
   name: contentSafetyName
   location: contentSafetyLocation
   kind: 'ContentSafety'
@@ -160,4 +160,4 @@ resource budget 'Microsoft.Consumption/budgets@2023-05-01' = {
 
 output searchEndpoint string = 'https://${search.name}.search.windows.net'
 output openAiEndpoint string = openAi.properties.endpoint
-output contentSafetyEndpoint string = contentSafety.properties.endpoint
+output contentSafetyEndpoint string = contentSafety.?properties.endpoint ?? ''
