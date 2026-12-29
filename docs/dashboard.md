@@ -7,7 +7,7 @@ One dashboard answers two questions: what does an answer cost, and did a change 
 1. In Langfuse, open **Dashboards**, select **New dashboard** and name it `Runbook Copilot`.
 2. Drag `docs/dashboard.json` from a file window onto the open dashboard. Seven widgets appear.
 
-Imported on 2026-12-29 into Langfuse Cloud 4.106.0. The file format is internal to Langfuse and can change. If the import fails, build the widgets from the table below.
+The first six widgets were imported on 2026-12-29 into Langfuse Cloud 4.106.0. "Confirmed failures" was added later and not tried live. The file format is internal to Langfuse and can change. If the import fails, build the widgets from the table below.
 
 Two limits of that version shaped the file:
 

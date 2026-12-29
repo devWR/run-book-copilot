@@ -705,7 +705,7 @@ The rule in D32 still keeps 2000 hybrid. Counting the 2 borderline fails as corr
   - The failure rate comes from the random group only. The flagged group is chosen because it looks bad.
   - The review is blind. The judge's verdict, the group and the reason a trace was picked stay hidden until the answer is stored.
   - Feedback cases stay out of the 40 and 15 gated cases, because the thresholds were measured on those (D54).
-- **Cost and data.** At most 25 `gpt-4o` calls per `collect`, normally at most 20. Spans are read. Only `review` writes to Langfuse, the scores `human_ok` and `judge_ok`. Trace text stays in `evals/output/`, which git ignores, until a person confirms a case. That file is public.
+- **Cost and data.** At most 25 `gpt-4o` calls per `collect`, normally at most 20. `collect` reads spans and `report` reads cost totals. Of the three commands only `review` writes to Langfuse, the scores `human_ok` and `judge_ok`. Trace text stays in `evals/output/`, which git ignores, until a person confirms a case. That file is public.
 - **Keep in mind.**
   - The judge sees only the retrieved evidence, so it cannot notice missed retrieval. A person finds those in the random group.
   - The author asks, reviews and labels alone, and knows which faults are on.
