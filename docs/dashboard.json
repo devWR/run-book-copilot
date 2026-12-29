@@ -605,6 +605,106 @@
           }
         }
       }
+    },
+    {
+      "type": "widget",
+      "x": 0,
+      "y": 18,
+      "x_size": 6,
+      "y_size": 6,
+      "widget": {
+        "$langfuseWidget": true,
+        "version": 2,
+        "name": "Confirmed failures",
+        "description": "Scores human_ok with value 0, given by a person in the review. Empty until traces have been reviewed. Eval traffic excluded.",
+        "view": "scores-numeric",
+        "dimensions": [],
+        "metrics": [
+          {
+            "measure": "count",
+            "agg": "count"
+          }
+        ],
+        "filters": [
+          {
+            "type": "stringOptions",
+            "column": "environment",
+            "operator": "none of",
+            "value": [
+              "eval"
+            ]
+          },
+          {
+            "type": "stringOptions",
+            "column": "name",
+            "operator": "any of",
+            "value": [
+              "human_ok"
+            ]
+          },
+          {
+            "type": "number",
+            "column": "value",
+            "operator": "=",
+            "value": 0
+          }
+        ],
+        "chartType": "BAR_TIME_SERIES",
+        "chartConfig": {
+          "type": "BAR_TIME_SERIES"
+        },
+        "definition": {
+          "schemaVersion": 1,
+          "kind": "multiQuery",
+          "config": {
+            "title": "Confirmed failures",
+            "description": "Scores human_ok with value 0, given by a person in the review. Empty until traces have been reviewed. Eval traffic excluded.",
+            "queries": [
+              {
+                "id": "A",
+                "label": "Failures",
+                "view": "scores-numeric",
+                "metrics": [
+                  {
+                    "id": "failures",
+                    "label": "Failures",
+                    "measure": "count",
+                    "aggregation": "count"
+                  }
+                ],
+                "dimensions": [],
+                "filters": [
+                  {
+                    "type": "stringOptions",
+                    "column": "environment",
+                    "operator": "none of",
+                    "value": [
+                      "eval"
+                    ]
+                  },
+                  {
+                    "type": "stringOptions",
+                    "column": "name",
+                    "operator": "any of",
+                    "value": [
+                      "human_ok"
+                    ]
+                  },
+                  {
+                    "type": "number",
+                    "column": "value",
+                    "operator": "=",
+                    "value": 0
+                  }
+                ]
+              }
+            ],
+            "display": {
+              "chartType": "BAR_TIME_SERIES"
+            }
+          }
+        }
+      }
     }
   ]
 }

@@ -132,6 +132,12 @@ Draft: A model is an entry in the catalog. A deployment is a named copy of a mod
 **25. What did you do when a model had no quota?**
 Draft: The TPM slider for `gpt-4.1` was disabled at 0, so I used `gpt-4o` as the judge. Options were another deployment type, another region, a quota request or another model. A quota request has an unknown wait.
 
+**40. How do you find failures nobody thought of?**
+Draft: My eval set was written before anyone used the copilot, so it tests the failures I imagined. The feedback loop samples real traces: up to 10 that look bad (an error, a refusal, a run that hit a limit) and 10 at random. A `gpt-4o` judge looks at each one, a person decides blind, and a confirmed failure can become an eval case that I write and confirm. The failure rate uses the random group only, because the flagged group is chosen for looking bad. The judge sees only the retrieved evidence, so it cannot notice that retrieval missed the right document. It is built and tested with made-up traces. I have not reviewed real traces yet, so I quote no failure rate and no judge agreement (D62).
+
+**41. Why does the review hide the judge's verdict?**
+Draft: A person who sees "suspect" tends to agree. The verdict, the group and the reason a trace was picked stay hidden until my answer is stored. That also lets me compare my verdicts with the judge's later. A correctness judge with a reference answer is different from this one, which has none, so the 89% from calibration does not carry over (D58, D62).
+
 ---
 
 ## Azure and operations

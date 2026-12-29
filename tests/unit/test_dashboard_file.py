@@ -11,6 +11,7 @@ WIDGETS = [
     "Tokens per day",
     "Errors",
     "Eval scores",
+    "Confirmed failures",
 ]
 
 
@@ -79,3 +80,30 @@ def test_no_grouping_that_widgets_reject(name):
     for query in _widgets()[name]["definition"]["config"]["queries"]:
         fields = {dimension["field"] for dimension in query["dimensions"]}
         assert not fields & {"experimentName", "experimentId", "datasetRunId"}
+
+
+def test_confirmed_failures_counts_human_ok_zero_outside_eval():
+    query = _widgets()["Confirmed failures"]["definition"]["config"]["queries"][0]
+    assert query["view"] == "scores-numeric"
+    assert [(m["measure"], m["aggregation"]) for m in query["metrics"]] == [("count", "count")]
+    assert query["dimensions"] == []
+    assert {"type": "number", "column": "value", "operator": "=", "value": 0} in query["filters"]
+    assert {
+        "type": "stringOptions",
+        "column": "name",
+        "operator": "any of",
+        "value": ["human_ok"],
+    } in query["filters"]
+
+
+def test_widgets_do_not_overlap():
+    placements = json.loads(DASHBOARD.read_text())["widgets"]
+    cells = set()
+    for p in placements:
+        area = {
+            (x, y)
+            for x in range(p["x"], p["x"] + p["x_size"])
+            for y in range(p["y"], p["y"] + p["y_size"])
+        }
+        assert not cells & area
+        cells |= area

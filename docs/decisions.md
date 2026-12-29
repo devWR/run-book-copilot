@@ -697,6 +697,23 @@ The rule in D32 still keeps 2000 hybrid. Counting the 2 borderline fails as corr
   - The dashboard is a file, `docs/dashboard.json`, with its limits in `docs/dashboard.md`.
 - **Status.** Decided.
 
+### D62. The feedback loop: reviewed real traces become eval cases
+- **Decision.** `python -m evals.feedback` has three commands. `collect` reads real root spans from Langfuse (not environment `eval`), picks up to 10 flagged and 10 random traces, and lets a `gpt-4o` judge look at each. `review` asks a person, in the terminal, whether each answer was good. `report` writes a weekly file. A confirmed failure can become an eval case, which the person writes and confirms. `evals.gate --feedback` and `evals.agent_eval --feedback` run these cases and report them without gating.
+- **Exception to D14.** D14 says a judge never receives raw logs or traces. Here a live question has no reference answer, so the evidence is all the judge has. It gets the question, the answer and the evidence of the last model call, with tool results already cut to 6,000 characters. The correctness judge of D58 cannot be used, and its 89% agreement does not carry over.
+- **Alternatives.** Langfuse's built-in judges and annotation queues: the judge would run outside `LlmClient` and need the Azure key in Langfuse. Reading every trace by hand: it shows nothing about whether a judge can be trusted. Questions made by a model: they repeat what the eval set covers.
+- **Why.**
+  - The failure rate comes from the random group only. The flagged group is chosen because it looks bad.
+  - The review is blind. The judge's verdict, the group and the reason a trace was picked stay hidden until the answer is stored.
+  - Feedback cases stay out of the 40 and 15 gated cases, because the thresholds were measured on those (D54).
+- **Cost and data.** At most 25 `gpt-4o` calls per `collect`, normally at most 20. Spans are read. Only `review` writes to Langfuse, the scores `human_ok` and `judge_ok`. Trace text stays in `evals/output/`, which git ignores, until a person confirms a case. That file is public.
+- **Keep in mind.**
+  - The judge sees only the retrieved evidence, so it cannot notice missed retrieval. A person finds those in the random group.
+  - The author asks, reviews and labels alone, and knows which faults are on.
+  - Ten random traces a week give a rough picture only.
+- **Optional, and not done.** The trial round, a real week, the weekly review and a gate comparison with and without the feedback files. **No human review has been done**, so there are no reviews, no feedback cases and no weekly report. The judge prompt has not been compared with a person. No failure rate, judge agreement or improvement is claimed. The loop is tested end to end with made-up traces.
+- **Not tried live.** The dashboard widget "Confirmed failures" was written from the Langfuse 4.106.0 source and not imported yet.
+- **Status.** Decided and built. Not yet used on real traces.
+
 ## Open items
 
 These were not decided. Decide them while you build.
