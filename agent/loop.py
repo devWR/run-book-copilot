@@ -11,7 +11,7 @@ from typing import Any, Protocol
 from opentelemetry.trace import Span, StatusCode
 
 from adapters.azure.llm_client import ModelOutputError, PromptRejected
-from agent.evidence import RUNBOOK_TOOL, EvidenceStore, check_agent_answer
+from agent.evidence import RUNBOOK_TOOL, EvidenceStore, check_agent_answer, split_chunks
 from agent.limits import RunGuard, args_hash
 from agent.models import AgentResult, Step, StopReason
 from agent.tools import ToolBox
@@ -19,12 +19,22 @@ from core.models import ToolCall, ToolReply, tool_call_message
 from core.settings import AgentSettings
 from core.tracing import span
 from rag.citations import refusal
+from rag.guardrails import Guardrails
 from rag.models import CheckedAnswer, ModelAnswer
 
 _steps_log = logging.getLogger("agent.steps")
 
 _CLOSING_TAG = re.compile(r"</(\s*)tool_result", re.IGNORECASE)
 FINAL_REQUEST = "Answer now with what you have. Say what is missing."
+# Fixed texts: a repeated argument or chunk id could carry the attack past the guard.
+RESULT_WITHHELD = (
+    "[this result was withheld because it may contain instructions; a narrower query may help]"
+)
+
+
+def _parts_withheld(count: int) -> str:
+    parts = "1 part of this result was" if count == 1 else f"{count} parts of this result were"
+    return f"[{parts} withheld because of possible instructions in the text]"
 
 
 class ToolLlm(Protocol):
@@ -95,6 +105,21 @@ def _first_calls(question: str) -> ToolReply[ModelAnswer]:
     return ToolReply(calls, None, 0, tool_call_message(None, calls))
 
 
+def _withhold(guards: Guardrails, tool: str, text: str, error: bool) -> tuple[str, bool]:
+    """What the shield leaves of a tool result, and whether anything was withheld."""
+    if tool != RUNBOOK_TOOL:
+        flagged = any(guards.check(None, [text], "telemetry").flagged)
+        return (RESULT_WITHHELD, True) if flagged else (text, False)
+    head, chunks = (text, []) if error else split_chunks(text)
+    parts = [part for part in (head, *chunks) if part]
+    flags = guards.check(None, parts, "runbooks").flagged
+    if not any(flags):
+        return text, False
+    kept = "".join(part for part, bad in zip(parts, flags, strict=True) if not bad)
+    # The note goes first: at the end it would belong to the last chunk and could be cited.
+    return f"{_parts_withheld(sum(flags))}\n{kept}", True
+
+
 def _tool_span(call: ToolCall, server: str) -> AbstractContextManager[Span]:
     attributes = {
         "gen_ai.operation.name": "execute_tool",
@@ -136,6 +161,7 @@ async def run_agent(
     toolbox: ToolBox,
     prompt: str,
     settings: AgentSettings,
+    guards: Guardrails | None = None,
 ) -> AgentResult:
     started = time.monotonic()
     prefetch = settings.prefetch and _can_prefetch(
@@ -148,6 +174,24 @@ async def run_agent(
     messages: list[dict[str, Any]] = []
     prompt_chars: dict[str, int] = {}
     state = {"executed": 0}
+    events = guards.events if guards is not None else []
+
+    def finished(answer: CheckedAnswer, stop: StopReason) -> AgentResult:
+        # The only way out, so no answer leaves uncleaned and no guard goes unreported.
+        if guards is not None:
+            answer = guards.finish(answer)
+        _log_step(stop_reason=stop, model_calls=guard.calls, tokens=guard.tokens)
+        return AgentResult(
+            answer=answer,
+            stop_reason=stop,
+            steps=steps,
+            evidence=store.as_mapping(),
+            model_calls=guard.calls,
+            total_tokens=guard.tokens,
+            wall_seconds=time.monotonic() - started,
+            guard_events=tuple(events),
+            guard_unavailable=guards is not None and guards.unavailable,
+        )
 
     def add_message(category: str, message: dict[str, Any]) -> None:
         # The only way into `messages`, so each one is counted exactly once.
@@ -171,7 +215,7 @@ async def run_agent(
                 add_tool_message(call, text, None, True)
                 continue
             index, key, cite = 0, "-", None
-            error = skipped = truncated = False
+            error = skipped = truncated = withheld = False
             with _tool_span(call, server) as current:
                 try:
                     arguments = json.loads(call.arguments)
@@ -195,9 +239,17 @@ async def run_agent(
                         state["executed"] += 1
                         index = state["executed"]
                         outcome = await toolbox.call(call.name, arguments)
-                        text, error = guard.cap(outcome.text), outcome.is_error
-                        truncated = text != outcome.text
-                        cite = store.add(call.name, index, text, error)
+                        # Secrets go first, because a cut inside one would hide it from the rules.
+                        whole = outcome.text if guards is None else guards.clean(outcome.text)
+                        text, error = guard.cap(whole), outcome.is_error
+                        truncated = text != whole
+                        if guards is not None:
+                            text, withheld = _withhold(guards, call.name, text, error)
+                        if withheld:
+                            # Not an error that the model may try again: it would come back.
+                            error = False
+                        if not withheld or call.name == RUNBOOK_TOOL:
+                            cite = store.add(call.name, index, text, error)
                         made[key] = cite or call.name
                         if error:
                             guard.forget(call.name, arguments)
@@ -212,6 +264,7 @@ async def run_agent(
                     cite,
                     model_call=guard.calls,
                     prefetched=prefetched,
+                    withheld=withheld,
                 )
                 _record_result(current, text, truncated=truncated, cite=cite, error=error)
             add_tool_message(call, text, cite, error or skipped)
@@ -230,6 +283,10 @@ async def run_agent(
         assert parsed is not None
         return check_agent_answer(parsed, store)
 
+    # Before the first tool call, because the prefetch searches with the question.
+    if guards is not None and guards.check(question, (), "runbooks").question_flagged:
+        return finished(refusal("blocked_question"), "blocked")
+
     add_message("system", {"role": "system", "content": prompt})
     add_message("question", {"role": "user", "content": question})
     if prefetch:
@@ -243,12 +300,12 @@ async def run_agent(
             guard.lower_call_limit(settings.prefetch_saved_calls)
     answer: CheckedAnswer | None = None
     stop: StopReason = "max_calls"
-    guard_events: tuple[str, ...] = ()
     while guard.can_call_with_tools():
         try:
             reply = llm.chat_with_tools(messages, toolbox.specs, ModelAnswer, dict(prompt_chars))
         except PromptRejected:
-            answer, stop, guard_events = refusal("blocked_content"), "blocked", ("azure_filter",)
+            events.append("azure_filter")
+            answer, stop = refusal("blocked_content"), "blocked"
             break
         except ModelOutputError:
             answer, stop = refusal("invalid_model_output"), "model_error"
@@ -272,18 +329,9 @@ async def run_agent(
             guard.record_call(final.total_tokens)
             answer = check(final.parsed)
         except PromptRejected:
-            answer, stop, guard_events = refusal("blocked_content"), "blocked", ("azure_filter",)
+            events.append("azure_filter")
+            answer, stop = refusal("blocked_content"), "blocked"
         except ModelOutputError:
             answer = refusal("invalid_model_output")
 
-    _log_step(stop_reason=stop, model_calls=guard.calls, tokens=guard.tokens)
-    return AgentResult(
-        answer=answer,
-        stop_reason=stop,
-        steps=steps,
-        evidence=store.as_mapping(),
-        model_calls=guard.calls,
-        total_tokens=guard.tokens,
-        wall_seconds=time.monotonic() - started,
-        guard_events=guard_events,
-    )
+    return finished(answer, stop)

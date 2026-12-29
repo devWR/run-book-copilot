@@ -63,7 +63,7 @@ def main(argv: Sequence[str] | None = None, env: Mapping[str, str] | None = None
 
         try:
             anyio.run(go)
-        except ValueError as exc:
+        except (ValueError, SettingsError) as exc:
             print(str(exc), file=sys.stderr)
             return 2
         except McpConnectError as exc:

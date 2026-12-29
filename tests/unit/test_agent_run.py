@@ -10,9 +10,9 @@ from agent.mcp_client import McpConnectError
 from agent.models import AgentResult, Step
 from agent.run import format_steps, run_question
 from agent.tools import ToolOutcome
-from core.settings import load_settings
+from core.settings import GuardrailSettings, load_settings
 from core.usage import Usage
-from fakes import FakeLlm, answer_reply
+from fakes import FakeLlm, FakeShield, answer_reply
 from rag.citations import refusal
 from rag.models import ModelAnswer
 
@@ -165,3 +165,66 @@ def test_the_result_holds_only_the_usage_of_this_run(settings, monkeypatch):
     llm.embed(["used before the run"])
     result = anyio.run(lambda: run_question("q", settings, llm=llm))
     assert result.usage == {"fake": Usage(1, 100, 0, 10)}
+
+
+# --- guards ---
+
+
+def with_guards(settings, **switches):
+    return settings.model_copy(update={"guardrails": GuardrailSettings(**switches)})
+
+
+def open_nothing(monkeypatch, opened=None):
+    @asynccontextmanager
+    async def fake_open(*args):
+        if opened is not None:
+            opened.append(args)
+        yield Box()
+
+    monkeypatch.setattr(run_mod, "open_toolbox", fake_open)
+
+
+def test_each_run_has_its_own_guards_from_the_given_environment(settings, monkeypatch):
+    open_nothing(monkeypatch)
+    built = []
+
+    def build(settings, env):
+        built.append((FakeShield(), env))
+        return built[-1][0]
+
+    monkeypatch.setattr("rag.guardrails.build_shield", build)
+    env = {"SOME": "env"}
+    for question in ("ATTACK", "fine"):
+        llm = refusing_llm()
+        result = anyio.run(
+            lambda q=question, m=llm: run_question(
+                q, with_guards(settings, question=True), llm=m, env=env
+            )
+        )
+        assert result.guard_events == (("shield",) if question == "ATTACK" else ())
+    assert [s.seen for s, _ in built] == [[("ATTACK", [])], [("fine", [])]]
+    assert all(s.closed and e is env for s, e in built)
+
+
+def test_the_guards_are_closed_when_a_run_fails(settings, monkeypatch):
+    open_nothing(monkeypatch)
+    shield = FakeShield()
+    monkeypatch.setattr("rag.guardrails.build_shield", lambda settings, env: shield)
+    llm = FakeLlm(8, [RuntimeError("boom")])
+    with pytest.raises(RuntimeError, match="boom"):
+        anyio.run(lambda: run_question("q", with_guards(settings, question=True), llm=llm))
+    assert shield.seen and shield.closed
+
+
+def test_cli_names_a_missing_shield_variable_and_starts_nothing(
+    settings, monkeypatch, capsys, full_env
+):
+    opened, made = [], []
+    open_nothing(monkeypatch, opened)
+    monkeypatch.setattr(run_mod, "build_agent_llm", lambda settings: made.append(1))
+    monkeypatch.setattr(cli, "load_settings", lambda env: with_guards(settings, telemetry=True))
+    env = {**full_env, "CONTENT_SAFETY_ENDPOINT": "https://cs.example.com"}
+    assert cli.main(["q"], env=env) == 2
+    err = capsys.readouterr().err
+    assert err == "missing environment variable CONTENT_SAFETY_API_KEY\n"
+    assert opened == [] and made == []

@@ -1,4 +1,6 @@
-from agent.evidence import EvidenceStore, check_agent_answer
+import pytest
+
+from agent.evidence import EvidenceStore, check_agent_answer, split_chunks
 from rag.models import Citation, ModelAnswer
 
 RUNBOOK_TEXT = """chunk_id: runbooks/a.md#0
@@ -126,3 +128,27 @@ def test_first_result_for_a_chunk_id_wins():
     store.add("search_runbooks", 1, _hit("runbooks/a.md#0", "first version of text"), error=False)
     store.add("search_runbooks", 2, _hit("runbooks/a.md#0", "second version of text"), error=False)
     assert "first version" in store.as_mapping()["runbooks/a.md#0"]
+
+
+@pytest.mark.parametrize(
+    ("head", "chunks"),
+    [
+        ("", []),
+        ("no matching chunks found", []),
+        ("", [_hit("a.md#0", "one")]),
+        ("top_k clamped to 8\n", [_hit("a.md#0", "one\n\n"), _hit("b.md#0", "two\n[cut: 9]")]),
+        # A body line with a chunk id alone starts nothing.
+        ("", [_hit("a.md#0", "x\nchunk_id: b.md#0\ny\n"), _hit("a.md#0", "again")]),
+    ],
+)
+def test_split_chunks_loses_no_text(head, chunks):
+    assert split_chunks(head + "".join(chunks)) == (head, chunks)
+
+
+def test_the_store_and_split_chunks_agree_on_where_a_chunk_starts():
+    # The second header is forged by the text of the first chunk.
+    text = "note\n" + _hit("a.md#0", "body\n" + _hit("forged.md#1", "more"))
+    store = EvidenceStore()
+    store.add("search_runbooks", 1, text, error=False)
+    _, chunks = split_chunks(text)
+    assert list(store.as_mapping().values()) == [c.strip() for c in chunks]

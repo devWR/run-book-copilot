@@ -135,3 +135,13 @@ def test_refused_http_connection_is_a_plain_error_naming_the_server():
 
     with pytest.raises(McpConnectError, match="remote"):
         anyio.run(scenario)
+
+
+def test_repo_servers_never_get_the_shield_variables(full_env):
+    from core.settings import load_settings
+
+    names = ("CONTENT_SAFETY_ENDPOINT", "CONTENT_SAFETY_API_KEY")
+    env = {**full_env, **dict.fromkeys(names, "https://cs.example.com")}
+    for server in load_settings(Path("config/settings.toml"), full_env).mcp_servers:
+        child = stdio_params(server, env).env
+        assert not set(names) & set(child) and "https://cs.example.com" not in child.values()
