@@ -117,11 +117,14 @@ Draft: One trace per question. Spans cover retrieval, each model call, each tool
 One dashboard shows cost per answer, latency, tokens, errors and eval scores. Eval runs go to the same tool as experiments, in their own environment, so they never distort the cost of real answers. I can put two runs side by side and see which case got worse (D61).
 
 **21. What drove your cost?**
-Draft: Input tokens, but not the ones I expected. I expected tool results, because logs and traces are large. An agent question costs about $0.0039 and a `/chat` question about $0.0006. In the agent, telemetry results are only 6% of the input, because the MCP server caps and summarises them. The largest parts are the tool definitions (32%), the system prompt (25%) and runbook text (24%), because each of about 6 model calls sends them again. About half of the agent's input is cached, at a quarter of the price. In `/chat`, runbook text is 60%. So the next saving would be shorter tool definitions or fewer calls, not smaller results. The samples are small: 9 agent runs and 10 questions (D60).
+Draft: Input tokens, but not the ones I expected. I expected tool results, because logs and traces are large. In the agent they were only 6% of the input, because the MCP server caps and summarises them. The large parts were the tool definitions (32%), the system prompt (25%) and runbook text (24%), because each of about 6 model calls sends them again (D60).
+So the fix was fewer calls, not smaller results. The model made the same two tool calls first in all 30 baseline runs. Now the loop makes them itself, and an agent run costs $0.0025 instead of $0.0036 and takes 10 seconds instead of 15 (D65). In `/chat`, runbook text was 60%. Four reranked chunks instead of five plain ones made an answer 10% to 11% cheaper before caching (D64).
+What did not work is as useful. Three chunks saved twice as much but lost two correct answers in every run, so I did not ship them. A semantic cache matched "before a release" with "after a release", so only identical questions are cached (D66).
+Weak spot: the agent eval is noisy. The same prompt passed 14 of 30 runs one day and 7 the next, so I can prove the saving but not that quality is equal.
 
 **22. How did you control a 50 USD budget?**
 Draft: An Azure budget only sends alerts. It does not stop spending. So I used four brakes: budget alerts, a call counter in `LlmClient`, moderate tokens-per-minute limits and a cost check after each milestone. Quota is a speed limit, not a spending limit.
-The counter is per run: one `/chat` request may make 3 calls (one embedding, one answer, one retry), and one ingestion 60. A run past its limit stops with an error. Real numbers from milestone 1: a full ingestion of 281 chunks takes 18 embedding calls (batches of 16), and a question takes 2 calls. The 10-question check costs 20 calls.
+The counter is per run: one `/chat` request may make 4 calls (one embedding, one answer, one retry, and one for a cheaper model if routing is on), and one ingestion 60. A run past its limit stops with an error. Real numbers from milestone 1: a full ingestion of 281 chunks takes 18 embedding calls (batches of 16), and a question takes 2 calls. The 10-question check costs 20 calls.
 
 **23. What is quota in Azure OpenAI?**
 Draft: Quota is tokens per minute, assigned per subscription, region, model and deployment type. You split it across deployments. Going over gives a 429 error and the SDK retries. Holding quota is free. You pay for tokens used.
@@ -171,7 +174,7 @@ Draft: Keys live in environment variables or Key Vault. `.env` is in `.gitignore
 Fill in after you build. Keep a list during the project. Interviewers like a real failure and a clear fix.
 
 **32. What would you do next with more time?**
-Draft: Move the MCP servers to remote HTTP with Entra ID. Add guardrails and a red-team set. Tune cost with a cache and model routing. Add CI evals. Compare Langfuse with LangSmith. Fill in the order based on what hurt most.
+Draft: Move the MCP servers to remote HTTP with Entra ID. Add guardrails and a red-team set. Measure model routing, which is built but off because no cheaper model could be deployed (D67). Repeat the agent eval more often per change, because its noise hides small effects. Add CI evals. Compare Langfuse with LangSmith. Fill in the order based on what hurt most.
 
 **33. Which decision would you reverse?**
 Fill in after you build. Reread `decisions.md` and pick one honestly.

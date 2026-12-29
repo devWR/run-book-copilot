@@ -93,6 +93,22 @@ class AnswerSettings(_Strict):
     temperature: float = Field(ge=0.0, le=2.0)
 
 
+class RoutingSettings(_Strict):
+    enabled: bool
+    cheap_deployment: str | None = Field(min_length=1, default=None)
+
+    @property
+    def deployment(self) -> str | None:
+        """The deployment that answers `/chat` first, or None when routing is off."""
+        return self.cheap_deployment if self.enabled else None
+
+    @model_validator(mode="after")
+    def _enabled_needs_a_deployment(self) -> "RoutingSettings":
+        if self.enabled and self.cheap_deployment is None:
+            raise ValueError("routing needs a cheap_deployment")
+        return self
+
+
 class AnswerCacheSettings(_Strict):
     enabled: bool
     max_entries: int = Field(gt=0)
@@ -222,6 +238,7 @@ class Settings(_Strict):
     ingestion: IngestionSettings
     answer: AnswerSettings
     answer_cache: AnswerCacheSettings
+    routing: RoutingSettings
     eval: EvalSettings
     gate: GateSettings
     feedback: FeedbackSettings
@@ -235,6 +252,16 @@ class Settings(_Strict):
             raise ValueError("chat_search.rerank needs search.mode = hybrid")
         if self.chat_search.top_k > self.search.top_k:
             raise ValueError("chat_search.top_k must not be above search.top_k")
+        return self
+
+    @model_validator(mode="after")
+    def _routing_fits(self) -> "Settings":
+        if self.routing.deployment is None:
+            return self
+        if self.routing.deployment == self.azure_openai.chat_deployment:
+            raise ValueError("routing.cheap_deployment must differ from chat_deployment")
+        if self.limits.chat_max_calls < 4:
+            raise ValueError("limits.chat_max_calls must be at least 4 with routing")
         return self
 
     @field_validator("mcp_servers")

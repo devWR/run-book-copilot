@@ -69,7 +69,7 @@ class ScriptedLlm(FakeLlm):
             request=httpx.Request("POST", "https://x.example.com")
         )
 
-    def chat_structured(self, messages, response_model, prompt_chars=None):
+    def chat_structured(self, messages, response_model, prompt_chars=None, deployment=None):
         self._count()
         self.chat_calls += 1
         question = messages[1]["content"].removeprefix("Question: ").split("\n", 1)[0]

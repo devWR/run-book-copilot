@@ -540,3 +540,11 @@ def test_a_tracing_failure_does_not_hide_the_models_own_error(spans, monkeypatch
     monkeypatch.setattr(module, "messages_json", _raise)
     with pytest.raises(RuntimeError):
         span_llm(SpanSdk(error=RuntimeError("x"))).chat_text(MSG)
+
+
+def test_one_call_can_go_to_another_deployment():
+    sdk = SpanSdk(completion())
+    llm = LlmClient(sdk, "strong", "emb", 3, max_calls=2)
+    llm.chat_structured(MSG, Echo, deployment="cheap")
+    llm.chat_structured(MSG, Echo)
+    assert list(llm.usage) == ["cheap", "strong"] and llm.calls == 2

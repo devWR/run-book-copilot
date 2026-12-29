@@ -226,7 +226,13 @@ def _answer_fn(
         before, started = llm.usage, time.monotonic()
         with question_span("chat_request", "chain", case.question) as root:
             result = answer_question(
-                case.question, llm, recording, settings.search, prompt, settings.chat_search
+                case.question,
+                llm,
+                recording,
+                settings.search,
+                prompt,
+                settings.chat_search,
+                cheap_deployment=settings.routing.deployment,
             )
             set_output(root, result.answer.answer)
         if result.rerank_failed:
@@ -237,6 +243,8 @@ def _answer_fn(
             **cost_entry(used, settings.pricing.models),
             "latency_s": time.monotonic() - started,
             "model_calls": sum(u.calls for u in used.values()),
+            "answered_by": result.answered_by,
+            "escalated_because": result.escalated_because,
         }
         return Answered(
             result.answer, result.retrieved_chunk_ids, [chunk_text(h) for h in recording.hits]
@@ -388,6 +396,7 @@ def execute(
             "search_mode": settings.search.mode,
             "top_k": settings.chat_search.top_k,
             "rerank": settings.chat_search.rerank,
+            "cheap_deployment": settings.routing.deployment,
             "chunk_max_chars": settings.chunking.max_chars,
             "case_ids": [c.id for c in cases],
         },

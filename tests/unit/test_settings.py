@@ -110,3 +110,33 @@ def test_chat_may_not_show_more_chunks_than_the_fallback(tmp_path, full_env):
 def test_the_shipped_cache_finds_identical_questions_only(full_env):
     # A similar question once got the answer to "before a release" for "after a release".
     assert load_settings(env=full_env).answer_cache.similarity_threshold is None
+
+
+ROUTING_OFF = "[routing]\nenabled = false"
+
+
+def test_routing_ships_switched_off(full_env):
+    routing = load_settings(TOML, full_env).routing
+    assert not routing.enabled and routing.deployment is None
+
+
+def test_routing_on_names_the_cheap_deployment(tmp_path, full_env):
+    on = '[routing]\nenabled = true\ncheap_deployment = "small"'
+    s = load_settings(_variant(tmp_path, ROUTING_OFF, on), full_env)
+    assert s.routing.deployment == "small"
+
+
+@pytest.mark.parametrize(
+    "routing", ["enabled = true", 'enabled = true\ncheap_deployment = "gpt-4.1-mini"']
+)
+def test_routing_needs_another_deployment(tmp_path, full_env, routing):
+    with pytest.raises(SettingsError, match="cheap_deployment"):
+        load_settings(_variant(tmp_path, ROUTING_OFF, f"[routing]\n{routing}"), full_env)
+
+
+def test_routing_needs_room_for_four_calls(tmp_path, full_env):
+    on = '[routing]\nenabled = true\ncheap_deployment = "small"'
+    path = _variant(tmp_path, ROUTING_OFF, on)
+    path.write_text(path.read_text().replace("chat_max_calls = 4", "chat_max_calls = 3"))
+    with pytest.raises(SettingsError, match="chat_max_calls"):
+        load_settings(path, full_env)

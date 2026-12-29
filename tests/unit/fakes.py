@@ -71,6 +71,8 @@ class FakeLlm:
         self.calls = 0
         self.usage: dict[str, Usage] = {}
         self.embedded: list[list[str]] = []
+        self.chat_deployment = "strong"
+        self.asked_deployments: list[str] = []
         self.last_messages: list[dict[str, str]] | None = None
         self.tool_calls_seen: list[tuple[list[dict[str, Any]], list[dict[str, Any]] | None]] = []
 
@@ -86,8 +88,9 @@ class FakeLlm:
         self.embedded.append(list(texts))
         return [[0.0] * self.dimensions for _ in texts]
 
-    def chat_structured(self, messages, response_model, prompt_chars=None):
+    def chat_structured(self, messages, response_model, prompt_chars=None, deployment=None):
         self._count()
+        self.asked_deployments.append(deployment or self.chat_deployment)
         self.last_messages = messages
         result = self.chat.pop(0)
         if isinstance(result, Exception):

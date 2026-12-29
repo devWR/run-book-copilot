@@ -1,5 +1,6 @@
 import logging
 
+import openai
 import pytest
 
 from adapters.azure.llm_client import CallLimitExceeded, ModelOutputError
@@ -205,3 +206,67 @@ def test_an_answer_from_the_fallback_search_is_not_kept(idx_two, prompt):
     idx_two.rerank_error = None
     again = answer_question("q", llm, idx_two, SEARCH, prompt, chat, cache)
     assert again.cached is None and not again.rerank_failed
+
+
+BAD_QUOTE = ModelAnswer(
+    answerable=True, answer="Guess.", citations=[Citation(chunk_id=FIRST_ID, quote="not in there")]
+)
+
+
+def test_a_cited_answer_from_the_cheap_model_is_kept(idx_two, prompt):
+    llm = FakeLlm(max_calls=2, chat=[GOOD_ANSWER])
+    r = answer_question("q", llm, idx_two, SEARCH, prompt, cheap_deployment="cheap")
+    assert llm.asked_deployments == ["cheap"]
+    assert r.answer.answerable and r.answered_by == "cheap" and r.escalated_because is None
+
+
+@pytest.mark.parametrize(
+    ("cheap_reply", "reason"),
+    [
+        (REFUSAL_ANSWER, "model_refused"),
+        (BAD_QUOTE, "no_valid_citation"),
+        (ModelOutputError("bad"), "invalid_model_output"),
+        (openai.OpenAIError("no such deployment"), "cheap_model_failed"),
+    ],
+)
+def test_the_strong_model_answers_when_the_cheap_one_does_not(idx_two, prompt, cheap_reply, reason):
+    llm = FakeLlm(max_calls=3, chat=[cheap_reply, GOOD_ANSWER])
+    r = answer_question("q", llm, idx_two, SEARCH, prompt, cheap_deployment="cheap")
+    assert llm.asked_deployments == ["cheap", "strong"]
+    assert r.answer.answerable and r.answered_by == "strong" and r.escalated_because == reason
+
+
+def test_the_answer_of_the_strong_model_is_final(idx_two, prompt):
+    llm = FakeLlm(max_calls=3, chat=[BAD_QUOTE, REFUSAL_ANSWER])
+    r = answer_question("q", llm, idx_two, SEARCH, prompt, cheap_deployment="cheap")
+    assert r.answer.refusal_reason == "model_refused" and r.answered_by == "strong"
+
+
+def test_the_longest_routed_question_takes_four_calls(idx_two, prompt):
+    bad = ModelOutputError("bad")
+    llm = FakeLlm(max_calls=4, chat=[bad, bad, GOOD_ANSWER])
+    r = answer_question("q", llm, idx_two, SEARCH, prompt, cheap_deployment="cheap")
+    assert r.answer.answerable and llm.calls == 4
+    assert llm.asked_deployments == ["cheap", "strong", "strong"]
+
+
+def test_without_routing_only_the_strong_model_is_asked(idx_two, prompt):
+    llm = FakeLlm(max_calls=2, chat=[REFUSAL_ANSWER])
+    r = answer_question("q", llm, idx_two, SEARCH, prompt)
+    assert llm.asked_deployments == ["strong"]
+    assert r.answered_by == "strong" and r.escalated_because is None
+
+
+def test_no_documents_means_no_model_answered(prompt):
+    llm = FakeLlm(max_calls=1)
+    r = answer_question("q", llm, FakeIndex(), SEARCH, prompt, cheap_deployment="cheap")
+    assert r.answered_by is None
+
+
+def test_routing_is_on_the_root_span(idx_two, prompt, spans):
+    llm = FakeLlm(max_calls=3, chat=[REFUSAL_ANSWER, GOOD_ANSWER])
+    with question_span("chat_request", "chain", "q"):
+        answer_question("q", llm, idx_two, SEARCH, prompt, cheap_deployment="cheap")
+    [root] = [s for s in spans.get_finished_spans() if s.name == "chat_request"]
+    assert root.attributes["copilot.routing.answered_by"] == "strong"
+    assert root.attributes["copilot.routing.escalated_because"] == "model_refused"

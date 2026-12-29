@@ -3,15 +3,16 @@
 An on-call assistant for a platform team.
 
 An engineer asks "why is service X returning 503s?" and gets an answer that cites runbooks and service docs.
-An agent (milestone 3c) also checks live metrics, logs and traces. It passes 2 of 5 demo faults, short of the 3 of 5 target.
+An agent (milestone 3c) also checks live metrics, logs and traces. It passes 1 to 2 of 5 demo faults, short of the 3 of 5 target.
 
 > **Status:** milestones 1 and 2 are done, milestone 3 is in progress, and the eval gate of milestone 5 (5a) is built and measured. Judge calibration (5b) is done: the agent diagnosis judge agreed with the author on 89% of 18 held-out answers, but only 1 of 26 labels was "incorrect", so this does not show that the judge catches wrong answers (`docs/judge-calibration.md`). The deployment files (5c) are written but not deployed. You can ask questions through `POST /chat` and get cited answers from the documents.
 > The demo system with its five faults exists (milestone 3a), and so do the two MCP servers (3b). The agent (3c) calls both servers from a hand-written loop (`python -m agent`). Its fault eval (`python -m evals.agent_eval`) passed 2 of 5 faults (14 of 30 runs) on the first full run, below the 3 of 5 target. One prompt fix made it worse (0 of 5) and was reverted. See D56 and D57 in `docs/decisions.md`.
+> Milestone 7 (cost and latency) is done: `/chat` answers cost 10% to 11% less before caching, and agent runs 31% less. See "Cost switches".
 
 ## What works today
 
 - **Ask a question.** `POST /chat` takes one question and returns one JSON answer. Each question stands alone: there is no chat history, no streaming and no web page of its own.
-- **Search the documents.** Hybrid search (keywords and vectors) finds the 5 best chunks in 40 documents: 25 written for this project and 15 public ones.
+- **Search the documents.** Hybrid search (keywords and vectors) finds chunks in 40 documents, and a ranker picks the 4 best: 25 written for this project and 15 public ones.
 - **Cite the sources.** Every answer quotes the documents. Code checks each quote against the retrieved text.
 - **Refuse.** If the documents do not support an answer, the system says so.
 - **Measure quality.** An eval of 40 labelled questions compares chunk sizes and search modes.
@@ -22,7 +23,7 @@ The documents describe a made-up shop with three services: `frontend`, `orders` 
 
 ### Known limits
 
-- **Do not follow an answer blindly.** Only 18 of 34 answerable questions were judged correct in the latest eval run. The judge itself makes mistakes in both directions.
+- **Do not follow an answer blindly.** Only 17 of 34 answerable questions were judged correct in the latest eval run. The judge itself makes mistakes in both directions.
 - **Questions with several possible causes are the weakest.** At most 3 of 14 were judged correct in any setting. Answers tend to name one cause and leave out the others.
 - **Outdated documents can leak into answers.** Five documents are wrong on purpose. For example, an answer about an exhausted connection pool can quote `runbooks/db-connection-errors.md` (last reviewed in 2022), which says to raise the pool size to 200. That is more than Postgres accepts.
 - **A valid citation is not proof of a correct answer.** The check proves that the quote exists, not that the answer follows from it.
@@ -135,7 +136,7 @@ uv run --env-file .env python -m mcp_servers.live_check --fault 3    # --fault t
 
 ## Ask the agent
 
-The agent gets one question, calls the runbook and telemetry tools (up to 7 calls with tools and one final call without), and answers with citations it can prove. A telemetry citation is `tool#call-number` with a quote copied from that call's result; a runbook citation is a chunk id. An answer with no valid citation becomes a refusal.
+The agent gets one question. The loop lists the services and searches the runbooks first. Then the model calls the runbook and telemetry tools (up to 5 model calls with tools and one final call without) and answers with citations it can prove. A telemetry citation is `tool#call-number` with a quote copied from that call's result; a runbook citation is a chunk id. An answer with no valid citation becomes a refusal.
 
 ```bash
 uv run python -m demo_system.run_fault 2          # optional: start a fault first
@@ -144,7 +145,7 @@ uv run --env-file .env python -m agent "orders returns 503"            # --serve
 
 It prints each step (tool, argument hash, result size), then the answer and why the run stopped. Limits (calls, token budget, result size, repeated calls) are in `config/settings.toml` under `[agent]`; the MCP servers it connects to are the `[[mcp_servers]]` entries. Sessions are opened per run.
 
-The eval runs 15 cases (3 per fault, 2 repeats each) and writes a record to `evals/runs/`. It needs the demo stack and `FAULT_ADMIN_TOKEN` in the shell, and takes about an hour:
+The eval runs 15 cases (3 per fault, 2 repeats each) and writes a record to `evals/runs/`. It needs the demo stack and `FAULT_ADMIN_TOKEN` in the shell, and takes about 25 minutes:
 
 ```bash
 uv run --env-file .env python -m evals.agent_eval --faults 2,5 --repeats 1     # smoke run
@@ -222,6 +223,7 @@ The trial round, a real week, the weekly review and a gate comparison with and w
 api/                 FastAPI app: POST /chat and GET /health
 rag/                 retrieval, answering and the citation check
   answering.py       embed the question, search, ask the model, check citations
+  cache.py           answers of identical questions, kept in memory
   citations.py       verifies each quote against the retrieved chunks; no valid citation means a refusal
   models.py          pydantic answer schema (answerable, answer, citations)
   prompts/answer.md  system prompt that forces citations
@@ -236,6 +238,7 @@ core/                shared types with no Azure dependency
   settings.py        loads config/settings.toml plus endpoints and keys from the environment
   models.py          Chunk, SearchHit and related types
   index.py           VectorIndex interface, so tests can use a fake index
+  usage.py           token usage and its price
   tracing.py         OpenTelemetry setup and span helpers; the only file with Langfuse-specific names
 config/settings.toml non-secret settings: deployment names, limits, chunk size, search mode
 corpus/              documents the assistant answers from
@@ -279,10 +282,10 @@ The demo system lives in `demo_system/`: `common/` (OpenTelemetry setup, fault s
 ### How a question is answered
 
 1. `POST /chat` receives the question. It must be 1 to 2000 characters, otherwise the API returns 422.
-2. The question is embedded and sent to Azure AI Search as a hybrid query (keywords plus 50 vector candidates), which returns the top 5 chunks.
+2. The question is embedded and sent to Azure AI Search as a hybrid query (keywords plus 50 vector candidates), and its semantic ranker picks the 4 best chunks. If the ranker fails, the top 5 of the plain search are used. The same question asked again within an hour is answered from memory.
 3. The model gets the chunks and returns a structured answer that quotes them.
 4. `rag/citations.py` checks each quote against the chunks retrieved for this request. The words must match exactly; formatting is ignored, and `...` may replace skipped text. An answer with no valid citation becomes a refusal.
-5. A request uses at most 3 model calls. Azure failures return 503 with a short message.
+5. A request uses at most 3 model calls, or 4 with routing on. Azure failures return 503 with a short message.
 
 ## Scope limits
 
@@ -423,6 +426,19 @@ uv run python -m evals.cost_report evals/runs/<before>.json evals/runs/<after>.j
 ```
 
 It compares two records of the same cases. "Billed" counts cached input at its lower price. The second cost counts all input at the full price, because the cached share depends on how recently the same prompt was sent.
+
+### Cost switches
+
+Milestone 7 made answers cheaper. Each step has a switch in `config/settings.toml`. The numbers and the failed attempts are in D63 to D67 in `docs/decisions.md`.
+
+| Switch | Now | Result |
+|---|---|---|
+| `[chat_search]` | 4 reranked chunks | 10% to 11% cheaper per `/chat` answer before caching, 17 of 34 correct (18 before) |
+| `[agent] prefetch` | on | 31% cheaper and 33% faster per agent run, 10 of 30 passed (7 before; the eval is noisy) |
+| `[answer_cache]` | on, identical questions only | similar questions gave 2 false hits in 10, so they are not matched |
+| `[routing]` | off | built, not measured: no cheaper model could be deployed |
+
+Restart the API after an ingestion, because the cache does not notice new documents. `evals.chat_search_eval` compares chunk counts with and without the ranker (34 embeddings and 34 ranker queries). `evals.cache_eval` measures false hits of similar questions (2 embedding calls).
 
 ### Judge calibration
 

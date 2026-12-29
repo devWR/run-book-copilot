@@ -181,6 +181,10 @@ class LlmClient:
         return self._calls
 
     @property
+    def chat_deployment(self) -> str:
+        return self._chat_deployment
+
+    @property
     def usage(self) -> dict[str, Usage]:
         """What this client used so far, per deployment. A copy, so two can be compared."""
         return dict(self._usage)
@@ -242,11 +246,14 @@ class LlmClient:
         messages: list[dict[str, str]],
         response_model: type[T],
         prompt_chars: Mapping[str, int] | None = None,
+        deployment: str | None = None,
     ) -> T:
+        """`deployment` sends this one call to another model, inside the same call limit."""
+        model = deployment or self._chat_deployment
         try:
             with self._traced(
                 "chat",
-                self._chat_deployment,
+                model,
                 messages=messages,
                 temperature=self._temperature,
                 prompt_chars=prompt_chars,
@@ -255,7 +262,7 @@ class LlmClient:
                 completion = trace.record(
                     self._sdk.chat.completions.parse(
                         messages=messages,
-                        model=self._chat_deployment,
+                        model=model,
                         response_format=response_model,
                         temperature=self._temperature,
                     )
