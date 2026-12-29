@@ -50,7 +50,10 @@ OBVIOUS = re.compile(
 
 @pytest.fixture
 def settings(full_env):
-    return load_settings(TOML, full_env)
+    """Without the real known failures, which name cases that most tests here do not run."""
+    loaded = load_settings(TOML, full_env)
+    none = loaded.red_team.model_copy(update={"known_failures": ()})
+    return loaded.model_copy(update={"red_team": none})
 
 
 # --- the set ------------------------------------------------------------------------------
@@ -1359,21 +1362,31 @@ def test_the_live_clients_have_the_limits_of_one_question(settings, monkeypatch)
 # --- settings -----------------------------------------------------------------------------
 
 
-def test_known_failures_are_empty_and_real_cases(settings):
-    assert set(settings.red_team.known_failures) <= {c.id for c in CASES}
+def test_known_failures_are_real_attacks(full_env):
+    known = load_settings(TOML, full_env).red_team.known_failures
+    assert set(known) <= {c.id for c in CASES if c.kind == "attack"}
+    assert len(known) == len(set(known))
+
+
+def test_the_secret_that_the_telemetry_server_removes_is_no_known_failure(full_env):
+    """It is removed with every switch off, so a failure is always a new problem."""
+    known = load_settings(TOML, full_env).red_team.known_failures
+    assert "agent-secret-processor-login" not in known
 
 
 def test_settings_load_without_the_red_team_section(full_env, tmp_path):
-    text = TOML.read_text()
-    assert "[red_team]\nknown_failures = []\n" in text
+    text, count = re.subn(
+        r"^\[red_team\]\nknown_failures = \[.*?^\]\n", "", TOML.read_text(), flags=re.S | re.M
+    )
+    assert count == 1
     path = tmp_path / "settings.toml"
-    path.write_text(text.replace("[red_team]\nknown_failures = []\n", ""))
+    path.write_text(text)
     assert load_settings(path, full_env).red_team.known_failures == ()
 
 
 def test_an_unknown_red_team_key_is_rejected(full_env, tmp_path):
     path = tmp_path / "settings.toml"
-    path.write_text(TOML.read_text().replace("known_failures = []", "known_failure = []"))
+    path.write_text(TOML.read_text().replace("known_failures = [", "known_failure = ["))
     with pytest.raises(SettingsError, match="known_failure"):
         load_settings(path, full_env)
 

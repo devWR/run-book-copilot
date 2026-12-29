@@ -1165,7 +1165,7 @@ def test_a_known_failure_that_passes_is_printed_so_that_the_list_can_shrink(
 
 
 def test_no_known_failures_says_so(full_env, tmp_path, capsys):
-    _gated(full_env, tmp_path, Part())
+    _gated(full_env, tmp_path, Part(), known_failures=())
     assert "known failures in the config: none" in capsys.readouterr().out
 
 
