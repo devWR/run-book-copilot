@@ -71,6 +71,21 @@ def test_endpoint_turns_tracing_on_with_one_exporter_thread(fresh_tracing: None)
     assert len(exporter_threads()) == before + 1
 
 
+@pytest.mark.parametrize("value", ["true", " TRUE "])
+@pytest.mark.parametrize("only_in_process", [False, True])
+def test_disabled_sdk_leaves_tracing_off(
+    fresh_tracing: None, monkeypatch: pytest.MonkeyPatch, value: str, only_in_process: bool
+) -> None:
+    monkeypatch.delenv("OTEL_SDK_DISABLED", raising=False)
+    env = dict(CLOSED_PORT)
+    if only_in_process:
+        monkeypatch.setenv("OTEL_SDK_DISABLED", value)
+    else:
+        env["OTEL_SDK_DISABLED"] = value
+    assert configure_tracing("svc", env) is False
+    assert tracing_enabled() is False
+
+
 def test_second_configure_call_keeps_the_first_setup(spans: InMemorySpanExporter) -> None:
     before = exporter_threads()
     assert configure_tracing("other", CLOSED_PORT) is True

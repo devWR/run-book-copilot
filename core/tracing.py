@@ -38,6 +38,7 @@ ObservationType = Literal[
 _ENDPOINT = "OTEL_EXPORTER_OTLP_TRACES_ENDPOINT"
 _HEADERS = "OTEL_EXPORTER_OTLP_TRACES_HEADERS"
 _GENERIC_HEADERS = "OTEL_EXPORTER_OTLP_HEADERS"
+_SDK_DISABLED = "OTEL_SDK_DISABLED"
 _ENVIRONMENT = "DEPLOYMENT_ENVIRONMENT"
 _VERSION = "SERVICE_VERSION"
 
@@ -76,6 +77,9 @@ def configure_tracing(
     if _provider is not None:
         return True
     if exporter is None and not env.get(_ENDPOINT):
+        return False
+    # The SDK reads only the process environment, and then makes spans that record nothing.
+    if any(e.get(_SDK_DISABLED, "").strip().lower() == "true" for e in (env, os.environ)):
         return False
     try:
         provider = _build_provider(service_name, env, trace_roots, exporter)
