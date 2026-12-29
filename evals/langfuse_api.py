@@ -1,14 +1,16 @@
-"""A small Langfuse REST client for datasets and scores.
+"""A small Langfuse REST client for experiments and scores.
 
 Errors carry only an HTTP status or an exception type name: the text of a connection error holds
 the URL, and the headers hold the key.
 """
 
+import math
 import time
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
+from datetime import UTC, datetime, timedelta
 from typing import Any, Self
-from urllib.parse import quote, urlsplit
+from urllib.parse import urlsplit
 
 import httpx
 
@@ -16,7 +18,7 @@ from core.tracing import TracingConfigError, otlp_target
 
 _HEADERS_VARIABLE = "OTEL_EXPORTER_OTLP_TRACES_HEADERS"
 _KEPT_HEADERS = ("authorization", "langfuse-project-id")
-_DATASET_TIMEOUT_S = 10.0
+_REQUEST_TIMEOUT_S = 10.0
 _MAX_TRIES = 3
 _DEFAULT_WAIT_S = 1.0
 _MAX_WAIT_S = 10.0
@@ -50,41 +52,25 @@ class LangfuseApi:
         if "authorization" not in headers:
             raise TracingConfigError(f"{_HEADERS_VARIABLE} has no Authorization header")
         parts = urlsplit(endpoint)
-        host = f"{parts.scheme}://{parts.hostname}" + (f":{parts.port}" if parts.port else "")
+        # hostname drops the brackets of an IPv6 address and the user info of the URL.
+        name = parts.hostname or ""
+        host = f"{parts.scheme}://{f'[{name}]' if ':' in name else name}"
+        host += f":{parts.port}" if parts.port else ""
         # A redirect would send the key to whichever host it names.
         client = httpx.Client(
             base_url=host, headers=headers, transport=transport, follow_redirects=False
         )
         return cls(client)
 
-    def ensure_dataset(self, name: str) -> str:
-        # The docs do not say whether creating an existing name is accepted, so read first.
-        response = self._send(
-            "GET", f"/api/public/v2/datasets/{quote(name, safe='')}", retry=True, allow_404=True
+    def check_access(self) -> None:
+        """Fails early on a wrong key or host. The endpoint requires a start time."""
+        since = datetime.now(UTC) - timedelta(days=1)
+        self._send(
+            "GET",
+            "/api/public/experiments",
+            params={"limit": 1, "fromStartTime": since.isoformat()},
+            retry=True,
         )
-        if response.status_code == 404:
-            response = self._send(
-                "POST", "/api/public/v2/datasets", json={"name": name}, retry=True
-            )
-        return _field(response, "id")
-
-    def upsert_item(
-        self,
-        dataset: str,
-        item_id: str,
-        question: str,
-        expected_output: str | None,
-        metadata: Mapping[str, str],
-    ) -> None:
-        body: dict[str, Any] = {
-            "datasetName": dataset,
-            "id": item_id,
-            "input": question,
-            "metadata": dict(metadata),
-        }
-        if expected_output is not None:
-            body["expectedOutput"] = expected_output
-        self._send("POST", "/api/public/dataset-items", json=body, retry=True)
 
     def send_scores(self, scores: Sequence[Score], timeout_s: float = 5.0) -> int:
         """Returns how many scores Langfuse rejected. A failed send is not repeated."""
@@ -107,16 +93,19 @@ class LangfuseApi:
         path: str,
         *,
         json: Any = None,
-        timeout: float = _DATASET_TIMEOUT_S,
+        params: Mapping[str, Any] | None = None,
+        timeout: float = _REQUEST_TIMEOUT_S,
         retry: bool = False,
-        allow_404: bool = False,
     ) -> httpx.Response:
         tries = _MAX_TRIES if retry else 1
         for attempt in range(1, tries + 1):
             failure: str | None = None
             try:
-                response = self._client.request(method, path, json=json, timeout=timeout)
-            except httpx.HTTPError as error:
+                response = self._client.request(
+                    method, path, json=json, params=params, timeout=timeout
+                )
+            # Also an invalid URL and a NaN in the body, which are not HTTP errors.
+            except Exception as error:
                 failure = type(error).__name__
             if failure is not None:
                 # Raised outside the except block so that no chained error keeps the URL.
@@ -124,8 +113,6 @@ class LangfuseApi:
             if response.status_code == 429 and attempt < tries:
                 time.sleep(_retry_wait(response))
                 continue
-            if response.status_code == 404 and allow_404:
-                return response
             if response.status_code >= 300:
                 raise LangfuseError(f"HTTP {response.status_code}")
             return response
@@ -136,6 +123,8 @@ def _retry_wait(response: httpx.Response) -> float:
     try:
         wait = float(response.headers.get("Retry-After", _DEFAULT_WAIT_S))
     except ValueError:
+        wait = _DEFAULT_WAIT_S
+    if math.isnan(wait):
         wait = _DEFAULT_WAIT_S
     return min(max(wait, 0.0), _MAX_WAIT_S)
 
@@ -157,11 +146,3 @@ def _json(response: httpx.Response) -> Any:
         return response.json()
     except ValueError:
         raise _unexpected() from None
-
-
-def _field(response: httpx.Response, key: str) -> str:
-    body = _json(response)
-    value = body.get(key) if isinstance(body, dict) else None
-    if not isinstance(value, str) or not value:
-        raise _unexpected()
-    return value

@@ -1,4 +1,5 @@
 import json
+from datetime import UTC, datetime, timedelta
 
 import httpx
 import pytest
@@ -36,10 +37,11 @@ def api(*responses):
 
 
 def test_host_and_headers_come_from_the_endpoint():
-    client, server = api(httpx.Response(200, json={"id": "d1"}))
-    client.ensure_dataset("ds")
+    client, server = api(httpx.Response(200, json={}))
+    client.check_access()
     request = server.requests[0]
-    assert str(request.url) == "https://cloud.example.com:8443/api/public/v2/datasets/ds"
+    assert request.url.host == "cloud.example.com"
+    assert request.url.port == 8443
     assert request.headers["authorization"] == KEY
     assert request.headers["langfuse-project-id"] == "p1"
     assert "x-other" not in request.headers
@@ -49,53 +51,6 @@ def test_missing_authorization_names_the_variable():
     env = {**ENV, "OTEL_EXPORTER_OTLP_TRACES_HEADERS": "x-other=1"}
     with pytest.raises(TracingConfigError, match="OTEL_EXPORTER_OTLP_TRACES_HEADERS"):
         LangfuseApi.from_env(env)
-
-
-def test_existing_dataset_is_not_created_again():
-    client, server = api(httpx.Response(200, json={"id": "d1"}))
-    assert client.ensure_dataset("ds") == "d1"
-    assert [r.method for r in server.requests] == ["GET"]
-
-
-def test_missing_dataset_is_created():
-    client, server = api(httpx.Response(404), httpx.Response(200, json={"id": "d2"}))
-    assert client.ensure_dataset("ds") == "d2"
-    assert [r.method for r in server.requests] == ["GET", "POST"]
-    assert server.requests[1].url.path == "/api/public/v2/datasets"
-    assert server.bodies() == [{"name": "ds"}]
-
-
-def test_dataset_response_without_id_is_an_error():
-    client, _ = api(httpx.Response(200, json={"name": "ds"}))
-    with pytest.raises(LangfuseError, match="unexpected response"):
-        client.ensure_dataset("ds")
-
-
-def test_dataset_response_that_is_not_json_is_an_error():
-    client, _ = api(httpx.Response(200, text="<html>"))
-    with pytest.raises(LangfuseError, match="unexpected response"):
-        client.ensure_dataset("ds")
-
-
-def test_upsert_item_sends_the_item():
-    client, server = api(httpx.Response(200, json={}))
-    client.upsert_item("ds", "i1", "why?", "because", {"k": "v"})
-    assert server.requests[0].url.path == "/api/public/dataset-items"
-    assert server.bodies() == [
-        {
-            "datasetName": "ds",
-            "id": "i1",
-            "input": "why?",
-            "expectedOutput": "because",
-            "metadata": {"k": "v"},
-        }
-    ]
-
-
-def test_upsert_item_leaves_out_a_missing_expected_output():
-    client, server = api(httpx.Response(200, json={}))
-    client.upsert_item("ds", "i1", "why?", None, {})
-    assert "expectedOutput" not in server.bodies()[0]
 
 
 def test_scores_have_a_type_and_the_eval_environment():
@@ -130,7 +85,7 @@ def test_a_207_without_a_count_is_an_error():
         client.send_scores([Score("s1", "t1", "n", 1.0)])
 
 
-def test_dataset_calls_wait_for_retry_after_and_stop_after_three_tries(monkeypatch):
+def test_access_check_waits_for_retry_after_and_stop_after_three_tries(monkeypatch):
     waits = []
     monkeypatch.setattr(langfuse_api.time, "sleep", waits.append)
     limited = httpx.Response(429, headers={"Retry-After": "3"})
@@ -138,15 +93,16 @@ def test_dataset_calls_wait_for_retry_after_and_stop_after_three_tries(monkeypat
         limited, httpx.Response(429), httpx.Response(429, headers={"Retry-After": "99"})
     )
     with pytest.raises(LangfuseError, match="HTTP 429"):
-        client.ensure_dataset("ds")
+        client.check_access()
     assert len(server.requests) == 3
     assert waits == [3.0, 1.0]
 
 
-def test_dataset_call_succeeds_after_a_retry(monkeypatch):
+def test_access_check_succeeds_after_a_retry(monkeypatch):
     monkeypatch.setattr(langfuse_api.time, "sleep", lambda s: None)
-    client, _ = api(httpx.Response(429), httpx.Response(200, json={"id": "d1"}))
-    assert client.ensure_dataset("ds") == "d1"
+    client, server = api(httpx.Response(429), httpx.Response(200, json={}))
+    client.check_access()
+    assert len(server.requests) == 2
 
 
 def test_retry_after_is_capped_at_ten_seconds(monkeypatch):
@@ -155,7 +111,7 @@ def test_retry_after_is_capped_at_ten_seconds(monkeypatch):
     client, _ = api(
         httpx.Response(429, headers={"Retry-After": "99"}), httpx.Response(200, json={"id": "d"})
     )
-    client.ensure_dataset("ds")
+    client.check_access()
     assert waits == [10.0]
 
 
@@ -169,7 +125,7 @@ def test_send_scores_does_not_retry():
 def test_redirects_are_not_followed():
     client, server = api(httpx.Response(302, headers={"location": "https://other.example.com/"}))
     with pytest.raises(LangfuseError, match="HTTP 302"):
-        client.ensure_dataset("ds")
+        client.check_access()
     assert len(server.requests) == 1
 
 
@@ -191,3 +147,69 @@ def test_failures_raise_an_error_without_the_key_or_url(response, text):
     assert caught.value.__context__ is None
     assert KEY not in repr(caught.value)
     assert "cloud.example.com" not in repr(caught.value)
+
+
+def test_access_check_asks_for_one_experiment_from_the_last_day():
+    client, server = api(httpx.Response(200, json={}))
+    before = datetime.now(UTC)
+    client.check_access()
+    request = server.requests[0]
+    assert request.method == "GET"
+    assert request.url.path == "/api/public/experiments"
+    assert request.url.params["limit"] == "1"
+    start = datetime.fromisoformat(request.url.params["fromStartTime"])
+    assert timedelta(hours=23) < before - start < timedelta(hours=25)
+
+
+def test_a_nan_retry_after_counts_as_missing(monkeypatch):
+    waits = []
+    monkeypatch.setattr(langfuse_api.time, "sleep", waits.append)
+    client, _ = api(
+        httpx.Response(429, headers={"Retry-After": "nan"}), httpx.Response(200, json={})
+    )
+    client.check_access()
+    assert waits == [1.0]
+
+
+def test_a_nan_score_is_an_error_with_a_type_name():
+    client, server = api()
+    with pytest.raises(LangfuseError) as caught:
+        client.send_scores([Score("s1", "t1", "n", float("nan"))])
+    assert str(caught.value) == "ValueError"
+    assert server.requests == []
+
+
+def test_an_invalid_url_is_an_error_with_a_type_name():
+    client, _ = api()
+
+    def refuse(*args, **kwargs):
+        raise httpx.InvalidURL("https://cloud.example.com " + KEY)
+
+    client._client.request = refuse
+    with pytest.raises(LangfuseError) as caught:
+        client.check_access()
+    assert str(caught.value) == "InvalidURL"
+    assert caught.value.__context__ is None
+
+
+def test_an_ipv6_host_keeps_its_brackets():
+    env = {
+        **ENV,
+        "OTEL_EXPORTER_OTLP_TRACES_ENDPOINT": "https://[::1]:3000/api/public/otel/v1/traces",
+    }
+    server = Server(httpx.Response(200, json={}))
+    LangfuseApi.from_env(env, httpx.MockTransport(server)).check_access()
+    assert server.requests[0].url.host == "::1"
+    assert server.requests[0].url.port == 3000
+
+
+def test_user_info_in_the_endpoint_is_not_sent():
+    env = {
+        **ENV,
+        "OTEL_EXPORTER_OTLP_TRACES_ENDPOINT": "https://user:pw@cloud.example.com/api/public/otel/v1/traces",
+    }
+    server = Server(httpx.Response(200, json={}))
+    LangfuseApi.from_env(env, httpx.MockTransport(server)).check_access()
+    request = server.requests[0]
+    assert request.url.userinfo == b""
+    assert request.headers["authorization"] == KEY
