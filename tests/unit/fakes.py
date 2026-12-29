@@ -7,6 +7,7 @@ from typing import Any
 from adapters.azure.llm_client import CallLimitExceeded
 from core.index import IndexStats
 from core.models import IndexedChunk, SearchHit, SearchMode, ToolCall, ToolReply
+from core.usage import Usage
 
 
 class FakeIndex:
@@ -61,6 +62,7 @@ class FakeLlm:
         self.chat = list(chat or [])
         self.dimensions = dimensions
         self.calls = 0
+        self.usage: dict[str, Usage] = {}
         self.embedded: list[list[str]] = []
         self.last_messages: list[dict[str, str]] | None = None
         self.tool_calls_seen: list[tuple[list[dict[str, Any]], list[dict[str, Any]] | None]] = []
@@ -69,6 +71,8 @@ class FakeLlm:
         if self.calls >= self.max_calls:
             raise CallLimitExceeded(f"call limit of {self.max_calls} reached")
         self.calls += 1
+        # Every fake call reads 100 tokens and writes 10, so a test can add them up.
+        self.usage = {"fake": self.usage.get("fake", Usage()) + Usage(1, 100, 0, 10)}
 
     def embed(self, texts: list[str]) -> list[list[float]]:
         self._count()

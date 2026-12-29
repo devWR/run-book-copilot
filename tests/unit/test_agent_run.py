@@ -11,6 +11,7 @@ from agent.models import AgentResult, Step
 from agent.run import format_steps, run_question
 from agent.tools import ToolOutcome
 from core.settings import load_settings
+from core.usage import Usage
 from fakes import FakeLlm, answer_reply
 from rag.citations import refusal
 from rag.models import ModelAnswer
@@ -152,3 +153,15 @@ def test_full_toolbox_keeps_the_telemetry_prompt(settings, monkeypatch):
     llm = refusing_llm()
     anyio.run(lambda: run_question("q", settings, llm=llm))
     assert "list_services" in llm.tool_calls_seen[0][0][0]["content"]
+
+
+def test_the_result_holds_only_the_usage_of_this_run(settings, monkeypatch):
+    @asynccontextmanager
+    async def fake_open(*args):
+        yield Box()
+
+    monkeypatch.setattr(run_mod, "open_toolbox", fake_open)
+    llm = refusing_llm()
+    llm.embed(["used before the run"])
+    result = anyio.run(lambda: run_question("q", settings, llm=llm))
+    assert result.usage == {"fake": Usage(1, 100, 0, 10)}

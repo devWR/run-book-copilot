@@ -142,7 +142,8 @@ import json  # noqa: E402
 from datetime import UTC, datetime  # noqa: E402
 
 from core.index import IndexStats  # noqa: E402
-from core.settings import load_settings  # noqa: E402
+from core.settings import ModelPrice, load_settings  # noqa: E402
+from core.usage import Usage  # noqa: E402
 from evals.gate import execute  # noqa: E402
 from fakes import FakeIndex, FakeLlm  # noqa: E402
 from rag.models import ModelAnswer  # noqa: E402
@@ -863,3 +864,49 @@ def test_a_broken_file_on_disk_exits_2_with_a_message_and_no_model_call(
     )
     out = capsys.readouterr().out
     assert code == 2 and llm.calls == 0 and "line 1" in out and "SENTINEL" not in out
+
+
+# --- cost and latency ----------------------------------------------------------------------
+
+
+def _record(tmp_path):
+    return json.loads(next(tmp_path.glob("gate-*.json")).read_text())
+
+
+def test_the_record_holds_cost_latency_and_calls_per_case(full_env, tmp_path):
+    _run(full_env, tmp_path)
+    record = _record(tmp_path)
+    assert set(record["costs"]) == {o["case_id"] for o in record["outcomes"]}
+    entry = next(iter(record["costs"].values()))
+    # One embedding and one answer. The fake deployment has no price, so there is no cost.
+    assert entry["model_calls"] == 2 and entry["latency_s"] >= 0
+    assert entry["usage"]["fake"]["input_tokens"] == 200
+    assert entry["cost"] is None
+    assert record["prices_read_on"]
+
+
+def test_priced_answers_and_judges_are_totalled_apart(full_env, tmp_path, capsys):
+    settings = _settings(full_env, tmp_path)
+    rate = ModelPrice(input=1.0, output=10.0)
+    pricing = settings.pricing.model_copy(update={"models": {"fake": rate, "judge": rate}})
+    execute(
+        settings.model_copy(update={"pricing": pricing}),
+        full=False,
+        prompt_text="PROMPT",
+        prompt_source="p",
+        index=_Index(),
+        answer_llm=_llm_that_answers(),
+        correctness=lambda c, t: Verdict(reason="r", correct=True),
+        ragas=lambda q, a, ctx: 0.9,
+        deepeval=lambda q, a, ctx: 0.9,
+        out_dir=tmp_path,
+        now=NOW,
+        judge_usage=lambda: {"judge": Usage(1, 1_000_000, 0, 0)},
+    )
+    totals = _record(tmp_path)["totals"]
+    cases = _record(tmp_path)["costs"].values()
+    assert totals["judges"]["cost"]["billed_usd"] == pytest.approx(1.0)
+    assert totals["answers"]["cost"]["billed_usd"] == pytest.approx(
+        sum(c["cost"]["billed_usd"] for c in cases)
+    )
+    assert "cost of the answers: $" in capsys.readouterr().out

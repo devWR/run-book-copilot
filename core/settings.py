@@ -1,6 +1,7 @@
 import os
 import tomllib
 from collections.abc import Mapping
+from datetime import date
 from pathlib import Path
 from typing import Any, Literal
 
@@ -139,6 +140,20 @@ class FeedbackSettings(_Strict):
         return self
 
 
+class ModelPrice(_Strict):
+    """USD per 1M tokens."""
+
+    input: float = Field(ge=0)
+    # None means the model has no discount for cached input.
+    cached_input: float | None = Field(ge=0, default=None)
+    output: float = Field(ge=0, default=0.0)
+
+
+class PricingSettings(_Strict):
+    read_on: date
+    models: dict[str, ModelPrice]
+
+
 class AgentSettings(_Strict):
     max_model_calls: int = Field(ge=2)  # one call is kept for the final answer without tools
     token_budget: int = Field(gt=0)
@@ -181,6 +196,7 @@ class Settings(_Strict):
     eval: EvalSettings
     gate: GateSettings
     feedback: FeedbackSettings
+    pricing: PricingSettings
     agent: AgentSettings
     mcp_servers: tuple[McpServerSettings, ...] = ()
 

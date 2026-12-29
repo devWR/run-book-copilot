@@ -2,6 +2,7 @@ import json
 import logging
 from collections.abc import Callable, Iterator, Mapping
 from contextlib import contextmanager
+from functools import partial
 from typing import Any, TypeVar
 
 import openai
@@ -19,6 +20,7 @@ from core.tracing import (
     messages_json,
     span,
 )
+from core.usage import Usage, int_or_none, usage_of
 
 T = TypeVar("T", bound=BaseModel)
 
@@ -44,10 +46,6 @@ def _strict_schema(node: Any) -> Any:
         out["additionalProperties"] = False
         out["required"] = list(out["properties"])
     return out
-
-
-def _int(value: Any) -> int | None:
-    return value if isinstance(value, int) and not isinstance(value, bool) else None
 
 
 def _guarded(work: Callable[..., Any], *args: Any) -> Any:
@@ -85,13 +83,18 @@ class _Recorder:
         prompt_chars: Mapping[str, int] | None,
         tools: list[dict[str, Any]] | None,
         schema: Callable[[], Any] | None,
+        add_usage: Callable[[Usage], None],
     ) -> None:
         self._span = span_
+        self._add_usage = add_usage
         self._prompt_chars = prompt_chars
         self._tools = tools
         self._schema = schema
 
     def record(self, response: Any) -> Any:
+        if response is not None:
+            # The call itself was counted when it started, so that a failed one counts too.
+            self._add_usage(usage_of(response) - Usage(calls=1))
         if response is not None and self._span.is_recording():
             # Usage first, because cost depends on it. Each part is guarded on its own.
             input_tokens = _guarded(self._record_usage, response)
@@ -102,10 +105,10 @@ class _Recorder:
 
     def _record_usage(self, response: Any) -> int | None:
         usage = getattr(response, "usage", None)
-        input_tokens = _int(getattr(usage, "prompt_tokens", None))
-        output_tokens = _int(getattr(usage, "completion_tokens", None))
+        input_tokens = int_or_none(getattr(usage, "prompt_tokens", None))
+        output_tokens = int_or_none(getattr(usage, "completion_tokens", None))
         details = getattr(usage, "prompt_tokens_details", None)
-        cached = _int(getattr(details, "cached_tokens", None))
+        cached = int_or_none(getattr(details, "cached_tokens", None))
         # OpenAI's prompt_tokens already includes the cached ones, so it is sent unchanged.
         for key, value in (
             ("input_tokens", input_tokens),
@@ -171,10 +174,19 @@ class LlmClient:
         self._max_calls = max_calls
         self._temperature = temperature
         self._calls = 0
+        self._usage: dict[str, Usage] = {}
 
     @property
     def calls(self) -> int:
         return self._calls
+
+    @property
+    def usage(self) -> dict[str, Usage]:
+        """What this client used so far, per deployment. A copy, so two can be compared."""
+        return dict(self._usage)
+
+    def _add_usage(self, deployment: str, usage: Usage) -> None:
+        self._usage[deployment] = self._usage.get(deployment, Usage()) + usage
 
     def _count(self) -> None:
         # Counted before the call, so a failing call still spends budget.
@@ -197,6 +209,7 @@ class LlmClient:
     ) -> Iterator[_Recorder]:
         """Counts the call, then traces it. The limit check comes first, so it makes no span."""
         self._count()
+        self._add_usage(deployment, Usage(calls=1))
         chat = operation == "chat"
         attrs: dict[str, Any] = {
             "gen_ai.operation.name": operation,
@@ -210,12 +223,18 @@ class LlmClient:
         with span(f"{operation} {deployment}", kind, attrs) as current:
             if messages is not None and current.is_recording():
                 _guarded(lambda: current.set_attribute(INPUT_MESSAGES, messages_json(messages)))
-            recorder = _Recorder(current, prompt_chars, tools, schema)
+            recorder = _Recorder(
+                current, prompt_chars, tools, schema, partial(self._add_usage, deployment)
+            )
             try:
                 yield recorder
             except (openai.LengthFinishReasonError, openai.ContentFilterFinishReasonError) as e:
                 # A reply cut off by the length limit still cost tokens.
                 recorder.record(getattr(e, "completion", None))
+                raise
+            except ValidationError:
+                # parse() raises before it returns the reply, so what that reply cost is lost.
+                self._add_usage(deployment, Usage(unmetered=1))
                 raise
 
     def chat_structured(

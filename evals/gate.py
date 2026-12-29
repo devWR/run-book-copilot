@@ -8,6 +8,7 @@ import argparse
 import importlib.metadata
 import os
 import sys
+import time
 from collections.abc import Callable, Sequence
 from contextlib import AbstractContextManager, nullcontext
 from dataclasses import asdict, dataclass
@@ -29,8 +30,10 @@ from core.tracing import (
     set_output,
     untraced,
 )
+from core.usage import Usage, since, total
 from evals.cases import EvalCase, load_cases, load_feedback_cases
 from evals.corpus import corpus_version
+from evals.costs import cost_entry, format_cost
 from evals.experiment import (
     GATE_DATASET,
     CaseItem,
@@ -205,12 +208,27 @@ def _thresholds(raw: GateThresholdSettings) -> GateThresholds:
     return GateThresholds(**raw.model_dump())
 
 
-def _answer_fn(settings: Settings, llm: LlmClient, index: VectorIndex, prompt: str) -> AnswerFn:
+def _answer_fn(
+    settings: Settings,
+    llm: LlmClient,
+    index: VectorIndex,
+    prompt: str,
+    costs: dict[str, dict[str, Any]],
+) -> AnswerFn:
+    """`costs` is filled in as cases run, so a stopped run keeps what it measured."""
+
     def answer(case: EvalCase) -> Answered:
         recording = _RecordingIndex(index)
+        before, started = llm.usage, time.monotonic()
         with question_span("chat_request", "chain", case.question) as root:
             result = answer_question(case.question, llm, recording, settings.search, prompt)
             set_output(root, result.answer.answer)
+        used = since(before, llm.usage)
+        costs[case.id] = {
+            **cost_entry(used, settings.pricing.models),
+            "latency_s": time.monotonic() - started,
+            "model_calls": sum(u.calls for u in used.values()),
+        }
         return Answered(
             result.answer, result.retrieved_chunk_ids, [chunk_text(h) for h in recording.hits]
         )
@@ -266,6 +284,7 @@ def execute(
     now: datetime,
     langfuse: LangfuseApi | None = None,
     version: str = "unknown",
+    judge_usage: Callable[[], dict[str, Usage]] | None = None,
 ) -> int:
     set_name = "feedback" if feedback else "full" if full else "smoke"
     try:
@@ -294,13 +313,15 @@ def execute(
         print(f"experiment: {experiment.name}")
 
     trace_ids: dict[str, str] = {}
+    costs: dict[str, dict[str, Any]] = {}
+    before = answer_llm.usage
     stop: str | None = None
     outcomes: list[CaseOutcome] = []
     errors: list[CaseError] = []
     try:
         outcomes, errors = run_cases(
             cases,
-            _answer_fn(settings, answer_llm, index, prompt_text),
+            _answer_fn(settings, answer_llm, index, prompt_text, costs),
             correctness,
             ragas,
             deepeval,
@@ -337,6 +358,14 @@ def execute(
         for failure in verdict.failures:
             print(f"FAIL {failure}")
 
+    prices = settings.pricing.models
+    totals = {
+        "answers": cost_entry(since(before, answer_llm.usage), prices),
+        "judges": cost_entry(None if judge_usage is None else judge_usage(), prices),
+    }
+    for name, entry in totals.items():
+        print(format_cost(f"cost of the {name}", entry))
+
     record = {
         "set": set_name,
         "chat_deployment": settings.azure_openai.chat_deployment,
@@ -358,6 +387,9 @@ def execute(
         "stopped": stop,
         "errors": [asdict(e) for e in errors],
         "outcomes": [asdict(o) for o in outcomes],
+        "prices_read_on": settings.pricing.read_on.isoformat(),
+        "costs": costs,
+        "totals": totals,
         "exit_code": exit_code,
         "experiment": None if experiment is None else experiment.name,
         "trace_ids": None if experiment is None else trace_ids,
@@ -483,6 +515,7 @@ def _run(
             now=datetime.now(UTC),
             langfuse=langfuse,
             version=version,
+            judge_usage=lambda: total(c.usage for c in (correctness_llm, ragas_llm, deepeval_llm)),
         )
     finally:
         print(

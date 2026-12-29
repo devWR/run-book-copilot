@@ -77,6 +77,24 @@ flagged_max = 10
 random_size = 10
 judge_max_calls = 25    # at most 20 traces, with headroom
 
+# Azure list prices in USD per 1M tokens, for the deployment type in use. Evals use them to report
+# cost, so read them again before comparing runs that are far apart.
+[pricing]
+read_on = 2026-12-29
+
+[pricing.models."gpt-4.1-mini"]             # Global Standard
+input = 0.40
+cached_input = 0.10
+output = 1.60
+
+[pricing.models."gpt-4o"]                   # Standard (regional), 2024-11-20
+input = 3.025
+cached_input = 1.513
+output = 12.10
+
+[pricing.models."text-embedding-ada-002"]
+input = 0.10
+
 [agent]
 max_model_calls = 8          # 7 with tools, the last one is the final answer without tools
 token_budget = 40000         # first guess, to be retuned from live runs
