@@ -65,7 +65,10 @@ async def run_question(
                 settings.agent,
             )
             root.set_attribute("copilot.stop_reason", result.stop_reason)
-            root.set_attribute("copilot.model_calls", result.model_calls)
+            # The run's own count leaves out a call with invalid output. There is at most one,
+            # because it ends the run.
+            invalid_calls = int(result.answer.refusal_reason == "invalid_model_output")
+            root.set_attribute("copilot.model_calls", result.model_calls + invalid_calls)
             root.set_attribute("copilot.wall_seconds", result.wall_seconds)
             set_output(root, result.answer.answer)
             result.trace_id = current_trace_id()

@@ -215,6 +215,19 @@ def test_invalid_model_output_makes_no_citation_span(settings, monkeypatch, span
     assert named(spans, "check_citations") == []
 
 
+@pytest.mark.parametrize("max_calls", [8, 2], ids=["with tools", "final answer"])
+def test_root_counts_a_call_with_invalid_output_and_the_result_does_not(
+    settings, monkeypatch, spans, max_calls
+):
+    use_box(monkeypatch, Box())
+    agent = settings.agent.model_copy(update={"max_model_calls": max_calls})
+    llm = FakeLlm(8, [tool_reply(metric()), ModelOutputError("bad")])
+    result = ask(settings.model_copy(update={"agent": agent}), llm)
+    assert result.answer.refusal_reason == "invalid_model_output"
+    assert result.model_calls == 1
+    assert root_of(spans).attributes["copilot.model_calls"] == 2
+
+
 def test_root_ends_before_the_servers_close(settings, monkeypatch, spans):
     events = []
     use_box(monkeypatch, Box(), events, spans)
