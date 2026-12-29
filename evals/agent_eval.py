@@ -5,7 +5,6 @@ uv run --env-file .env python -m evals.agent_eval [--faults 1,3] [--cases id,id]
 """
 
 import argparse
-import json
 import os
 import sys
 from collections import defaultdict
@@ -20,7 +19,7 @@ import anyio
 
 from adapters.azure.llm_client import CallLimitExceeded
 from agent.models import AgentResult
-from core.tracing import ExperimentItem, flush_tracing, service_version, untraced
+from core.tracing import ExperimentItem, service_version, untraced
 from demo_system.ground_truth import Fault, load_faults
 from evals.agent_cases import AgentCase, load_agent_cases
 from evals.agent_scoring import case_passes, evidence_found, tool_choice
@@ -33,9 +32,11 @@ from evals.experiment import (
     agent_scores,
     experiment_name,
     start,
+    stop,
 )
 from evals.judge import Verdict
 from evals.langfuse_api import LangfuseApi
+from evals.run_files import write_json
 
 RUNS_DIR = Path(__file__).parent / "runs"
 
@@ -241,21 +242,9 @@ def write_record(
     out_dir: Path,
     now: datetime,
 ) -> Path:
-    out_dir.mkdir(parents=True, exist_ok=True)
     stamp = now.astimezone(UTC).strftime("%Y%m%dT%H%M%SZ")
     path = out_dir / f"agent-{stamp}{'-baseline' if baseline else ''}.json"
-    # The record is written twice with the same name. Replacing the file whole means an
-    # interrupted second write cannot damage the first.
-    temporary = path.with_name(path.name + ".tmp")
-    try:
-        temporary.write_text(
-            json.dumps({**meta, "records": [asdict(r) for r in records]}, indent=2) + "\n",
-            encoding="utf-8",
-        )
-        os.replace(temporary, path)
-    except BaseException:
-        temporary.unlink(missing_ok=True)
-        raise
+    write_json(path, {**meta, "records": [asdict(r) for r in records]})
     return path
 
 
@@ -341,10 +330,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         return _run(args, token, faults, cases, langfuse, env, now)
     finally:
         if langfuse is not None:
-            try:
-                langfuse.close()
-            finally:
-                flush_tracing(5.0)
+            stop(langfuse)
 
 
 def _run(

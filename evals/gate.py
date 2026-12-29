@@ -5,7 +5,6 @@ uv run --env-file .env python -m evals.gate [--full] [--prompt-file PATH] [--lan
 
 import argparse
 import importlib.metadata
-import json
 import os
 import sys
 from collections.abc import Callable, Sequence
@@ -24,7 +23,6 @@ from core.models import SearchHit, SearchMode
 from core.settings import GateThresholdSettings, Settings, load_settings
 from core.tracing import (
     ExperimentItem,
-    flush_tracing,
     question_span,
     service_version,
     set_output,
@@ -40,6 +38,7 @@ from evals.experiment import (
     experiment_name,
     gate_scores,
     start,
+    stop,
 )
 from evals.gate_judges import JudgeError
 from evals.gate_scoring import (
@@ -52,6 +51,7 @@ from evals.gate_scoring import (
 )
 from evals.judge import Verdict
 from evals.langfuse_api import LangfuseApi
+from evals.run_files import write_json
 from evals.scoring import document_hit, is_correct_refusal
 from rag.answering import answer_question, chunk_text
 from rag.models import CheckedAnswer
@@ -229,10 +229,9 @@ def print_table(scores: GateScores, thresholds: GateThresholds) -> None:
 
 
 def _write_record(out_dir: Path, now: datetime, record: dict[str, Any]) -> Path:
-    out_dir.mkdir(parents=True, exist_ok=True)
     stamp = now.astimezone(UTC).strftime("%Y%m%dT%H%M%SZ")
     path = out_dir / f"gate-{stamp}{'-full' if record['set'] == 'full' else ''}.json"
-    path.write_text(json.dumps(record, indent=2) + "\n", encoding="utf-8")
+    write_json(path, record)
     return path
 
 
@@ -406,8 +405,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         return _run(args, prompt_text, prompt_source, langfuse, version)
     finally:
         if langfuse is not None:
-            langfuse.close()
-        flush_tracing(5.0)
+            stop(langfuse)
 
 
 def _run(

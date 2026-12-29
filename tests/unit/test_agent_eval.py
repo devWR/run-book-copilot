@@ -670,20 +670,25 @@ def test_the_record_is_on_disk_as_incomplete_if_finish_is_interrupted(main_run, 
     assert run.closed == 1
 
 
-def test_a_closing_api_that_raises_does_not_skip_the_flush(main_run, monkeypatch):
-    import evals.agent_eval as agent_eval
+def test_a_closing_api_that_raises_is_a_warning_and_does_not_skip_the_flush(
+    main_run, monkeypatch, capsys
+):
+    import evals.experiment as experiment
 
-    flushed = []
-    monkeypatch.setattr(agent_eval, "flush_tracing", lambda timeout: flushed.append(timeout))
     run = main_run(langfuse=Langfuse())
+    events = []
 
     def broken(api):
-        raise RuntimeError("close failed")
+        events.append("close")
+        raise RuntimeError(f"close failed at {HOST}")
 
     monkeypatch.setattr(LangfuseApi, "close", broken)
-    with pytest.raises(RuntimeError):
-        run("--langfuse")
-    assert flushed
+    monkeypatch.setattr(experiment, "flush_tracing", lambda timeout: events.append("flush") or True)
+    assert run("--langfuse") == 0
+    assert events[-2:] == ["close", "flush"]
+    err = capsys.readouterr().err
+    assert "warning: langfuse: " in err and "RuntimeError" in err
+    assert HOST not in err and "close failed" not in err
 
 
 @pytest.mark.parametrize(

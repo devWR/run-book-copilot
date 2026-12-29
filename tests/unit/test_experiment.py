@@ -19,6 +19,7 @@ from evals.experiment import (
     experiment_name,
     gate_scores,
     start,
+    stop,
 )
 from evals.gate_scoring import CaseOutcome, summarize
 from evals.langfuse_api import LangfuseApi
@@ -119,6 +120,36 @@ def test_start_refuses_an_endpoint_that_is_not_a_traces_endpoint(fresh_tracing, 
     assert "OTEL_EXPORTER_OTLP_TRACES_ENDPOINT" in text and "/v1/traces" in text
     assert "cloud.example.com" not in text and "key=" not in text and KEY not in text
     assert not tracing.tracing_enabled()
+
+
+def test_stop_closes_the_client_and_then_flushes_the_spans(monkeypatch, capsys):
+    api = LangfuseApi.from_env(ENV, httpx.MockTransport(Server(OK)))
+    events = []
+    monkeypatch.setattr(api, "close", lambda: events.append("close"))
+    monkeypatch.setattr(experiment, "flush_tracing", lambda t: events.append(("flush", t)) or True)
+    stop(api)
+    assert events == ["close", ("flush", 5.0)]
+    assert capsys.readouterr().err == ""
+
+
+@pytest.mark.parametrize("error", [RuntimeError, KeyboardInterrupt])
+def test_a_client_that_fails_to_close_does_not_skip_the_flush(monkeypatch, capsys, error):
+    api = LangfuseApi.from_env(ENV, httpx.MockTransport(Server(OK)))
+    flushed = []
+
+    def broken():
+        raise error("https://cloud.example.com " + KEY)
+
+    monkeypatch.setattr(api, "close", broken)
+    monkeypatch.setattr(experiment, "flush_tracing", lambda t: flushed.append(t) or True)
+    if error is KeyboardInterrupt:
+        with pytest.raises(KeyboardInterrupt):
+            stop(api)
+    else:
+        stop(api)
+        err = capsys.readouterr().err
+        assert err == "warning: langfuse: closing the client failed with RuntimeError\n"
+    assert flushed == [5.0]
 
 
 def test_open_makes_one_request_the_access_check():

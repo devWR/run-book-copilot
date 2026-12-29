@@ -85,6 +85,16 @@ def start(service_name: str, env: Mapping[str, str]) -> tuple[LangfuseApi, dict[
     return api, eval_env
 
 
+def stop(api: LangfuseApi) -> None:
+    """The end of what `start` began: closes the client and sends the last spans."""
+    try:
+        api.close()
+    except Exception as exc:
+        _print(f"closing the client failed with {type(exc).__name__}")
+    finally:
+        flush_tracing(_FLUSH_TIMEOUT_S)
+
+
 def experiment_name(command: str, set_name: str, version: str, now: datetime) -> str:
     return f"{command}-{set_name}-{version}-{now.astimezone(UTC):%Y%m%dT%H%M%SZ}"
 

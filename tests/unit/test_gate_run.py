@@ -534,6 +534,44 @@ def test_the_first_record_is_on_disk_as_incomplete_if_finish_is_interrupted(
     assert _record(tmp_path)["experiment_complete"] is False
 
 
+def test_an_interrupted_second_write_keeps_the_first_record_whole(
+    full_env, tmp_path, spans, monkeypatch
+):
+    import os
+
+    real, calls = os.replace, []
+
+    def second_is_interrupted(source, target):
+        calls.append(target)
+        if len(calls) == 2:
+            raise KeyboardInterrupt
+        real(source, target)
+
+    monkeypatch.setattr(os, "replace", second_is_interrupted)
+    with pytest.raises(KeyboardInterrupt):
+        _run_with(full_env, tmp_path, Langfuse().api())
+    assert len(calls) == 2
+    assert _record(tmp_path)["experiment_complete"] is False
+    assert len(list(tmp_path.iterdir())) == 1
+
+
+def test_main_with_a_client_that_fails_to_close_warns_and_keeps_the_exit_code(monkeypatch, capsys):
+    from evals import experiment, gate
+
+    class Api:
+        def close(self):
+            raise RuntimeError("https://cloud.example.com")
+
+    flushed = []
+    monkeypatch.setattr(gate, "start", lambda name, env: (Api(), {"SERVICE_VERSION": "v1"}))
+    monkeypatch.setattr(gate, "_run", lambda *args: 1)
+    monkeypatch.setattr(experiment, "flush_tracing", lambda t: flushed.append(t) or True)
+    assert gate.main(["--langfuse"]) == 1
+    err = capsys.readouterr().err
+    assert "RuntimeError" in err and "cloud.example.com" not in err
+    assert flushed == [5.0]
+
+
 def test_main_without_the_endpoint_exits_2_and_builds_no_client(monkeypatch, capsys):
     import adapters.azure.llm_client as llm_client
     from evals.gate import main
