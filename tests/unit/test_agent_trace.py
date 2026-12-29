@@ -1,3 +1,4 @@
+import io
 import json
 import logging
 import os
@@ -220,6 +221,34 @@ def test_root_ends_before_the_servers_close(settings, monkeypatch, spans):
     ask(settings, FakeLlm(8, [answer_reply(REFUSED)]))
     [finished_at_close] = events
     assert "invoke_agent" in finished_at_close
+
+
+def test_result_is_handed_over_after_the_root_ends_and_before_the_servers_close(
+    settings, monkeypatch, spans
+):
+    events = []
+    use_box(monkeypatch, Box(), events, spans)
+
+    def on_result(result):
+        events.append((result, root_of(spans).name, result.trace_id))
+
+    returned = ask(settings, FakeLlm(8, [answer_reply(REFUSED)]), on_result=on_result)
+    [handed_over, at_close] = events
+    assert handed_over == (returned, "invoke_agent", returned.trace_id)
+    assert "invoke_agent" in at_close
+
+
+def test_error_in_the_result_callback_still_closes_the_servers(settings, monkeypatch, spans):
+    events = []
+    use_box(monkeypatch, Box(), events, spans)
+
+    def on_result(result):
+        raise OSError("stdout is gone")
+
+    with pytest.raises(OSError, match="stdout is gone"):
+        ask(settings, FakeLlm(8, [answer_reply(REFUSED)]), on_result=on_result)
+    assert len(events) == 1
+    assert root_of(spans).status.status_code is not StatusCode.ERROR
 
 
 def test_result_has_the_trace_id(settings, monkeypatch, spans):
@@ -446,7 +475,8 @@ def result(trace_id=None):
 def test_cli_prints_the_trace_id_last_and_only_when_there_is_one(
     monkeypatch, capsys, full_env, trace_id
 ):
-    async def fake(*a, **k):
+    async def fake(*a, on_result, **k):
+        on_result(result(trace_id))
         return result(trace_id)
 
     monkeypatch.setattr(cli, "run_question", fake)
@@ -456,6 +486,39 @@ def test_cli_prints_the_trace_id_last_and_only_when_there_is_one(
         assert out.splitlines()[-1] == f"trace: {trace_id}"
     else:
         assert "trace:" not in out and out.splitlines()[-1].startswith("stop: answered")
+
+
+def buffered_stdout(monkeypatch, encoding="utf-8"):
+    written = io.BytesIO()
+    monkeypatch.setattr(sys, "stdout", io.TextIOWrapper(written, encoding=encoding))
+    return written
+
+
+def test_cli_answer_is_out_before_the_servers_close(monkeypatch, fresh_tracing, full_env):
+    written = buffered_stdout(monkeypatch)
+    at_close = []
+
+    @asynccontextmanager
+    async def fake_open(*_):
+        yield Box()
+        at_close.append(written.getvalue().decode())
+
+    monkeypatch.setattr(run_mod, "open_toolbox", fake_open)
+    monkeypatch.setattr(run_mod, "build_agent_llm", lambda s: real_llm(answer_reply(REFUSED)))
+    assert cli.main([QUESTION], env=full_env) == 0
+    sys.stdout.flush()
+    assert "No evidence." in at_close[0] and "stop: answered" in at_close[0]
+    assert at_close == [written.getvalue().decode()]
+
+
+def test_cli_output_error_is_not_reported_as_a_bad_argument(monkeypatch, fresh_tracing, full_env):
+    # UnicodeEncodeError is a ValueError, and a ValueError from the run means exit code 2.
+    buffered_stdout(monkeypatch, "ascii")
+    use_box(monkeypatch, Box())
+    reply = answer_reply(REFUSED.model_copy(update={"answer": "caf\u00e9"}))
+    monkeypatch.setattr(run_mod, "build_agent_llm", lambda s: real_llm(reply))
+    with pytest.raises(UnicodeEncodeError):
+        cli.main([QUESTION], env=full_env)
 
 
 @pytest.mark.parametrize(

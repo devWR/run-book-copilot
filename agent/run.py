@@ -1,5 +1,5 @@
 import os
-from collections.abc import Mapping, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from contextlib import AsyncExitStack
 
 from adapters.azure.llm_client import LlmClient, build_sdk_client
@@ -29,7 +29,9 @@ async def run_question(
     servers: Sequence[str] | None = None,
     env: Mapping[str, str] | None = None,
     llm: ToolLlm | None = None,
+    on_result: Callable[[AgentResult], None] | None = None,
 ) -> AgentResult:
+    """Closing the servers can take seconds, so `on_result` gets the result before that."""
     if not question.strip():
         raise ValueError("question must not be blank")
     known = [s.name for s in settings.mcp_servers]
@@ -67,6 +69,8 @@ async def run_question(
             root.set_attribute("copilot.wall_seconds", result.wall_seconds)
             set_output(root, result.answer.answer)
             result.trace_id = current_trace_id()
+        if on_result is not None:
+            on_result(result)
         return result
 
 
