@@ -204,3 +204,18 @@ def test_chat_returns_200_for_a_rejected_prompt(full_env):
     assert r.status_code == 200
     assert r.json()["refusal_reason"] == "blocked_content"
     assert r.json()["answerable"] is False
+
+
+class _RejectingEmbedLlm(FakeLlm):
+    def embed(self, texts):
+        self._count()
+        raise PromptRejected("content_filter")
+
+
+def test_chat_returns_200_for_a_rejected_question(full_env):
+    try:
+        r = _client(_RejectingEmbedLlm(3), full_env).post("/chat", json={"question": "q"})
+    finally:
+        app.dependency_overrides = {}
+    assert r.status_code == 200
+    assert r.json()["refusal_reason"] == "blocked_content"

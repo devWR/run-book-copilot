@@ -46,7 +46,15 @@ def answer_question(
     """
     if cache is not None and (known := cache.get_exact(question)) is not None:
         return _from_cache(known, "exact", 1.0)
-    [vector] = llm.embed([question])
+    try:
+        [vector] = llm.embed([question])
+    except PromptRejected:
+        return ChatResult(
+            answer=refusal("blocked_content"),
+            retrieved_chunk_ids=[],
+            top_score=None,
+            guard_events=("azure_filter",),
+        )
     if cache is not None and (similar := cache.get_similar(question, vector)) is not None:
         return _from_cache(similar[0], "similar", similar[1])
     hits, rerank_failed = _retrieve(question, vector, index, search, chat_search)
@@ -143,13 +151,15 @@ def _route(
     try:
         checked = _ask(llm, messages, retrieved, prompt_chars, cheap_deployment, attempts=1)
         reason = checked.refusal_reason
+        if reason == "blocked_content":
+            # The strong model would get the same prompt and Azure would reject it again.
+            return checked, cheap_deployment, None
     except openai.OpenAIError as e:
         # The normal model can still answer, so the saving must not cost the user the answer.
         logger.warning("the cheap model failed with %s; asking the normal one", type(e).__name__)
         reason = "cheap_model_failed"
     answered_by = cheap_deployment
-    # The strong model would get the same prompt, and Azure would reject it again.
-    if checked is None or (reason is not None and reason != "blocked_content"):
+    if checked is None or reason is not None:
         root.set_attribute("copilot.routing.escalated_because", reason)
         checked = _ask(llm, messages, retrieved, prompt_chars)
         answered_by = llm.chat_deployment

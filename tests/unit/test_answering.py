@@ -286,3 +286,37 @@ def test_a_rejected_prompt_does_not_go_to_the_second_model(idx_two, prompt):
     assert llm.asked_deployments == ["cheap"]
     assert r.answer.refusal_reason == "blocked_content"
     assert r.guard_events == ("azure_filter",)
+
+
+def test_a_rejected_cheap_prompt_is_not_an_escalation(idx_two, prompt, spans):
+    llm = FakeLlm(max_calls=4, chat=[PromptRejected("content_filter")])
+    with question_span("chat_request", "chain", "q"):
+        r = answer_question("q", llm, idx_two, SEARCH, prompt, cheap_deployment="cheap")
+    assert r.escalated_because is None
+    assert "copilot.routing.escalated_because" not in spans.get_finished_spans()[-1].attributes
+
+
+class _RejectingEmbedLlm(FakeLlm):
+    def __init__(self, error, **kwargs):
+        super().__init__(**kwargs)
+        self._error = error
+
+    def embed(self, texts):
+        self._count()
+        raise self._error
+
+
+def test_a_rejected_question_embedding_is_a_refusal_without_a_chat_call(idx_two, prompt):
+    cache = _cache()
+    llm = _RejectingEmbedLlm(PromptRejected("content_filter"), max_calls=4, chat=[GOOD_ANSWER])
+    r = answer_question("q", llm, idx_two, SEARCH, prompt, cache=cache)
+    assert r.answer.refusal_reason == "blocked_content" and not r.answer.answerable
+    assert r.guard_events == ("azure_filter",)
+    assert llm.asked_deployments == [] and llm.calls == 1
+    assert cache.get_exact("q") is None
+
+
+def test_another_embedding_error_still_propagates(idx_two, prompt):
+    llm = _RejectingEmbedLlm(ModelOutputError("size"), max_calls=4)
+    with pytest.raises(ModelOutputError):
+        answer_question("q", llm, idx_two, SEARCH, prompt)
