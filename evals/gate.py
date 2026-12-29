@@ -1,13 +1,15 @@
 """Eval gate: score the live configuration and exit non-zero when it regresses.
 
-uv run --env-file .env python -m evals.gate [--full] [--prompt-file PATH]
+uv run --env-file .env python -m evals.gate [--full] [--prompt-file PATH] [--langfuse]
 """
 
 import argparse
 import importlib.metadata
 import json
+import os
 import sys
 from collections.abc import Callable, Sequence
+from contextlib import AbstractContextManager, nullcontext
 from dataclasses import asdict, dataclass
 from datetime import UTC, datetime
 from pathlib import Path
@@ -20,8 +22,25 @@ from adapters.azure.llm_client import CallLimitExceeded, LlmClient, ModelOutputE
 from core.index import VectorIndex
 from core.models import SearchHit, SearchMode
 from core.settings import GateThresholdSettings, Settings, load_settings
+from core.tracing import (
+    ExperimentItem,
+    flush_tracing,
+    question_span,
+    service_version,
+    set_output,
+    untraced,
+)
 from evals.cases import EvalCase, load_cases
 from evals.corpus import corpus_version
+from evals.experiment import (
+    GATE_DATASET,
+    CaseItem,
+    Experiment,
+    ExperimentSetupError,
+    experiment_name,
+    gate_scores,
+    start,
+)
 from evals.gate_judges import JudgeError
 from evals.gate_scoring import (
     EXIT_INCOMPLETE,
@@ -32,6 +51,7 @@ from evals.gate_scoring import (
     summarize,
 )
 from evals.judge import Verdict
+from evals.langfuse_api import LangfuseApi
 from evals.scoring import document_hit, is_correct_refusal
 from rag.answering import answer_question, chunk_text
 from rag.models import CheckedAnswer
@@ -106,17 +126,43 @@ def run_cases(
     correctness: CorrectnessFn,
     ragas: FaithfulnessFn,
     deepeval: FaithfulnessFn,
+    experiment: Experiment | None = None,
+    trace_ids: dict[str, str] | None = None,
 ) -> tuple[list[CaseOutcome], list[CaseError]]:
+    """With an experiment, `trace_ids` is filled in as cases run, so a stopped run keeps it."""
     outcomes: list[CaseOutcome] = []
     errors: list[CaseError] = []
     for case in cases:
+        item: ExperimentItem | None = None
+        # The item is open only around the answer: its trace is the one the scores belong to.
+        opened: AbstractContextManager[ExperimentItem | None] = (
+            nullcontext() if experiment is None else experiment.item(case.id)
+        )
         try:
-            outcomes.append(_score(case, answer(case), correctness, ragas, deepeval))
+            with opened as item:
+                answered = answer(case)
+            # The judges would otherwise make root spans of their own in the experiment.
+            with untraced():
+                outcome = _score(case, answered, correctness, ragas, deepeval)
+            outcomes.append(outcome)
+            _send_scores(experiment, item, gate_scores(outcome))
         except _CASE_ERRORS as e:
             errors.append(CaseError(case.id, f"{type(e).__name__}: {e}"))
+            _send_scores(experiment, item, {"case_error": type(e).__name__})
         except CallLimitExceeded as e:
+            _send_scores(experiment, item, {"case_error": type(e).__name__})
             raise RunStopped(str(e), outcomes, errors) from e
+        finally:
+            if trace_ids is not None and item is not None and item.trace_id is not None:
+                trace_ids[case.id] = item.trace_id
     return outcomes, errors
+
+
+def _send_scores(
+    experiment: Experiment | None, item: ExperimentItem | None, scores: dict[str, float | str]
+) -> None:
+    if experiment is not None and item is not None:
+        experiment.score(item, scores)
 
 
 class _RecordingIndex:
@@ -149,7 +195,9 @@ def _thresholds(raw: GateThresholdSettings) -> GateThresholds:
 def _answer_fn(settings: Settings, llm: LlmClient, index: VectorIndex, prompt: str) -> AnswerFn:
     def answer(case: EvalCase) -> Answered:
         recording = _RecordingIndex(index)
-        result = answer_question(case.question, llm, recording, settings.search, prompt)
+        with question_span("chat_request", "chain", case.question) as root:
+            result = answer_question(case.question, llm, recording, settings.search, prompt)
+            set_output(root, result.answer.answer)
         return Answered(
             result.answer, result.retrieved_chunk_ids, [chunk_text(h) for h in recording.hits]
         )
@@ -201,6 +249,8 @@ def execute(
     deepeval: FaithfulnessFn,
     out_dir: Path,
     now: datetime,
+    langfuse: LangfuseApi | None = None,
+    version: str = "unknown",
 ) -> int:
     set_name = "full" if full else "smoke"
     try:
@@ -214,6 +264,21 @@ def execute(
         print("gate not run: the live index is empty; run the ingestion first")
         return EXIT_INCOMPLETE
 
+    experiment: Experiment | None = None
+    if langfuse is not None:
+        items = [
+            CaseItem(c.id, c.question, c.reference_answer or None, {"type": c.type}) for c in cases
+        ]
+        try:
+            experiment = Experiment.open(
+                langfuse, experiment_name("gate", set_name, version, now), GATE_DATASET, items
+            )
+        except ExperimentSetupError as e:
+            print(f"gate not run: {e}")
+            return EXIT_INCOMPLETE
+        print(f"experiment: {experiment.name}")
+
+    trace_ids: dict[str, str] = {}
     stop: str | None = None
     outcomes: list[CaseOutcome] = []
     errors: list[CaseError] = []
@@ -224,6 +289,8 @@ def execute(
             correctness,
             ragas,
             deepeval,
+            experiment,
+            trace_ids,
         )
     except RunStopped as e:
         stop, outcomes, errors = str(e), e.outcomes, e.errors
@@ -267,8 +334,18 @@ def execute(
         "errors": [asdict(e) for e in errors],
         "outcomes": [asdict(o) for o in outcomes],
         "exit_code": exit_code,
+        "experiment": None if experiment is None else experiment.name,
+        "trace_ids": None if experiment is None else trace_ids,
+        "experiment_complete": None if experiment is None else False,
     }
     print(f"record written to {_write_record(out_dir, now, record)}")
+    if experiment is not None:
+        # Written first as incomplete: an interrupt while finishing must not lose the record.
+        complete = experiment.finish()
+        record["experiment_complete"] = complete
+        _write_record(out_dir, now, record)
+        if not complete:
+            print("the experiment is incomplete in Langfuse; the scores above are not affected")
     return exit_code
 
 
@@ -306,6 +383,9 @@ def main(argv: Sequence[str] | None = None) -> int:
     parser.add_argument(
         "--prompt-file", type=Path, help="answer prompt to score instead of the live one"
     )
+    parser.add_argument(
+        "--langfuse", action="store_true", help="show the run as an experiment in Langfuse"
+    )
     args = parser.parse_args(argv)
 
     prompt = _read_prompt(args.prompt_file)
@@ -313,6 +393,30 @@ def main(argv: Sequence[str] | None = None) -> int:
         return EXIT_INCOMPLETE
     prompt_text, prompt_source = prompt
 
+    langfuse: LangfuseApi | None = None
+    version = "unknown"
+    if args.langfuse:
+        try:
+            langfuse, env = start("runbook-copilot-eval", os.environ)
+        except ExperimentSetupError as e:
+            print(f"gate not run: {e}")
+            return EXIT_INCOMPLETE
+        version = service_version(env)
+    try:
+        return _run(args, prompt_text, prompt_source, langfuse, version)
+    finally:
+        if langfuse is not None:
+            langfuse.close()
+        flush_tracing(5.0)
+
+
+def _run(
+    args: argparse.Namespace,
+    prompt_text: str,
+    prompt_source: str,
+    langfuse: LangfuseApi | None,
+    version: str,
+) -> int:
     from adapters.azure.llm_client import build_sdk_client
     from adapters.azure.vector_index import AzureVectorIndex
     from evals.gate_judges import deepeval_faithfulness, ragas_faithfulness
@@ -344,6 +448,8 @@ def main(argv: Sequence[str] | None = None) -> int:
             deepeval=lambda q, a, ctx: deepeval_faithfulness(deepeval_llm, q, a, ctx),
             out_dir=RUNS_DIR,
             now=datetime.now(UTC),
+            langfuse=langfuse,
+            version=version,
         )
     finally:
         print(
