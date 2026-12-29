@@ -3,56 +3,72 @@
 An on-call assistant for a platform team.
 
 An engineer asks "why is service X returning 503s?" and gets an answer that cites runbooks and service docs.
-An agent (milestone 3c) also checks live metrics, logs and traces. It passes 1 to 2 of 5 demo faults, short of the 3 of 5 target.
+An agent also checks live metrics, logs and traces. It passes 1 to 2 of 5 demo faults, short of the 3 of 5 target.
 
-> **Status:** milestones 1 and 2 are done, milestone 3 is in progress, and the eval gate of milestone 5 (5a) is built and measured. Judge calibration (5b) is done: the agent diagnosis judge agreed with the author on 89% of 18 held-out answers, but only 1 of 26 labels was "incorrect", so this does not show that the judge catches wrong answers (`docs/judge-calibration.md`). The deployment files (5c) are written but not deployed. You can ask questions through `POST /chat` and get cited answers from the documents.
-> The demo system with its five faults exists (milestone 3a), and so do the two MCP servers (3b). The agent (3c) calls both servers from a hand-written loop (`python -m agent`). Its fault eval (`python -m evals.agent_eval`) passed 2 of 5 faults (14 of 30 runs) on the first full run, below the 3 of 5 target. One prompt fix made it worse (0 of 5) and was reverted. See D56 and D57 in `docs/decisions.md`.
-> Milestone 7 (cost and latency) is done: `/chat` answers cost 10% to 11% less before caching, and agent runs 31% less. See "Cost switches".
+## Status
+
+| Milestone | State |
+|---|---|
+| 1. Ingest and answer | Done |
+| 2. First eval set | Done |
+| 3. Demo system, MCP servers and agent | Built. The agent misses its target: 2 of 5 faults in the first full run (14 of 30 runs), 1 of 5 in the latest (10 of 30). One prompt fix made it worse and was reverted (D56, D57) |
+| 5. Eval gate, judge calibration, deployment | The gate works. The agent judge agreed with the author on 89% of 18 held-out answers, but only 1 of 26 labels was "incorrect", so this does not show that it catches wrong answers. The deployment files are written, not deployed |
+| 6. Tracing, eval experiments, feedback loop | Built. No person has reviewed real traces with the feedback loop yet |
+| 7. Cost and latency | Done. `/chat` answers cost 10% to 11% less before caching, agent runs 31% less. See "Cost switches" |
+| 8. Guardrails | Not started |
+
+The reasons and numbers behind each step are in `docs/decisions.md`.
 
 ## What works today
 
 - **Ask a question.** `POST /chat` takes one question and returns one JSON answer. Each question stands alone: there is no chat history, no streaming and no web page of its own.
-- **Search the documents.** Hybrid search (keywords and vectors) finds chunks in 40 documents, and a ranker picks the 4 best: 25 written for this project and 15 public ones.
+- **Search the documents.** Hybrid search (keywords and vectors) covers 40 documents, 25 written for this project and 15 public ones. A ranker picks the 4 best chunks.
 - **Cite the sources.** Every answer quotes the documents. Code checks each quote against the retrieved text.
 - **Refuse.** If the documents do not support an answer, the system says so.
+- **Investigate.** `python -m agent` takes one question, queries runbooks and live telemetry of the demo system, and cites what it found. See "Ask the agent".
+- **Remember.** The same `/chat` question asked again within an hour is answered from memory, without a model call.
 - **Measure quality.** An eval of 40 labelled questions compares chunk sizes and search modes.
 - **Gate regressions.** `python -m evals.gate` scores the live setup (hit rate, answered share, RAGAS and DeepEval faithfulness, correct refusals) and exits 1 when a score falls below its threshold. See "Eval gate".
-- **Serve tools over MCP.** Two servers exist: runbook search, and read-only telemetry (Prometheus, Loki, Tempo) with five tools. Each runs over stdio or HTTP. The agent calls them. See "Run the MCP servers" and "Ask the agent".
+- **Trace and count cost.** Every question can make a trace in Langfuse, and every eval run records its cost. See "Tracing" and "Cost of a run".
+- **Serve tools over MCP.** Two servers exist: runbook search, and read-only telemetry (Prometheus, Loki, Tempo) with five tools. Each runs over stdio or HTTP. See "Run the MCP servers".
 
 The documents describe a made-up shop with three services: `frontend`, `orders` and `payments`. Questions about anything else should be refused, unless a public document covers them (Kubernetes, Prometheus, OpenTelemetry, Jaeger, incident response).
 
 ### Known limits
 
 - **Do not follow an answer blindly.** Only 17 of 34 answerable questions were judged correct in the latest eval run. The judge itself makes mistakes in both directions.
-- **Questions with several possible causes are the weakest.** At most 3 of 14 were judged correct in any setting. Answers tend to name one cause and leave out the others.
+- **Questions with several possible causes are the weakest.** Only 4 of 14 were judged correct in the latest eval runs. Answers tend to name one cause and leave out the others.
 - **Outdated documents can leak into answers.** Five documents are wrong on purpose. For example, an answer about an exhausted connection pool can quote `runbooks/db-connection-errors.md` (last reviewed in 2022), which says to raise the pool size to 200. That is more than Postgres accepts.
+- **Four chunks lose one question that five answered.** "Which metric shows that payments has a memory leak?" was right in all 4 full gate runs with 5 plain chunks and in none of the 2 with 4 reranked ones. The setting still met the rule that was fixed before measuring (D64).
+- **The agent often refuses or misses the cause,** and its score is noisy: the same prompt passed 14 of 30 runs one day and 7 the next.
 - **A valid citation is not proof of a correct answer.** The check proves that the quote exists, not that the answer follows from it.
 
-## What comes next (planned)
+## What comes next
 
-1. **Investigate (built, see "Ask the agent").** An agent calls the read-only MCP tools. Examples: a PromQL query for the error rate, a Loki log search, a Tempo trace search.
-2. **Observe (tracing and eval experiments are built, see "Tracing").** Every question produces a trace with token cost and latency, and eval runs can be compared in Langfuse. The feedback loop is built (see "The feedback loop"), but no person has reviewed real traces with it yet.
-3. **Evaluate diagnoses.** Eval runs score the agent against faults with a known root cause. The runner exists; the first full run is still to do.
+- **Guardrails** (milestone 8): content checks, and a red-team set with instructions hidden in runbooks and logs.
+- **A deployment** to Azure Container Apps. The Bicep files exist and have not been tried.
+- **The agent in the API.** `/chat` answers from documents only. The agent runs from the command line.
+- **New models.** Azure retires `gpt-4.1-mini` and the `gpt-4o` judge on 2027-04-14.
 
 The project runs against a demo system with injected faults. It uses no real customer data.
 
-## Architecture (planned)
+## Architecture
 
 ```
- Engineer -----> FastAPI gateway
-                      |
-                 Agent (own loop on the openai SDK)
-                   |                       |
-        MCP: runbook search       MCP: telemetry (read-only)
-                   |                       |
-          Azure AI Search       Prometheus, Loki, Tempo
-                                           ^
-                                           | OTLP
-                               Demo system: 3 small Python services
-                               (frontend, orders, payments) with fault injection
+ POST /chat                          python -m agent
+     |                                     |
+ rag: search, answer,              Agent (own loop on the openai SDK)
+ check citations                     |                       |
+     |                    MCP: runbook search       MCP: telemetry (read-only)
+     |                               |                       |
+     +----> Azure AI Search <--------+       Prometheus, Loki, Tempo
+                                                             ^
+                                                             | OTLP
+                                                 Demo system: 3 small Python services
+                                                 (frontend, orders, payments) with fault injection
 
  Azure OpenAI: answer model, judge model, embedding model
- Langfuse Cloud: traces of the copilot itself
+ Langfuse Cloud: traces of the copilot itself (optional)
 ```
 
 Two separate telemetry flows exist.
@@ -65,13 +81,13 @@ The copilot's own telemetry goes to Langfuse, so the investigator is never confu
 |---|---|
 | Language | Python 3.12 |
 | LLM access | Azure OpenAI through the plain `openai` SDK |
-| Agent (*planned*) | A hand-written loop with step, token and repeat limits |
+| Agent | A hand-written loop with step, token and repeat limits |
 | Tools | Two MCP servers (`mcp` Python SDK): stdio and HTTP work, remote deployment is *planned* |
-| Search | Azure AI Search, Free tier |
-| Evals | Own script for retrieval and answers; RAGAS and DeepEval *planned* |
+| Search | Azure AI Search, Free tier, with its semantic ranker |
+| Evals | Own script for retrieval and answers; RAGAS and DeepEval for faithfulness in the gate |
 | LLM traces | OpenTelemetry, sent to Langfuse Cloud (optional) |
 | Demo telemetry | `grafana/otel-lgtm` (Prometheus, Loki, Tempo, Grafana) |
-| Hosting (*planned*) | Azure Container Apps, scaled to zero when idle |
+| Hosting (*written, not deployed*) | Azure Container Apps, scaled to zero when idle |
 
 ## The demo system and its faults
 
@@ -136,7 +152,7 @@ uv run --env-file .env python -m mcp_servers.live_check --fault 3    # --fault t
 
 ## Ask the agent
 
-The agent gets one question. The loop lists the services and searches the runbooks first. Then the model calls the runbook and telemetry tools (up to 5 model calls with tools and one final call without) and answers with citations it can prove. A telemetry citation is `tool#call-number` with a quote copied from that call's result; a runbook citation is a chunk id. An answer with no valid citation becomes a refusal.
+The agent gets one question. The loop lists the services and searches the runbooks first. (Without the telemetry server it skips this, and the model makes every call.) Then the model calls the runbook and telemetry tools (up to 5 model calls with tools and one final call without) and answers with citations it can prove. A telemetry citation is `tool#call-number` with a quote copied from that call's result; a runbook citation is a chunk id. An answer with no valid citation becomes a refusal.
 
 ```bash
 uv run python -m demo_system.run_fault 2          # optional: start a fault first
@@ -154,7 +170,7 @@ uv run --env-file .env python -m evals.agent_eval --baseline                   #
 uv run python -m evals.agent_report evals/runs/<run>.json evals/runs/<baseline>.json
 ```
 
-The milestone rule: at least 3 of 5 faults pass, a fault needs 2 of its 3 cases, and a case must pass in both repeats. The diagnosis judge is uncalibrated.
+The milestone rule: at least 3 of 5 faults pass, a fault needs 2 of its 3 cases, and a case must pass in both repeats. The diagnosis judge was calibrated on a small sample (see "Judge calibration").
 
 ## Tracing
 
@@ -232,21 +248,22 @@ ingestion/           turns corpus/docs into search documents
   pipeline.py        embed, upsert, then delete stale chunks (safe to re-run)
   __main__.py        CLI: python -m ingestion [--recreate]
 adapters/azure/      the only code that talks to Azure
-  llm_client.py      LlmClient: every model call, with a per-run call limit
-  vector_index.py    Azure AI Search index: schema, upsert, delete, hybrid search
+  llm_client.py      LlmClient: every model call, with a per-run call limit and token count
+  vector_index.py    Azure AI Search index: schema, upsert, delete, hybrid search, semantic ranker
 core/                shared types with no Azure dependency
   settings.py        loads config/settings.toml plus endpoints and keys from the environment
   models.py          Chunk, SearchHit and related types
   index.py           VectorIndex interface, so tests can use a fake index
   usage.py           token usage and its price
   tracing.py         OpenTelemetry setup and span helpers; the only file with Langfuse-specific names
-config/settings.toml non-secret settings: deployment names, limits, chunk size, search mode
+config/settings.toml non-secret settings: deployment names, limits, prices, search, cost switches
 corpus/              documents the assistant answers from
   docs/runbooks/     synthetic runbooks, some deliberately outdated
   docs/services/     synthetic service docs
   docs/public/       permissively licensed public docs, pinned to upstream commits
   MANIFEST.md        what each document is, where it came from, which ones are outdated
   THIRD_PARTY_NOTICES.md  licenses and notices for docs/public
+agent/               the agent loop, its limits, prompts and MCP client
 evals/               evaluation
   datasets/m1_questions.jsonl  10 hand-written questions with expected sources
   m1_check.py        asks the questions and checks the answers
@@ -258,40 +275,49 @@ evals/               evaluation
   judge.py           asks the judge model whether an answer is correct
   prompts/judge.md   system prompt of the judge
   report.py          prints the score table and writes the output file
+  gate.py            the eval gate (gate_judges.py, gate_scoring.py)
+  agent_eval.py      runs the agent against the demo faults (other agent_* files: cases, scoring, report)
+  cost_report.py     compares cost, latency and passes of two run records
+  chat_search_eval.py  compares chunk counts with and without the ranker
+  cache_eval.py      false hits of a cache for similar questions
+  calibration/       compares the agent judge with a person's labels
+  runs/              committed run records
   experiment.py      sends a run to Langfuse as an experiment (--langfuse)
   langfuse_api.py    small REST client for scores, spans and metrics
   feedback/          the feedback loop: collect, review, report (see "The feedback loop")
   output/            every answer and verdict of a run; ignored by git
-mcp_servers/        MCP servers, each its own package
+demo_system/         the services under investigation, with fault injection
+mcp_servers/         MCP servers, each its own package
   serving.py         shared start-up: arguments, stderr logging, transport switch; no server logic
   telemetry/         read-only Prometheus, Loki and Tempo tools, with limits and summaries
   runbook_search/    search over the runbook index
   live_check.py      calls the tools against the demo system for one fault
-scripts/import_public_docs.py  re-downloads docs/public from GitHub at pinned commits
+scripts/             import_public_docs.py re-downloads docs/public; build_images.sh builds the images
 infra/               Bicep for the Azure resources (see "Deploying the infrastructure")
-docs/                design notes: decisions.md, interview-qa.md, dashboard.md and dashboard.json
+docs/                decisions.md, interview-qa.md, judge-calibration.md, dashboard.md and dashboard.json
 tests/unit/          pytest suite; runs with fakes, no Azure needed
 tests/hooks/         tests for the Claude Code hook
 .claude/             Claude Code settings, a hook that blocks reading secret files, project skills
 ```
 
-`agent/` holds the loop (`loop.py`), the four limits (`limits.py`), citation evidence (`evidence.py`), the MCP client (`mcp_client.py`, `tools.py`) and the system prompt. `evals/agent_*` hold the agent eval. The Container Apps files in `infra/` are written but not deployed (milestone 5c).
+`agent/` holds the loop (`loop.py`), the four limits (`limits.py`), citation evidence (`evidence.py`), the MCP client (`mcp_client.py`, `tools.py`) and the system prompts. The Container Apps files in `infra/` are written but not deployed (milestone 5c).
 
 The demo system lives in `demo_system/`: `common/` (OpenTelemetry setup, fault switch), `frontend/`, `orders/`, `payments/`, `loadgen/`, `faults.json` with its loader `ground_truth.py`, `run_fault.py` and `verify.py`.
 
 ### How a question is answered
 
 1. `POST /chat` receives the question. It must be 1 to 2000 characters, otherwise the API returns 422.
-2. The question is embedded and sent to Azure AI Search as a hybrid query (keywords plus 50 vector candidates), and its semantic ranker picks the 4 best chunks. If the ranker fails, the top 5 of the plain search are used. The same question asked again within an hour is answered from memory.
-3. The model gets the chunks and returns a structured answer that quotes them.
-4. `rag/citations.py` checks each quote against the chunks retrieved for this request. The words must match exactly; formatting is ignored, and `...` may replace skipped text. An answer with no valid citation becomes a refusal.
-5. A request uses at most 3 model calls, or 4 with routing on. Azure failures return 503 with a short message.
+2. If the same question was answered within the last hour, the stored answer is returned and the other steps are skipped.
+3. The question is embedded and sent to Azure AI Search as a hybrid query (keywords plus 50 vector candidates), and its semantic ranker picks the 4 best chunks. If the ranker fails, the top 5 of the plain search are used.
+4. The model gets the chunks and returns a structured answer that quotes them.
+5. `rag/citations.py` checks each quote against the chunks retrieved for this request. The words must match exactly; formatting is ignored, and `...` may replace skipped text. An answer with no valid citation becomes a refusal.
+6. A request uses at most 3 model calls (embedding, answer, one retry), or 4 with routing on. Azure failures return 503 with a short message.
 
 ## Scope limits
 
 - Telemetry tools are read-only. There are no write tools.
 - No real customer data. All documents are public or written for this project.
-- One tenant, no billing, no UI beyond a simple chat page or CLI (neither exists yet).
+- One tenant, no billing, no web page. The API and the command line are the only ways to ask.
 - A budget of 50 USD for Azure. An Azure budget only sends alerts, so the code also counts model calls and stops eval runs that exceed a limit.
 
 ## Getting started
@@ -343,10 +369,11 @@ The response looks like this:
   "citations": [{"chunk_id": "...", "quote": "..."}],
   "refusal_reason": null,
   "retrieved_chunk_ids": ["..."],
-  "top_score": 0.03
+  "top_score": 2.8
 }
 ```
 
+`top_score` is the ranker's score, from 0 to 4. If the ranker failed, it is the much smaller score of the plain search.
 When the documents don't support an answer, `answerable` is `false` and `refusal_reason` says why.
 `GET /health` returns `{"status": "ok"}` and needs no configuration. It does not check Azure.
 
@@ -356,8 +383,9 @@ If something goes wrong:
 |---|---|
 | 422 | The question is empty or longer than 2000 characters |
 | 503 "Search index not found" | Run the ingestion (step 4) |
-| Log says "reranking failed" on every question | The index has no semantic configuration yet. Run the ingestion again (step 4), without `--recreate`. If the index has one, the free monthly allowance of the ranker may be used up; answers then come from the plain search |
 | 503 "An upstream service failed" | Azure OpenAI or Azure AI Search failed; the API log has the details |
+
+If the log says "reranking failed" on every question, answers come from the plain search. Either the index is older than the ranker setting (run step 4 again, without `--recreate`), or the free monthly allowance of the ranker is used up.
 
 ### Check that it works
 
@@ -366,8 +394,8 @@ Start with the cheapest check. Each one covers more than the one before.
 | Check | Command | What to expect |
 |---|---|---|
 | Code | `uv run pytest` | All tests pass. No Azure needed |
-| Answers | `uv run --env-file .env python -m evals.m1_check` | `auto: 10/10 passed`, about 20 model calls |
-| Search | `uv run --env-file .env python -m evals.retrieval_eval --retrieval-only` | hit@5 of 30/34 on the row marked `<- current`, about 290 embedding calls |
+| Answers | `uv run --env-file .env python -m evals.m1_check` | `auto: 9/10 passed`, about 20 model calls. `q03` fails since `/chat` shows 4 chunks (see "Known limits") |
+| Search | `uv run --env-file .env python -m evals.retrieval_eval --retrieval-only` | hit@5 of 30/34 on the row marked `<- current`, which is plain search without the ranker, about 290 embedding calls |
 | Full eval | `uv run --env-file .env python -m evals.retrieval_eval` | The table below, about 760 model calls |
 
 `m1_check` only checks that an answer cites an expected document, or that it refuses. It always exits with 0, so read the last line. Read the answers too: it cannot tell whether they are correct.
@@ -382,7 +410,7 @@ Also ask a few questions by hand:
 
 ### Eval results
 
-Milestone 2 compared 3 chunk sizes and 2 search modes. The first row is the live configuration, and it won.
+Milestone 2 compared 3 chunk sizes and 2 search modes. The first row won, and its chunk size and search mode are live. The table shows 5 plain chunks. `/chat` now shows 4 reranked ones, which find the right document in 31 of 34 cases and gave 17 correct answers in each of two gate runs (D64).
 
 | Chunk size | Search | Right document in top 5 | Judged correct | Refused correctly |
 |---|---|---|---|---|
@@ -429,7 +457,7 @@ It compares two records of the same cases. "Billed" counts cached input at its l
 
 ### Cost switches
 
-Milestone 7 made answers cheaper. Each step has a switch in `config/settings.toml`. The numbers and the failed attempts are in D63 to D67 in `docs/decisions.md`.
+Milestone 7 made answers cheaper. Each step has a switch in `config/settings.toml`. The numbers and the failed attempts are in D63 to D67 in `docs/decisions.md`. To undo one, set `top_k = 5` and `rerank = false`, `prefetch = false` or `enabled = false`.
 
 | Switch | Now | Result |
 |---|---|---|
