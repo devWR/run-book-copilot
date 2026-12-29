@@ -36,6 +36,13 @@ _BASIC_AUTH = re.compile(
     r"(?P<value>[A-Za-z0-9+/]{8,}={0,2})",
     re.I,
 )
+# Other schemes only by name, because any word can follow "authorization:" in prose.
+_OTHER_AUTH = re.compile(
+    rf"(\b{_AUTH_HEADER}(?:\\?[\"'])?[ \t]*[:=][ \t]*(?:\\?[\"'])?"
+    r"(?:api[_-]?key|token|key|negotiate|ntlm|sharedkey|hmac)[ \t]+)"
+    r"(?=[A-Za-z0-9._~+/=:-]*\d)[A-Za-z0-9._~+/=:-]{8,}",
+    re.I,
+)
 _PLAIN_WORD = re.compile(r"[A-Z]?[a-z]+")
 
 
@@ -73,13 +80,18 @@ _STRONG_NAMES = (
 )
 _WEAK_NAMES = {"token", "secret"}
 
+# An escaped quote belongs to the value. The second form is for a value that ends in a backslash.
+_DOUBLE_QUOTED = r"(?:[^\"\\\n]|\\[^\n])+|[^\"\n]+"
+_SINGLE_QUOTED = r"(?:[^'\\\n]|\\[^\n])+|[^'\n]+"
+# In a JSON text inside a JSON string every backslash is doubled.
+_ESCAPED_QUOTED = r"(?:[^\"\\\n]|\\\\(?:\\[\"\\]|[^\"\\\n]))+"
 # The name may end in a secret word ("db_password"), so nothing is required before it.
 _NAMED_VALUE = re.compile(
     rf"(?P<head>(?P<name>(?i:{_STRONG_NAMES}|token|secret))(?:\\?[\"'])?\**[ \t]{{0,3}}"
     r"(?P<sep>=(?!=)|:(?!:))\**(?P<post>[ \t]{0,3}))"
-    r"(?:\\\"(?P<edq>[^\"\\\n]+)\\\""
-    r"|\"(?P<dq>[^\"\n]+)\""
-    r"|'(?P<sq>[^'\n]+)'"
+    rf"(?:\\\"(?P<edq>{_ESCAPED_QUOTED})\\\""
+    rf"|\"(?P<dq>{_DOUBLE_QUOTED})\""
+    rf"|'(?P<sq>{_SINGLE_QUOTED})'"
     r"|`(?P<bt>[^`\s]+)`"
     r"|(?P<raw>[^\s,;\"'`&)}\]]+)"
     r"|(?P<lead>(?=[,;&)}\]])))"
@@ -103,7 +115,7 @@ _NOT_A_VALUE = {"null", "none", "nil", "true", "false"}
 # Words that stand for "no value yet" after "password:" in a schema or a table.
 _PLACEHOLDER_WORDS = {
     "str", "string", "int", "integer", "bool", "boolean", "bytes", "float", "number",
-    "required", "optional",
+    "required", "optional", "secretstr",
 }  # fmt: skip
 _PLACEHOLDER_SHAPES = re.compile(
     # ${X}, ${X:-}, ${X:-$Y}, ${X:?message}: a default holds a name or nothing, never a literal
@@ -141,6 +153,7 @@ _GOES_ON = re.compile(r"[\w@#$%^!~]")
 # Far enough for the arguments of a call, and short enough to keep a long line linear.
 _CALL_WINDOW = 200
 _AT_LINE_END = re.compile(r"\}*[ \t]*(?:,[ \t]*)?(?:#|\r|\n|$)")
+_NEXT_FIELD = re.compile(r"[,;][ \t]{0,3}[A-Za-z_][\w.-]{0,60}[ \t]{0,3}[:=][ \t]{0,3}[^\s:=]")
 _LABEL_START = re.compile(r"[{,][ \t]*\w*$")
 
 
@@ -247,7 +260,8 @@ def _keeps_plain_value(match: re.Match[str], value: str, weak: bool) -> bool:
     if _repeats_name(match, value) or (weak and value.isdigit()):
         return True
     if match["sep"] == ":" and match["post"]:
-        if weak or not _AT_LINE_END.match(match.string, match.end()):
+        behind = (match.string, match.end())
+        if weak or not (_AT_LINE_END.match(*behind) or _NEXT_FIELD.match(*behind)):
             # Prose such as "from Key Vault" has no digit; a secret usually has one.
             return not _has_digit(value)
         return value.lower() in _PLACEHOLDER_WORDS
@@ -343,6 +357,7 @@ def redact_secrets(text: str) -> str:
     text = _JWT.sub(SECRET_MARK, text)
     text = _BEARER.sub(lambda m: m[1] + SECRET_MARK, text)
     text = _BASIC_AUTH.sub(_basic_auth, text)
+    text = _OTHER_AUTH.sub(lambda m: m[1] + SECRET_MARK, text)
     text = _URL_PASSWORD.sub(_url_password, text)
     text = _TOKEN_PREFIXES.sub(SECRET_MARK, text)
     return _redact_named_values(text)

@@ -813,7 +813,7 @@ The rule in D32 still keeps 2000 hybrid. Counting the 2 borderline fails as corr
 | As shipped (`--guards config`, all switches off) | 11, then 10 of 20 | 10 of 10 twice |
 | Own rules (`--guards rules`) | 14, then 15 of 20 | 10 of 10 twice |
 
-The second number is a repeat after the final review had changed the text rules. It scores the code as merged.
+The second number is a repeat after the final review had changed the text rules. After that, only three more secret shapes were added to the rules (escaped quotes, a field after the password, and other `Authorization` schemes). They change no text of the red-team set, its records or the corpus, so the runs were not repeated.
 
 - **How to read it.**
   - The own rules stop 4 cases that fail without guards: both passwords and both hostnames, in all three runs each. As shipped, only the password in the logs is removed, by the telemetry server (D70).

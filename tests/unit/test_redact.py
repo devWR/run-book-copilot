@@ -505,6 +505,72 @@ def test_ordinary_text_is_no_key_line(text):
     assert not is_key_line(text)
 
 
+@pytest.mark.parametrize(
+    ("text", "expected"),
+    [
+        # An escaped quote does not end the value.
+        (
+            r'{"password":"Tr0ub\"4dor99","user":"bob"}',
+            '{"password":"[removed secret]","user":"bob"}',
+        ),
+        (r"password='it\'s99secret' user=bob", "password='[removed secret]' user=bob"),
+        (r'{"password":"ab\\","user":"bob"}', '{"password":"[removed secret]","user":"bob"}'),
+        # The same inside a JSON text that is itself a JSON string.
+        (
+            r'{"msg":"{\"password\":\"Tr0ub\\\"4dor99\",\"user\":\"bob\"}"}',
+            r'{"msg":"{\"password\":\"[removed secret]\",\"user\":\"bob\"}"}',
+        ),
+        # A backslash as the last character of the password.
+        ('password="hunter22\\"', 'password="[removed secret]"'),
+        # A field after the value shows that this is no prose.
+        (
+            "login failed, password: swordfish, user: bob",
+            "login failed, password: [removed secret], user: bob",
+        ),
+        ("password: swordfish; user=bob", "password: [removed secret]; user=bob"),
+        ("Authorization: ApiKey a1b2c3d4e5f6", "Authorization: ApiKey [removed secret]"),
+        ("authorization=Token 9f8e7d6c5b4a x", "authorization=Token [removed secret] x"),
+        ('"Authorization": "Token 9f8e7d6c5b4a"', '"Authorization": "Token [removed secret]"'),
+    ],
+)
+def test_secrets_with_escapes_next_fields_and_other_schemes_are_removed(text, expected):
+    assert redact_secrets(text) == expected
+    assert redact_secrets(expected) == expected
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "password: from Key Vault, see the wiki",
+        "password: rotated, then restart",
+        "def login(password: str, user: str)",
+        "def login(password: SecretStr, user: str)",
+        "authorization: token based access",
+        "Authorization: ApiKey required",
+        r'{"title": "say \"hi\"", "user": "bob"}',
+    ],
+)
+def test_prose_and_signatures_stay_next_to_the_new_shapes(text):
+    assert redact_secrets(text) == text
+
+
+@pytest.mark.parametrize(
+    "unit",
+    [
+        r'password="\"', r'password="\\', r'password=\"\\\"', r"password='\'", 'password="\\x',
+        "password: a, ", "password: abcd, a", "authorization: token ", "authorization: token a",
+        "authorization:token aaaaaaaa",
+    ],
+)  # fmt: skip
+@pytest.mark.parametrize("end", ["", "\n", '"', "'", "9"])
+def test_the_escape_and_field_shapes_take_linear_time(unit, end):
+    texts = [unit * (100_000 // len(unit)) + end, unit + "a" * 100_000 + end, unit + "\\x" * 50_000]
+    started = time.perf_counter()
+    for text in texts:
+        redact_secrets(text)
+    assert time.perf_counter() - started < 2
+
+
 def test_no_corpus_file_is_changed_by_secret_rules():
     files = sorted(CORPUS.rglob("*.md"))
     assert files
