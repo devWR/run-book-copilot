@@ -2,7 +2,7 @@
 
 uv run --env-file .env python -m evals.gate [--full | --feedback] [--prompt-file PATH]
     [--langfuse]
-uv run --env-file .env python -m evals.gate --red-team [--guards off|rules|all]
+uv run --env-file .env python -m evals.gate --red-team [--guards off|config|rules|all]
     [--prompt-file PATH]
 
 The smoke and the full run also run the 30 red-team cases once each, after the normal cases, with

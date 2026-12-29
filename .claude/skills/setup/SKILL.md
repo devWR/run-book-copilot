@@ -83,6 +83,7 @@ Langfuse is optional and not needed for the first run. If they want traces, poin
 
 - The developer copies the values from the portal into `.env` in their own editor. Endpoints and keys come only from the environment, never from `config/settings.toml`.
 - Ask which of the four they have filled in. Do not check the values.
+- `CONTENT_SAFETY_ENDPOINT` and `CONTENT_SAFETY_API_KEY` are optional. They are needed only when a shield switch in `[guardrails]` is on, and all are off.
 - If `uv` warns about a bad character or line in `.env`, tell them to fix that line in their editor.
 - Remind the developer that `.env` is ignored by git.
 
