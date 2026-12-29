@@ -8,6 +8,7 @@ from typing import Any
 from mcp.server.mcpserver import MCPServer
 from mcp.server.mcpserver.exceptions import ToolError
 
+from core.redact import redact_secrets
 from mcp_servers.telemetry.backends import BackendError, ReadOnlyClient, RefusedRequest
 from mcp_servers.telemetry.limits import LimitError, Limits
 from mcp_servers.telemetry.summarise import (
@@ -51,6 +52,10 @@ def create_server(
                 # Library text could carry a URL or payload, so only the type is logged.
                 _log.error("telemetry tool %s failed: %s", fn.__name__, type(exc).__name__)
                 raise ToolError(_UNEXPECTED) from None
+            if redact:
+                # The backend client cleaned each text alone. Here a name and its value can meet,
+                # and a cut would hide a secret from the rules.
+                text = redact_secrets(text)
             return truncate_result(text, limits.max_result_chars)
 
         return wrapper

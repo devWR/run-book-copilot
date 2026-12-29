@@ -5,7 +5,14 @@ from typing import Any, Literal
 
 import httpx
 
-from core.redact import SECRET_MARK, is_key_line, opens_private_key, redact_secrets
+from core.redact import (
+    SECRET_MARK,
+    is_key_line,
+    is_secret_key,
+    opens_private_key,
+    redact_field,
+    redact_secrets,
+)
 from core.tracing import span
 from mcp_servers.telemetry.summarise import one_line
 
@@ -148,13 +155,27 @@ def _map_texts(value: Any, clean: Callable[[str], str]) -> Any:
         return value
     out: dict[str, Any] = {}
     numbers = count(2)
+    # A trace holds an attribute as {"key": "db.password", "value": {"stringValue": "..."}}.
+    attribute = value.get("key")
     for key, item in value.items():
         name = clean(key)
         # Two keys can be equal once their secrets are gone. A number keeps both entries.
         while name in out:
             name = f"{name} ({next(numbers)})"
-        out[name] = _map_texts(item, clean)
+        # The value alone does not look like a secret, so its name has to decide.
+        field = attribute if key == "value" and isinstance(attribute, str) else key
+        secret = is_secret_key(field)
+        out[name] = _hide_values(field, item, clean) if secret else _map_texts(item, clean)
     return out
+
+
+def _hide_values(field: str, value: Any, clean: Callable[[str], str]) -> Any:
+    if isinstance(value, list):
+        return [_hide_values(field, v, clean) for v in value]
+    if isinstance(value, dict):
+        # The keys stay, because the shape of the answer is what the summary reads.
+        return {clean(k): _hide_values(field, v, clean) for k, v in value.items()}
+    return value if value is None else redact_field(field, value)
 
 
 def _backend_message(response: httpx.Response, redact: bool) -> str:

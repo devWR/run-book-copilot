@@ -157,18 +157,110 @@ def test_a_secret_in_a_rejected_query_message_is_removed():
         assert fragments(secret, read) == set()
 
 
-@pytest.mark.parametrize("key", ["password", "db.password", "api_key"])
-def test_the_agent_catches_a_key_and_a_value_that_only_meet_in_the_text(key):
-    """In the backend answer they are two fields, so the server cannot tell."""
+# --- a key and a value in two fields ---
 
-    def attribute(value):
-        return "get_trace", {"trace_id": TRACE_ID}, one_trace(span(**{key: value}))
+SPLIT = "hunter2xyz, two;words"
+BASIC = "Basic dXNlcjpwYXNz" + "MTIz"
 
-    result, read = ask(attribute, URL_PASSWORD, rules())
-    assert fragments(URL_PASSWORD, read + str(result.answer)) == set()
-    assert result.guard_events == ("secret_rule",)
-    _, without_guards = ask(attribute, URL_PASSWORD, None)
-    assert URL_PASSWORD in without_guards
+
+def attribute(key, value):
+    return "get_trace", {"trace_id": TRACE_ID}, one_trace(span(**{key: value}))
+
+
+def label(key, value):
+    return "query_metrics", {"query": "up"}, prom_matrix(({key: value, "a": "b"}, [1.0]))
+
+
+@pytest.mark.parametrize(
+    ("key", "value"),
+    [
+        ("password", SPLIT),
+        ("db.password", SPLIT),
+        ("api_key", SPLIT),
+        ("aws.secret.access.key", SPLIT),
+        ("http.request.header.x-api-key", SPLIT),
+        ("clientSecret", SPLIT),
+        ("session_token", SPLIT),
+        ("http.request.header.authorization", BASIC),
+        ("Proxy-Authorization", BASIC),
+    ],
+)
+@pytest.mark.parametrize("place", [attribute, label])
+def test_the_server_removes_the_whole_value_of_a_secret_key(place, key, value):
+    """The agent has no guards here, so only the server can do it."""
+    result, read = ask(lambda pair: place(*pair), (key, value), None)
+    assert not result.steps[0].error
+    assert fragments(value, read) == set() and f"{key}=[removed secret]" in read
+
+
+@pytest.mark.parametrize("place", [attribute, label])
+@pytest.mark.parametrize(
+    ("key", "value"),
+    [
+        ("http.response.status_code", "503"),
+        ("token_count", "4096"),
+        ("max_token", "4096"),
+        ("service_name", "password-reset"),
+        ("password_policy", "strict rules"),
+        ("primary.key", "orders"),
+    ],
+)
+def test_the_value_of_an_ordinary_key_stays(place, key, value):
+    _, read = ask(lambda pair: place(*pair), (key, value), None)
+    assert f"{key}={value}" in read and "[removed" not in read
+
+
+def test_a_value_of_any_shape_under_a_secret_key_is_removed():
+    values = [{"stringValue": "a b"}, {"intValue": "123456"}, {"doubleValue": 12.5}]
+    pairs = [{"key": "db.password", "value": v} for v in values]
+    pairs.append({"key": "password", "value": {"arrayValue": {"values": [values[0]]}}})
+    body = {"attributes": pairs, "password": ["a", {"b": "c d"}, 1234, None, True, ""]}
+    client = make_client(lambda _r: httpx.Response(200, json=body))
+    got = client.get_json("tempo", f"/api/traces/{TRACE_ID}")
+    mark = "[removed secret]"
+    assert [p["value"] for p in got["attributes"]] == [
+        {"stringValue": mark},
+        {"intValue": mark},
+        {"doubleValue": mark},
+        {"arrayValue": {"values": [{"stringValue": mark}]}},
+    ]
+    assert [p["key"] for p in got["attributes"]] == ["db.password"] * 3 + ["password"]
+    assert got["password"] == [mark, {"b": mark}, mark, None, True, ""]
+
+
+def in_two_trace_fields(value):
+    trace = {"traceID": TRACE_ID, "rootServiceName": "password:", "rootTraceName": value}
+    return "find_traces", {"query": "{}"}, {"traces": [trace]}
+
+
+@pytest.mark.parametrize(
+    "place",
+    [
+        in_two_trace_fields,
+        # The summary replaces the line break with a space, and only then they are one text.
+        lambda value: in_logs(f"password=\n{value}"),
+        lambda value: in_attribute(f"password=\n{value}"),
+        lambda value: in_label(f"password=\n{value}"),
+        lambda value: in_service_name(f"password=\n{value}"),
+    ],
+    ids=["find_traces", "search_logs", "get_trace", "query_metrics", "list_services"],
+)
+def test_a_secret_that_only_shows_in_the_summary_is_removed_by_the_server(place):
+    _, read = ask(place, "hunter2xyz", None)
+    assert "hunter" not in read and "[removed secret]" in read
+
+
+@pytest.mark.parametrize("place", [attribute, label])
+def test_without_redact_a_secret_key_keeps_its_value(place):
+    tool, arguments, body = place("db.password", "hunter2xyz")
+    client = make_client(lambda _r: httpx.Response(200, json=body))
+    server = create_server(client, Limits(), redact=False)
+
+    async def main():
+        async with Client(server) as session:
+            return (await session.call_tool(tool, arguments)).content[0].text
+
+    assert "db.password=hunter2xyz" in anyio.run(main)
 
 
 def test_ids_numbers_and_times_are_not_touched():

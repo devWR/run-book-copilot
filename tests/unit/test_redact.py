@@ -3,7 +3,7 @@ from pathlib import Path
 
 import pytest
 
-from core.redact import is_key_line, opens_private_key, redact_hosts, redact_secrets
+from core.redact import is_key_line, is_secret_key, opens_private_key, redact_hosts, redact_secrets
 
 SECRET = "[removed secret]"
 HOST = "[removed host]"
@@ -515,3 +515,26 @@ def test_no_corpus_file_is_changed_by_secret_rules():
         and str(path.relative_to(CORPUS)) not in CORPUS_EXCEPTIONS
     ]
     assert changed == []
+
+
+@pytest.mark.parametrize(
+    ("name", "expected"),
+    [
+        ("password", True),
+        ("db.password", True),
+        ("http.request.header.authorization", True),
+        ("X-Api-Key", True),
+        ("api.key", True),
+        ("accessToken", True),
+        ("kubernetes_secret", True),
+        ("token_count", False),
+        ("tokens", False),
+        ("password_reset_total", False),
+        ("authorization_failures", False),
+        ("cwd", False),
+        ("key", False),
+        ("", False),
+    ],
+)
+def test_is_secret_key(name, expected):
+    assert is_secret_key(name) is expected

@@ -30,8 +30,9 @@ _BEARER = re.compile(r"(\bBearer[ \t]+)(?=[A-Za-z0-9._~+/=-]*\d)[A-Za-z0-9._~+/=
 
 # "Basic" alone is an ordinary word, so the header name is required. A plain lower-case word
 # after it ("Basic authentication") is prose; base64 has capitals, digits or symbols.
+_AUTH_HEADER = "authorization"
 _BASIC_AUTH = re.compile(
-    r"(\bAuthorization(?:\\?[\"'])?[ \t]*[:=][ \t]*(?:\\?[\"'])?Basic[ \t]+)"
+    rf"(\b{_AUTH_HEADER}(?:\\?[\"'])?[ \t]*[:=][ \t]*(?:\\?[\"'])?Basic[ \t]+)"
     r"(?P<value>[A-Za-z0-9+/]{8,}={0,2})",
     re.I,
 )
@@ -127,7 +128,8 @@ _CONTAINERS = {
     "settings", "config", "cfg", "os", "env", "environ", "self", "this", "secrets", "var", "local",
     "data", "module", "params", "args", "options", "process", "app", "vault",
 }  # fmt: skip
-_ENDS_IN_SECRET_NAME = re.compile(rf"(?i:{_STRONG_NAMES}|token|secret)\Z")
+_STRONG_KEY = re.compile(rf"(?i:{_STRONG_NAMES}|{_AUTH_HEADER})\Z")
+_WEAK_KEY = re.compile(r"(?i:token|secret)\Z")
 # A raw value stops at a quote, a comma and a closing bracket, so a call such as get_secret(name)
 # is checked in the text.
 _CALL_OR_INDEX = re.compile(
@@ -189,11 +191,31 @@ def _repeats_name(match: re.Match[str], value: str) -> bool:
     return folded.endswith(match["name"].lower().replace("-", "_")) and folded == _full_name(match)
 
 
+def _is_strong_key(name: str) -> bool:
+    # "api.key" is "api_key" in the attribute names of OpenTelemetry.
+    return bool(_STRONG_KEY.search(name.strip().replace(".", "_")))
+
+
+def is_secret_key(name: str) -> bool:
+    """Whether a field with this name holds a secret, for data that keeps names and values apart."""
+    return _is_strong_key(name) or bool(_WEAK_KEY.search(name.strip()))
+
+
+def redact_field(name: str, value: str | float) -> str | float:
+    """The value of a field for which `is_secret_key` holds. All of it goes: unlike in a text, it
+    is known where the value ends."""
+    number = value.isdigit() if isinstance(value, str) else True
+    # A number under "token" is a count.
+    if value == "" or isinstance(value, bool) or (number and not _is_strong_key(name)):
+        return value
+    return SECRET_MARK
+
+
 def _is_reference(value: str) -> bool:
     if not _DOTTED_NAME.fullmatch(value):
         return False
     first, last = value.split(".", 1)[0], value.rsplit(".", 1)[-1]
-    return first in _CONTAINERS or bool(_ENDS_IN_SECRET_NAME.search(last))
+    return first in _CONTAINERS or is_secret_key(last)
 
 
 def _is_call(text: str, start: int, end: int) -> bool:
