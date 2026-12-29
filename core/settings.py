@@ -52,7 +52,7 @@ class SearchSettings(_Strict):
     mode: SearchMode
     top_k: int = Field(ge=1, le=50)
     vector_candidates: int = Field(ge=1, le=1000)
-    rerank_timeout_s: float = Field(gt=0, default=3)
+    rerank_timeout_s: float = Field(gt=0, default=8)
 
     @model_validator(mode="after")
     def _candidates_at_least_top_k(self) -> "SearchSettings":

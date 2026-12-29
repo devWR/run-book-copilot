@@ -152,6 +152,8 @@ class AzureVectorIndex:
             # maximum wait cannot be combined with "fail".
             "read_timeout": self._rerank_timeout_s,
             "retry_total": 1,
+            # A slow reply is not tried again; a failed connection is.
+            "retry_read": 0,
         }
         try:
             return self._search(text, vector, k, "hybrid", options)

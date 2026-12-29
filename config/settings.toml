@@ -13,12 +13,12 @@ top_k = 5
 # Hybrid fuses keyword and vector ranks; with only top_k vector candidates, chunks found by both
 # searches nearly always beat keyword-only ones, so hybrid collapsed to vector results.
 vector_candidates = 50
-rerank_timeout_s = 3    # per try, two tries; then the answer uses the plain search
+rerank_timeout_s = 8    # then the answer uses the plain search
 
 # /chat only; the agent's runbook tool keeps the values above. `rerank` uses the Azure semantic
 # ranker, which has a monthly free allowance. If it fails, /chat uses the values above.
 [chat_search]
-top_k = 3
+top_k = 4
 rerank = true
 
 [chunking]

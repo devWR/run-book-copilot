@@ -203,4 +203,4 @@ def test_a_slow_ranker_does_not_hold_up_the_answer():
     stub = _StubSearchClient()
     _reranking_index(stub).search_reranked("q", [0.0] * 3, 3)
     [call] = stub.calls
-    assert call["read_timeout"] == 3 and call["retry_total"] == 1
+    assert call["read_timeout"] == 8 and call["retry_read"] == 0
