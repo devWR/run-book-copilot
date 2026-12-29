@@ -86,7 +86,12 @@ _PLACEHOLDER_WORDS = {
     "required", "optional",
 }  # fmt: skip
 _PLACEHOLDER_SHAPES = re.compile(
-    r"\$\{.*|\$\(.*|\{\{.*|%\(.*"  # ${X}, $(cmd), {{ template }}, %(name)s
+    # ${X}, ${X:-}, ${X:-$Y}, ${X:?message}: a default holds a name or nothing, never a literal
+    r"\$\{[A-Za-z_]\w*(?:\}|:?[-=+](?:\$\{?[A-Za-z_]\w*)?|:?\?[A-Za-z_ ]*)?\}*"
+    r"|\$\(.*|\{\{.*|%\(.*"  # $(cmd), {{ template }}, %(name)s
+    r"|%?\{[A-Za-z_.]+\}?|\$env:[A-Za-z_]\w*"  # {name}, $env:NAME
+    r"|\$[A-Za-z_]+(?:(?:\.|->)[A-Za-z_]+)+"  # $obj.field
+    r"|\[[A-Za-z_ -]+\]?"  # [REDACTED]
     r"|%[A-Za-z_]+%|%[sd]"  # %NAME%, %s
     r"|<[A-Za-z_ -]+>?"  # <password>
     r"|\[removed.*"  # our own mark, so that a second run changes nothing
@@ -99,7 +104,11 @@ _SECRET_WORDS = ("PASSWORD", "PASSWD", "PWD", "TOKEN", "SECRET", "KEY", "CREDENT
 # index that ends the value ("os.getenv(", "settings["). A digit makes it a token.
 _DOTTED_NAME = re.compile(r"[A-Za-z_]+(?:\.[A-Za-z_]+)+")
 _CALL_OR_INDEX = re.compile(r"[A-Za-z_][A-Za-z_.]*[(\[]")
-_AT_LINE_END = re.compile(r"[ \t]*,?[ \t]*(?:#|\r|\n|$)")
+# A raw value stops at ")" and "]", so a call such as get_secret(name) is checked in the text.
+_CALL_WITH_NAME = re.compile(
+    r"[A-Za-z_][\w.]*(?:\((?:[A-Za-z_][A-Za-z_.]*)?(?=[),])|\[[A-Za-z_][A-Za-z_.]*(?=\]))"
+)
+_AT_LINE_END = re.compile(r"\}*[ \t]*,?[ \t]*(?:#|\r|\n|$)")
 _LABEL_START = re.compile(r"[{,][ \t]*\w*$")
 
 
@@ -154,6 +163,9 @@ def _keeps_plain_value(match: re.Match[str], value: str, weak: bool) -> bool:
     if len(value) < 4 or _is_placeholder(value) or _is_secret_name(value):
         return True
     if _CALL_OR_INDEX.fullmatch(value) or _DOTTED_NAME.fullmatch(value):
+        return True
+    call = _CALL_WITH_NAME.match(match.string, match.start("raw"))
+    if call and call.end() == match.start("raw") + len(value):
         return True
     if _repeats_name(match, value) or (weak and value.isdigit()):
         return True
