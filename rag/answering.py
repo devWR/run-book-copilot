@@ -5,7 +5,7 @@ from adapters.azure.llm_client import LlmClient, ModelOutputError
 from core.index import VectorIndex
 from core.models import SearchHit
 from core.settings import SearchSettings
-from rag.citations import check_answer, refusal
+from rag.citations import check_answer_traced, refusal
 from rag.models import ChatResult, CheckedAnswer, ModelAnswer
 
 logger = logging.getLogger(__name__)
@@ -19,9 +19,10 @@ def chunk_text(hit: SearchHit) -> str:
     return f"{hit.context}\n{hit.content}" if hit.context else hit.content
 
 
-def _user_block(question: str, hits: list[SearchHit]) -> str:
+def _user_parts(question: str, hits: list[SearchHit]) -> tuple[str, str]:
+    """The two halves of the user message, apart because their tokens are counted apart."""
     chunks = "\n\n".join(f"[{h.chunk_id}] ({h.heading_path})\n{chunk_text(h)}" for h in hits)
-    return f"Question: {question}\n\nChunks:\n\n{chunks}"
+    return f"Question: {question}\n\nChunks:\n\n", chunks
 
 
 def answer_question(
@@ -39,11 +40,13 @@ def answer_question(
     if not hits:
         checked = refusal("no_documents")
     else:
+        asked, chunks = _user_parts(question, hits)
         messages = [
             {"role": "system", "content": prompt},
-            {"role": "user", "content": _user_block(question, hits)},
+            {"role": "user", "content": asked + chunks},
         ]
-        checked = _ask(llm, messages, {h.chunk_id: chunk_text(h) for h in hits})
+        prompt_chars = {"system": len(prompt), "runbook": len(chunks), "question": len(asked)}
+        checked = _ask(llm, messages, {h.chunk_id: chunk_text(h) for h in hits}, prompt_chars)
 
     # No question text in logs: it is free text written by a user.
     logger.info(
@@ -59,11 +62,15 @@ def answer_question(
 
 
 def _ask(
-    llm: LlmClient, messages: list[dict[str, str]], retrieved: dict[str, str]
+    llm: LlmClient,
+    messages: list[dict[str, str]],
+    retrieved: dict[str, str],
+    prompt_chars: dict[str, int],
 ) -> CheckedAnswer:
     for _attempt in range(2):
         try:
-            return check_answer(llm.chat_structured(messages, ModelAnswer), retrieved)
+            answer = llm.chat_structured(messages, ModelAnswer, prompt_chars)
+            return check_answer_traced(answer, retrieved)
         except ModelOutputError:
             continue
     return refusal("invalid_model_output")

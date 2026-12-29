@@ -7,6 +7,9 @@ from typing import Any, Protocol
 
 _log = logging.getLogger(__name__)
 
+# The client kills a stdio server 2 seconds after closing its stdin, so the flush must end before.
+FLUSH_TIMEOUT_S = 1.5
+
 
 class Runnable(Protocol):
     def run(self, transport: Any, **kwargs: Any) -> None: ...

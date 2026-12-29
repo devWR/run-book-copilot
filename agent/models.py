@@ -27,3 +27,4 @@ class AgentResult:
     model_calls: int = 0
     total_tokens: int = 0
     wall_seconds: float = 0.0
+    trace_id: str | None = None

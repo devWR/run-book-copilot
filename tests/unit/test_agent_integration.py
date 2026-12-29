@@ -20,7 +20,7 @@ class ScriptedLlm:
     def __init__(self):
         self.calls = 0
 
-    def chat_with_tools(self, messages, tools, response_model):
+    def chat_with_tools(self, messages, tools, response_model, prompt_chars=None):
         self.calls += 1
         script = {
             1: ("search_runbooks", {"query": "orders slow"}),

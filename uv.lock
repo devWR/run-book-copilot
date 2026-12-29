@@ -600,8 +600,8 @@ name = "httpcore2"
 version = "2.18.2"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
-    { name = "h11" },
-    { name = "truststore" },
+    { name = "h11", marker = "sys_platform != 'emscripten'" },
+    { name = "truststore", marker = "sys_platform != 'emscripten'" },
 ]
 sdist = { url = "https://files.pythonhosted.org/packages/b0/7d/326e14a6cefea596280dabd176cdd5c3dc81eb26e5df68105b74c6015661/httpcore2-2.18.2.tar.gz", hash = "sha256:a794e9d7aecebfa87b67cb0d1b4db07eb307ffb7775c6c95c7f9de2e7b1c791d", size = 72949, upload-time = "2026-12-23T19:01:52.039Z" }
 wheels = [
@@ -2102,6 +2102,8 @@ dependencies = [
     { name = "markdown-it-py" },
     { name = "mcp" },
     { name = "openai" },
+    { name = "opentelemetry-exporter-otlp-proto-http" },
+    { name = "opentelemetry-sdk" },
     { name = "pydantic" },
     { name = "uvicorn" },
 ]
@@ -2139,6 +2141,8 @@ requires-dist = [
     { name = "markdown-it-py", specifier = ">=4.4.0" },
     { name = "mcp", specifier = ">=2.4,<3" },
     { name = "openai", specifier = ">=3.76.1" },
+    { name = "opentelemetry-exporter-otlp-proto-http", specifier = "==1.46.2" },
+    { name = "opentelemetry-sdk", specifier = "==1.46.2" },
     { name = "pydantic", specifier = ">=2.14.4" },
     { name = "uvicorn", specifier = ">=0.58.0" },
 ]

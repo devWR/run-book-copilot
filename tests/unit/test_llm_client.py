@@ -255,3 +255,288 @@ def test_chat_text_rejects_empty_or_truncated_output(text, finish):
     llm = LlmClient(FakeSdk(text=text, finish_reason=finish), "chat", "emb", 3, max_calls=5)
     with pytest.raises(ModelOutputError):
         llm.chat_text(MSG)
+
+
+# --- spans ---
+
+
+def usage(prompt=100, completion=20, cached=40):
+    details = None if cached is None else SimpleNamespace(cached_tokens=cached)
+    return SimpleNamespace(
+        prompt_tokens=prompt,
+        completion_tokens=completion,
+        total_tokens=prompt + completion,
+        prompt_tokens_details=details,
+    )
+
+
+def completion(content="hi", parsed=HI, finish="stop", with_usage=True, model="gpt-4.1-mini-2025"):
+    msg = SimpleNamespace(content=content, parsed=parsed, tool_calls=None, refusal=None)
+    return SimpleNamespace(
+        choices=[SimpleNamespace(message=msg, finish_reason=finish)],
+        usage=usage() if with_usage else None,
+        model=model,
+    )
+
+
+class SpanSdk:
+    def __init__(self, reply=None, error=None):
+        self.reply, self.error = reply or completion(), error
+        create = self._create
+        self.chat = SimpleNamespace(completions=SimpleNamespace(parse=create, create=create))
+        self.embeddings = SimpleNamespace(create=self._embed)
+
+    def _create(self, **kwargs):
+        if self.error:
+            raise self.error
+        return self.reply
+
+    def _embed(self, *, input, model):
+        if self.error:
+            raise self.error
+        data = [SimpleNamespace(index=i, embedding=[0.0] * 3) for i in range(len(input))]
+        return SimpleNamespace(
+            data=data,
+            model="text-embedding-ada-002",
+            usage=SimpleNamespace(prompt_tokens=7, total_tokens=7),
+        )
+
+
+def span_llm(sdk, max_calls=5):
+    return LlmClient(sdk, "chat-dep", "emb-dep", 3, max_calls=max_calls, temperature=0.2)
+
+
+def only_span(spans):
+    (s,) = spans.get_finished_spans()
+    return s
+
+
+def test_chat_structured_makes_a_generation_span(spans):
+    span_llm(SpanSdk()).chat_structured(MSG, Echo)
+    s = only_span(spans)
+    a = s.attributes
+    assert s.name == "chat chat-dep"
+    assert a["langfuse.observation.type"] == "generation"
+    assert a["gen_ai.operation.name"] == "chat"
+    assert a["gen_ai.provider.name"] == "azure.ai.openai"
+    assert a["gen_ai.request.model"] == "chat-dep"
+    assert a["gen_ai.response.model"] == "gpt-4.1-mini-2025"
+    assert a["gen_ai.request.temperature"] == 0.2
+    assert list(a["gen_ai.response.finish_reasons"]) == ["stop"]
+    assert a["gen_ai.usage.input_tokens"] == 100
+    assert a["gen_ai.usage.output_tokens"] == 20
+    assert a["gen_ai.usage.cache_read.input_tokens"] == 40
+    assert '"parts"' in a["gen_ai.input.messages"]
+    assert "hi" in a["gen_ai.output.messages"]
+
+
+def test_chat_text_makes_a_generation_span_with_its_temperature(spans):
+    span_llm(SpanSdk()).chat_text(MSG, temperature=0.7)
+    s = only_span(spans)
+    assert s.name == "chat chat-dep" and s.attributes["gen_ai.request.temperature"] == 0.7
+
+
+def test_chat_with_tools_makes_a_generation_span(spans):
+    span_llm(SpanSdk(completion(content=HI_JSON))).chat_with_tools(MSG, TOOLS, Echo)
+    s = only_span(spans)
+    assert s.name == "chat chat-dep"
+    assert s.attributes["gen_ai.usage.input_tokens"] == 100
+
+
+def test_embed_makes_an_embedding_span_without_vectors(spans):
+    span_llm(SpanSdk()).embed(["a", "b"])
+    s = only_span(spans)
+    a = s.attributes
+    assert s.name == "embeddings emb-dep"
+    assert a["langfuse.observation.type"] == "embedding"
+    assert a["gen_ai.operation.name"] == "embeddings"
+    assert a["gen_ai.request.model"] == "emb-dep"
+    assert a["copilot.embedding.inputs"] == 2
+    assert a["gen_ai.usage.input_tokens"] == 7
+    assert "gen_ai.usage.output_tokens" not in a
+    assert "gen_ai.request.temperature" not in a
+    assert "gen_ai.input.messages" not in a
+
+
+def test_missing_usage_leaves_the_token_attributes_out(spans):
+    span_llm(SpanSdk(completion(with_usage=False))).chat_structured(MSG, Echo)
+    a = only_span(spans).attributes
+    assert not [k for k in a if k.startswith("gen_ai.usage")]
+
+
+def test_no_cached_count_leaves_only_that_attribute_out(spans):
+    reply = completion()
+    reply.usage = usage(cached=None)
+    span_llm(SpanSdk(reply)).chat_structured(MSG, Echo)
+    a = only_span(spans).attributes
+    assert a["gen_ai.usage.input_tokens"] == 100
+    assert "gen_ai.usage.cache_read.input_tokens" not in a
+
+
+def test_a_reply_cut_off_by_length_is_an_error_span_with_tokens(spans):
+    error = openai.LengthFinishReasonError(completion=completion(finish="length"))
+    with pytest.raises(ModelOutputError):
+        span_llm(SpanSdk(error=error)).chat_structured(MSG, Echo)
+    s = only_span(spans)
+    assert s.status.status_code.name == "ERROR"
+    assert s.attributes["error.type"] == "LengthFinishReasonError"
+    assert s.attributes["gen_ai.usage.input_tokens"] == 100
+    assert s.attributes["gen_ai.usage.output_tokens"] == 20
+
+
+def test_content_filter_without_a_completion_is_an_error_span(spans):
+    with pytest.raises(ModelOutputError):
+        span_llm(SpanSdk(error=openai.ContentFilterFinishReasonError())).chat_structured(MSG, Echo)
+    s = only_span(spans)
+    assert s.attributes["error.type"] == "ContentFilterFinishReasonError"
+    assert "gen_ai.usage.input_tokens" not in s.attributes
+
+
+def test_model_output_error_after_a_reply_keeps_the_usage(spans):
+    reply = completion(content="not json", finish="stop")
+    with pytest.raises(ModelOutputError):
+        span_llm(SpanSdk(reply)).chat_with_tools(MSG, TOOLS, Echo)
+    s = only_span(spans)
+    assert s.attributes["error.type"] == "ModelOutputError"
+    assert s.attributes["gen_ai.usage.input_tokens"] == 100
+
+
+def test_a_failing_call_is_an_error_span_with_the_type_only(spans):
+    with pytest.raises(RuntimeError):
+        span_llm(SpanSdk(error=RuntimeError("secret endpoint"))).embed(["a"])
+    s = only_span(spans)
+    assert s.attributes["error.type"] == "RuntimeError"
+    assert "secret endpoint" not in repr(s.status.description)
+
+
+def test_the_call_limit_makes_no_span_and_counts_as_before(spans):
+    llm = span_llm(SpanSdk(), max_calls=1)
+    llm.chat_structured(MSG, Echo)
+    with pytest.raises(CallLimitExceeded):
+        llm.chat_structured(MSG, Echo)
+    assert len(spans.get_finished_spans()) == 1
+    assert llm.calls == 1
+
+
+def test_prompt_chars_estimates_add_up_to_the_input_tokens(spans):
+    chars = {"system": 300, "question": 100, "runbook": 600}
+    span_llm(SpanSdk(completion(content=HI_JSON))).chat_with_tools(
+        MSG, TOOLS, Echo, prompt_chars=chars
+    )
+    a = only_span(spans).attributes
+    prefix = "copilot.prompt_tokens_est."
+    est = {k[len(prefix) :]: v for k, v in a.items() if k.startswith(prefix)}
+    assert set(est) == {"system", "question", "runbook", "tool_definitions", "response_schema"}
+    assert sum(est.values()) == 100
+
+
+def test_estimates_leave_out_tool_definitions_when_no_tools_are_sent(spans):
+    span_llm(SpanSdk(completion(content=HI_JSON))).chat_with_tools(
+        MSG, None, Echo, prompt_chars={"system": 10}
+    )
+    a = only_span(spans).attributes
+    assert "copilot.prompt_tokens_est.tool_definitions" not in a
+    assert "copilot.prompt_tokens_est.response_schema" in a
+
+
+def test_chat_structured_estimates_cover_the_schema_only_in_addition(spans):
+    span_llm(SpanSdk()).chat_structured(MSG, Echo, prompt_chars={"system": 10})
+    a = only_span(spans).attributes
+    assert "copilot.prompt_tokens_est.tool_definitions" not in a
+    assert (
+        a["copilot.prompt_tokens_est.system"] + a["copilot.prompt_tokens_est.response_schema"]
+        == 100
+    )
+
+
+def test_no_estimates_without_prompt_chars_or_without_usage(spans):
+    span_llm(SpanSdk()).chat_structured(MSG, Echo)
+    span_llm(SpanSdk(completion(with_usage=False))).chat_structured(
+        MSG, Echo, prompt_chars={"system": 10}
+    )
+    for s in spans.get_finished_spans():
+        assert not [k for k in s.attributes if k.startswith("copilot.prompt_tokens_est.")]
+
+
+def test_estimates_are_added_to_the_run_totals(spans):
+    from core.tracing import question_span
+
+    with question_span("q", "agent", "why?"):
+        span_llm(SpanSdk()).chat_structured(MSG, Echo, prompt_chars={"system": 10, "runbook": 10})
+        span_llm(SpanSdk()).chat_structured(MSG, Echo, prompt_chars={"system": 10})
+    root = next(s for s in spans.get_finished_spans() if s.name == "q")
+    # 2 calls with 100 tokens each, all categories together
+    total = sum(v for k, v in root.attributes.items() if k.startswith("copilot.prompt_tokens_est."))
+    assert total == 200
+
+
+def test_prompt_chars_does_not_change_the_return_value(spans):
+    reply = span_llm(SpanSdk(completion(content=HI_JSON))).chat_with_tools(
+        MSG, None, Echo, prompt_chars={"system": 1}
+    )
+    assert reply.parsed == HI
+
+
+def test_nothing_is_built_when_tracing_is_off(fresh_tracing, monkeypatch):
+    import adapters.azure.llm_client as module
+
+    def boom(*args, **kwargs):
+        raise AssertionError("built while not recording")
+
+    monkeypatch.setattr(module, "messages_json", boom)
+    assert span_llm(SpanSdk()).chat_structured(MSG, Echo, prompt_chars={"system": 1}) == HI
+
+
+# --- tracing must not break the call ---
+
+
+def _raise(*args, **kwargs):
+    raise ValueError("tracing bug")
+
+
+def test_failing_input_messages_do_not_fail_the_call(spans, monkeypatch, caplog):
+    import adapters.azure.llm_client as module
+
+    monkeypatch.setattr(module, "messages_json", _raise)
+    assert span_llm(SpanSdk()).chat_structured(MSG, Echo) == HI
+    a = only_span(spans).attributes
+    assert "gen_ai.input.messages" not in a
+    assert a["gen_ai.usage.input_tokens"] == 100
+    assert "ValueError" in caplog.text and "tracing bug" not in caplog.text
+
+
+def test_failing_estimate_keeps_the_usage_and_the_return_value(spans, monkeypatch):
+    import adapters.azure.llm_client as module
+
+    monkeypatch.setattr(module, "estimate_tokens", _raise)
+    assert span_llm(SpanSdk()).chat_structured(MSG, Echo, prompt_chars={"system": 1}) == HI
+    a = only_span(spans).attributes
+    assert a["gen_ai.usage.input_tokens"] == 100 and a["gen_ai.usage.output_tokens"] == 20
+
+
+def test_failing_output_message_keeps_the_usage(spans, monkeypatch):
+    import adapters.azure.llm_client as module
+
+    monkeypatch.setattr(module, "_output_message", _raise)
+    assert span_llm(SpanSdk()).chat_structured(MSG, Echo) == HI
+    a = only_span(spans).attributes
+    assert a["gen_ai.usage.input_tokens"] == 100
+    assert "gen_ai.output.messages" not in a
+
+
+def test_failing_record_of_a_length_error_still_raises_model_output_error(spans, monkeypatch):
+    import adapters.azure.llm_client as module
+
+    monkeypatch.setattr(module, "estimate_tokens", _raise)
+    error = openai.LengthFinishReasonError(completion=completion(finish="length"))
+    with pytest.raises(ModelOutputError):
+        span_llm(SpanSdk(error=error)).chat_structured(MSG, Echo, prompt_chars={"system": 1})
+    assert only_span(spans).attributes["gen_ai.usage.input_tokens"] == 100
+
+
+def test_a_tracing_failure_does_not_hide_the_models_own_error(spans, monkeypatch):
+    import adapters.azure.llm_client as module
+
+    monkeypatch.setattr(module, "messages_json", _raise)
+    with pytest.raises(RuntimeError):
+        span_llm(SpanSdk(error=RuntimeError("x"))).chat_text(MSG)

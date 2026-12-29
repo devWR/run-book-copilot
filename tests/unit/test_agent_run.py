@@ -102,7 +102,8 @@ def test_cli_prints_steps_answer_and_stop_reason(monkeypatch, capsys, full_env):
         total_tokens=900,
     )
 
-    async def fake(*a, **k):
+    async def fake(*a, on_result, **k):
+        on_result(result)
         return result
 
     monkeypatch.setattr(cli, "run_question", fake)

@@ -2,6 +2,8 @@ import logging
 
 import pytest
 
+import mcp_servers.runbook_search.__main__ as runbook_main
+import mcp_servers.telemetry.__main__ as telemetry_main
 from mcp_servers.serving import configure_logging, parse_args, run
 from mcp_servers.telemetry.__main__ import main
 
@@ -122,3 +124,40 @@ def test_telemetry_main_bad_limit_returns_2_without_value(capsys):
     assert "TELEMETRY_MAX_POINTS" in captured.err
     assert "s3cret-value-123" not in captured.err
     assert captured.out == ""
+
+
+@pytest.fixture
+def tracing_calls(monkeypatch):
+    calls = []
+
+    def configure(name, env, *, trace_roots=True):
+        calls.append(("configure", name, env, trace_roots))
+
+    def failing_run(server, args):
+        calls.append("run")
+        raise RuntimeError("stopped")
+
+    for module in (telemetry_main, runbook_main):
+        monkeypatch.setattr(module, "configure_tracing", configure)
+        monkeypatch.setattr(module, "run", failing_run)
+        monkeypatch.setattr(module, "flush_tracing", lambda s: calls.append(("flush", s)))
+    return calls
+
+
+@pytest.mark.parametrize(
+    ("module", "name"),
+    [(telemetry_main, "mcp-telemetry"), (runbook_main, "mcp-runbook-search")],
+)
+def test_server_traces_without_roots_and_flushes_even_after_a_failure(
+    module, name, tracing_calls, full_env
+):
+    env = {**ENV, **full_env}
+    with pytest.raises(RuntimeError, match="stopped"):
+        module.main([], env)
+    assert tracing_calls == [("configure", name, env, False), "run", ("flush", 1.5)]
+
+
+@pytest.mark.parametrize("module", [telemetry_main, runbook_main])
+def test_bad_configuration_does_not_start_tracing(module, tracing_calls):
+    assert module.main([], {}) == 2
+    assert tracing_calls == []

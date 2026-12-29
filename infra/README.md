@@ -131,6 +131,7 @@ Nothing here was deployed, so all of it is unproven. The risky parts:
 - Plain http between apps (internal ingress sets `allowInsecure`), and calling an app by its name on its extra ports.
 - Waking `lgtm` and `postgres` from zero replicas: Postgres has a tcp scale rule, `lgtm` has none for OTLP. `stateMinReplicas` defaults to 1 for that reason.
 - `job start --yaml` for the `fault` job.
+- Tracing of the copilot is not wired up: `apps.bicep` sets none of the `OTEL_EXPORTER_OTLP_TRACES_*` variables, and the Langfuse key would need its own Key Vault secret. The images have no git, so `SERVICE_VERSION` must be set too.
 - OTLP through Container Apps ingress to `lgtm` with scale to zero (open since D9).
 - `lgtm` as one `targetPort` plus `additionalPortMappings`, and other apps reaching `http://<fqdn>:4318`, `:9090`, `:3100` and `:3200`.
 - Key Vault secret references on the first deployment, and the identity getting its roles before the apps start.

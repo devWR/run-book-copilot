@@ -2,18 +2,22 @@ import json
 import logging
 import re
 import time
-from collections.abc import Collection
+from collections.abc import Collection, Mapping
+from contextlib import AbstractContextManager
 from hashlib import sha256
 from importlib.resources import files
 from typing import Any, Protocol
 
+from opentelemetry.trace import Span, StatusCode
+
 from adapters.azure.llm_client import ModelOutputError
-from agent.evidence import EvidenceStore, check_agent_answer
+from agent.evidence import RUNBOOK_TOOL, EvidenceStore, check_agent_answer
 from agent.limits import RunGuard, args_hash
 from agent.models import AgentResult, Step, StopReason
 from agent.tools import ToolBox
-from core.models import ToolReply
+from core.models import ToolCall, ToolReply
 from core.settings import AgentSettings
+from core.tracing import span
 from rag.citations import refusal
 from rag.models import CheckedAnswer, ModelAnswer
 
@@ -29,6 +33,7 @@ class ToolLlm(Protocol):
         messages: list[dict[str, Any]],
         tools: list[dict[str, Any]] | None,
         response_model: type[ModelAnswer],
+        prompt_chars: Mapping[str, int] | None = None,
     ) -> ToolReply[ModelAnswer]: ...
 
 
@@ -60,6 +65,43 @@ def _tool_message(call_id: str, text: str, cite: str | None, error: bool) -> dic
     }
 
 
+def _message_chars(message: Mapping[str, Any]) -> int:
+    functions = [call["function"] for call in message.get("tool_calls") or []]
+    return len(message.get("content") or "") + sum(
+        len(f["name"]) + len(f["arguments"]) for f in functions
+    )
+
+
+def _tool_span(call: ToolCall, server: str) -> AbstractContextManager[Span]:
+    attributes = {
+        "gen_ai.operation.name": "execute_tool",
+        "gen_ai.tool.name": call.name,
+        "gen_ai.tool.call.id": call.id,
+        "gen_ai.tool.call.arguments": call.arguments,
+    }
+    if server:
+        attributes["copilot.tool.server"] = server
+    return span(f"execute_tool {call.name}", "tool", attributes)
+
+
+def _record_result(
+    current: Span,
+    text: str,
+    *,
+    truncated: bool = False,
+    cite: str | None = None,
+    error: bool = False,
+) -> None:
+    current.set_attribute("gen_ai.tool.call.result", text)
+    current.set_attribute("copilot.tool.result_chars", len(text))
+    current.set_attribute("copilot.tool.truncated", truncated)
+    if cite:
+        current.set_attribute("copilot.tool.cite", cite)
+    if error:
+        current.set_attribute("error.type", "tool_error")
+        current.set_status(StatusCode.ERROR, "tool_error")
+
+
 def _log_step(**fields: object) -> None:
     # Argument values are free text from the model and may echo tool data, so only a hash is logged.
     _steps_log.info(json.dumps(fields))
@@ -77,86 +119,73 @@ async def run_agent(
     store = EvidenceStore()
     steps: list[Step] = []
     made: dict[str, str] = {}
-    messages: list[dict[str, Any]] = [
-        {"role": "system", "content": prompt},
-        {"role": "user", "content": question},
-    ]
+    messages: list[dict[str, Any]] = []
+    prompt_chars: dict[str, int] = {}
     state = {"executed": 0}
+
+    def add_message(category: str, message: dict[str, Any]) -> None:
+        # The only way into `messages`, so each one is counted exactly once.
+        messages.append(message)
+        prompt_chars[category] = prompt_chars.get(category, 0) + _message_chars(message)
+
+    def add_tool_message(call: ToolCall, text: str, cite: str | None, error: bool) -> None:
+        category = "runbook" if call.name == RUNBOOK_TOOL else "telemetry"
+        add_message(category, _tool_message(call.id, text, cite, error))
 
     async def run_tools(reply: ToolReply[ModelAnswer]) -> bool:
         """Runs one assistant turn's calls. True when a repeat ended the run."""
         ended = False
         for call in reply.tool_calls:
-            if ended:
-                messages.append(_tool_message(call.id, "not executed: the run ended", None, True))
-                continue
-            try:
-                arguments = json.loads(call.arguments)
-            except json.JSONDecodeError:
-                arguments = None
-            if not isinstance(arguments, dict):
-                text = "arguments must be a JSON object"
-                messages.append(_tool_message(call.id, text, None, True))
-                steps.append(
-                    Step(
-                        0,
-                        call.name,
-                        toolbox.server_of(call.name) or "",
-                        "-",
-                        len(text),
-                        True,
-                        False,
-                        None,
-                    )
-                )
-                _log_step(
-                    step=0,
-                    tool=call.name,
-                    args_hash="-",
-                    result_chars=len(text),
-                    tokens=guard.tokens,
-                    error=True,
-                )
-                continue
-            key = args_hash(call.name, arguments)
-            verdict = guard.check_repeat(call.name, arguments)
             server = toolbox.server_of(call.name) or ""
-            if verdict != "new":
-                earlier = made.get(key, call.name)
-                text = f"not executed: identical call already made ({earlier})"
-                if verdict == "stop":
-                    text = "not executed: repeated calls end the run"
-                    ended = True
-                messages.append(_tool_message(call.id, text, None, True))
-                steps.append(Step(0, call.name, server, key, len(text), False, True, None))
-                _log_step(
-                    step=0,
-                    tool=call.name,
-                    args_hash=key,
-                    result_chars=len(text),
-                    tokens=guard.tokens,
-                    skipped=True,
-                )
+            if ended:
+                text = "not executed: the run ended"
+                with _tool_span(call, server) as current:
+                    current.set_attribute("copilot.tool.skipped", True)
+                    _record_result(current, text)
+                add_tool_message(call, text, None, True)
                 continue
-            state["executed"] += 1
-            index = state["executed"]
-            outcome = await toolbox.call(call.name, arguments)
-            text = guard.cap(outcome.text)
-            cite = store.add(call.name, index, text, outcome.is_error)
-            made[key] = cite or call.name
-            if outcome.is_error:
-                guard.forget(call.name, arguments)
-            messages.append(_tool_message(call.id, text, cite, outcome.is_error))
-            steps.append(
-                Step(index, call.name, server, key, len(text), outcome.is_error, False, cite)
-            )
+            index, key, cite = 0, "-", None
+            error = skipped = truncated = False
+            with _tool_span(call, server) as current:
+                try:
+                    arguments = json.loads(call.arguments)
+                except json.JSONDecodeError:
+                    arguments = None
+                if not isinstance(arguments, dict):
+                    text, error = "arguments must be a JSON object", True
+                    current.set_attribute("copilot.tool.malformed", True)
+                else:
+                    key = args_hash(call.name, arguments)
+                    verdict = guard.check_repeat(call.name, arguments)
+                    if verdict != "new":
+                        earlier = made.get(key, call.name)
+                        text = f"not executed: identical call already made ({earlier})"
+                        if verdict == "stop":
+                            text = "not executed: repeated calls end the run"
+                            ended = True
+                        skipped = True
+                        current.set_attribute("copilot.tool.skipped", True)
+                    else:
+                        state["executed"] += 1
+                        index = state["executed"]
+                        outcome = await toolbox.call(call.name, arguments)
+                        text, error = guard.cap(outcome.text), outcome.is_error
+                        truncated = text != outcome.text
+                        cite = store.add(call.name, index, text, error)
+                        made[key] = cite or call.name
+                        if error:
+                            guard.forget(call.name, arguments)
+                step = Step(index, call.name, server, key, len(text), error, skipped, cite)
+                _record_result(current, text, truncated=truncated, cite=cite, error=error)
+            add_tool_message(call, text, cite, error or skipped)
+            steps.append(step)
             _log_step(
                 step=index,
                 tool=call.name,
                 args_hash=key,
                 result_chars=len(text),
                 tokens=guard.tokens,
-                error=outcome.is_error,
+                **({"skipped": True} if skipped else {"error": error}),
             )
         return ended
 
@@ -164,11 +193,13 @@ async def run_agent(
         assert parsed is not None
         return check_agent_answer(parsed, store)
 
+    add_message("system", {"role": "system", "content": prompt})
+    add_message("question", {"role": "user", "content": question})
     answer: CheckedAnswer | None = None
     stop: StopReason = "max_calls"
     while guard.can_call_with_tools():
         try:
-            reply = llm.chat_with_tools(messages, toolbox.specs, ModelAnswer)
+            reply = llm.chat_with_tools(messages, toolbox.specs, ModelAnswer, dict(prompt_chars))
         except ModelOutputError:
             answer, stop = refusal("invalid_model_output"), "model_error"
             break
@@ -176,7 +207,7 @@ async def run_agent(
         if not reply.tool_calls:
             answer, stop = check(reply.parsed), "answered"
             break
-        messages.append(reply.message)
+        add_message("assistant", reply.message)
         if await run_tools(reply):
             stop = "repeat"
             break
@@ -185,9 +216,9 @@ async def run_agent(
             break
 
     if answer is None:
-        messages.append({"role": "user", "content": FINAL_REQUEST})
+        add_message("question", {"role": "user", "content": FINAL_REQUEST})
         try:
-            final = llm.chat_with_tools(messages, None, ModelAnswer)
+            final = llm.chat_with_tools(messages, None, ModelAnswer, dict(prompt_chars))
             guard.record_call(final.total_tokens)
             answer = check(final.parsed)
         except ModelOutputError:

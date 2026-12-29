@@ -37,3 +37,10 @@ def test_ingestion_bakes_corpus() -> None:
 def test_dockerignore_keeps_secrets_and_unrelated_dirs_out() -> None:
     lines = set(_text(".dockerignore").splitlines())
     assert {".env", ".env.*", "**/.env", "**/.env.*", "docs", "evals", "tests"} <= lines
+
+
+def test_telemetry_image_gets_only_the_tracing_module_from_core() -> None:
+    copies = [ln for ln in _text("mcp_servers/telemetry/Dockerfile").splitlines() if "COPY" in ln]
+    assert [ln for ln in copies if re.search(r"\bcore\b|COPY \.", ln)] == [
+        "COPY core/__init__.py core/tracing.py ./core/"
+    ]

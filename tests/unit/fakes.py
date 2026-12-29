@@ -75,7 +75,7 @@ class FakeLlm:
         self.embedded.append(list(texts))
         return [[0.0] * self.dimensions for _ in texts]
 
-    def chat_structured(self, messages, response_model):
+    def chat_structured(self, messages, response_model, prompt_chars=None):
         self._count()
         self.last_messages = messages
         result = self.chat.pop(0)
@@ -91,7 +91,7 @@ class FakeLlm:
             raise result
         return result
 
-    def chat_with_tools(self, messages, tools, response_model):
+    def chat_with_tools(self, messages, tools, response_model, prompt_chars=None):
         self._count()
         self.tool_calls_seen.append((list(messages), tools))
         result = self.chat.pop(0)

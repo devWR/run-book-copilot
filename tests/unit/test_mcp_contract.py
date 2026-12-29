@@ -1,91 +1,22 @@
 import json
-import os
 import queue
 import socket
 import subprocess
 import sys
 import threading
-import time
 from contextlib import asynccontextmanager
-from pathlib import Path
 
 import anyio
 import httpx
 import pytest
 from mcp import ClientSession, StdioServerParameters, stdio_client
 from mcp.client.streamable_http import streamable_http_client
-from mcp_stubs import StubBackends, free_port
+from mcp_stubs import AZURE_ENV, ROOT, minimal_env, start_http
 
-ROOT = Path(__file__).resolve().parents[2]
 STUB_SERVER = str(ROOT / "tests" / "unit" / "stub_runbook_server.py")
 TELEMETRY = [sys.executable, "-m", "mcp_servers.telemetry"]
 RUNBOOK = [sys.executable, STUB_SERVER]
 TELEMETRY_TOOLS = {"list_services", "query_metrics", "search_logs", "find_traces", "get_trace"}
-AZURE_ENV = {
-    "AZURE_OPENAI_ENDPOINT": "https://oai.invalid",
-    "AZURE_OPENAI_API_KEY": "dummy",
-    "AZURE_SEARCH_ENDPOINT": "https://search.invalid",
-    "AZURE_SEARCH_API_KEY": "dummy",
-}
-
-
-def minimal_env(extra: dict[str, str] | None = None) -> dict[str, str]:
-    env = {k: os.environ[k] for k in ("PATH", "SYSTEMROOT") if k in os.environ}
-    # The child needs the repo root and the test helpers on its import path, nothing else.
-    env["PYTHONPATH"] = os.pathsep.join([str(ROOT), str(ROOT / "tests" / "unit")])
-    env.update(extra or {})
-    return env
-
-
-@pytest.fixture
-def backends():
-    stub = StubBackends()
-    yield stub
-    stub.stop()
-
-
-@pytest.fixture
-def children():
-    procs: list[subprocess.Popen] = []
-    yield procs
-    for p in procs:
-        if p.poll() is None:
-            p.terminate()
-            try:
-                p.wait(timeout=5)
-            except subprocess.TimeoutExpired:
-                p.kill()
-                p.wait()
-        for stream in (p.stdout, p.stderr):
-            if stream:
-                stream.close()
-
-
-def start_http(children, cmd: list[str], env: dict[str, str], host_args: list[str] | None = None):
-    port = free_port()
-    args = ["--transport", "http", "--port", str(port)] + (host_args or [])
-    proc = subprocess.Popen(
-        cmd + args,
-        env=env,
-        cwd=ROOT,
-        stdout=subprocess.DEVNULL,
-        stderr=subprocess.PIPE,
-        text=True,
-    )
-    children.append(proc)
-    deadline = time.monotonic() + 10
-    while time.monotonic() < deadline:
-        if proc.poll() is not None:
-            pytest.fail(f"server exited early: {proc.stderr.read()}")
-        try:
-            with httpx.Client(timeout=1) as c:
-                # Any HTTP answer, even an error status, shows the socket accepts connections.
-                c.get(f"http://127.0.0.1:{port}/mcp")
-            return port
-        except httpx.TransportError:
-            time.sleep(0.1)
-    proc.terminate()
-    pytest.fail(f"server did not listen within 10 s: {proc.stderr.read()}")
 
 
 @asynccontextmanager
