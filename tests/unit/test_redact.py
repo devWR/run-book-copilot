@@ -32,6 +32,7 @@ _PARTS = {
     "gitlab": "gl" + "pat-" + "x" * 20,
 }
 _JWT = ".".join(["e" + "yJ" + "x" * 10, "e" + "yJ" + "y" * 10, "z" * 12])
+_LONG_JWT = ".".join(["e" + "yJ" + "x" * 10, "y" * 1500, "z" * 12])
 _KEY_BODY = "NOT-A-REAL-KEY\nfakefakefake\n"
 _PEM = "-----BEGIN " + "PRIVATE KEY-----\n" + _KEY_BODY + "-----END " + "PRIVATE KEY-----"
 
@@ -82,6 +83,40 @@ _PEM = "-----BEGIN " + "PRIVATE KEY-----\n" + _KEY_BODY + "-----END " + "PRIVATE
         ),
         # A block cut off before its end line still hides what follows the header.
         ("-----BEGIN " + "PRIVATE KEY-----\nabcdef", SECRET),
+        (f"jwt {_LONG_JWT} end", f"jwt {SECRET} end"),
+        (f"Bearer {_LONG_JWT}", f"Bearer {SECRET}"),
+        ("Bearer " + "a1" * 355, f"Bearer {SECRET}"),
+        ("token=" + "a1" * 150, f"token={SECRET}"),
+        ('token="' + "a1" * 150 + '"', f'token="{SECRET}"'),
+        ("x " + "gh" + "p_" + "x" * 1500 + " y", f"x {SECRET} y"),
+        ("x " + "s" + "k-" + "x" * 1500 + "1 y", f"x {SECRET} y"),
+        (
+            "-----BEGIN "
+            + "PRIVATE KEY-----\n"
+            + "abcd\n" * 3000
+            + "-----END "
+            + "PRIVATE KEY-----",
+            SECRET,
+        ),
+        ("password: changeme", f"password: {SECRET}"),
+        ("password: changeme,\nnext: 1", f"password: {SECRET},\nnext: 1"),
+        ("password: changeme # dev only", f"password: {SECRET} # dev only"),
+        ("  POSTGRES_PASSWORD: postgres\n  other: 1", f"  POSTGRES_PASSWORD: {SECRET}\n  other: 1"),
+        ("password: correct-horse-battery", f"password: {SECRET}"),
+        ("X-Api-Key: abcdefghijkl", f"X-Api-Key: {SECRET}"),
+        ("password: `hunter2`", f"password: `{SECRET}`"),
+        ("password=`hunter2`", f"password=`{SECRET}`"),
+        ("**Password:** hunter2", f"**Password:** {SECRET}"),
+        ("**Password**: hunter2", f"**Password**: {SECRET}"),
+        ('{\\"password\\": \\"hunter2x\\"}', f'{{\\"password\\": \\"{SECRET}\\"}}'),
+        ('password=\\"hunter2x\\"', f'password=\\"{SECRET}\\"'),
+        ('{"client_secret": "abc12345"}', f'{{"client_secret": "{SECRET}"}}'),
+        ("redis://:hunter22@cache:6379/0", f"redis://:{SECRET}@cache:6379/0"),
+        ("postgres://u:p@ss1@h/v", f"postgres://u:{SECRET}@h/v"),
+        ("postgres://u:%24abc1@h/v", f"postgres://u:{SECRET}@h/v"),
+        ("AWS_SECRET_ACCESS_KEY: abc12345", f"AWS_SECRET_ACCESS_KEY: {SECRET}"),
+        ("SECRET_KEY=abcd1234efgh", f"SECRET_KEY={SECRET}"),
+        ("Authorization: Basic dXNlcjpwYXNzd29yZDEyMw==", f"Authorization: Basic {SECRET}"),
         *[(f"x {value} y", f"x {SECRET} y") for value in _PARTS.values()],
     ],
 )
@@ -92,6 +127,23 @@ def test_secrets_are_removed(text, expected):
 @pytest.mark.parametrize(
     "text",
     [
+        "password: from Key Vault",
+        "password: see the vault",
+        "password: str",
+        "password: string",
+        "password: null",
+        "password: true",
+        "max_token: 4096",
+        "completion_token=4096",
+        "connect(user=user, password=password)",
+        'api_key=os.environ["AZURE_KEY"]',
+        'token = response.json()["access"]',
+        "api_key = settings.azure_api_key",
+        'kube_secret_info{secret="orders-db"}',
+        "std::token::Token12",
+        "PASSWORD=`cat f`",
+        "postgres://u:%PGPASSWORD%@h/v",
+        "http://host:8080?x=a@b",
         "FAULT_ADMIN_TOKEN",
         "Set FAULT_ADMIN_TOKEN in the shell.",
         "token: from Key Vault",
@@ -107,7 +159,6 @@ def test_secrets_are_removed(text, expected):
         "password: <password>",
         '"password": null',
         '"password": ""',
-        "password: changeme",
         "password: str",
         "if token == other:",
         "postgresql://app:$PGPASSWORD@db:5432/orders",
@@ -183,6 +234,14 @@ def test_hosts_are_removed(text, expected):
         "database.azure.com",
         "svc.example.org",
         "orders.internalize.example.org",
+        "at jdk.internal.reflect.NativeMethodAccessorImpl.invoke(Native Method)",
+        "io.netty.util.internal.ThreadExecutorMap",
+        "settings.local.json",
+        "docker-compose.local.yml",
+        "infra/main.local.bicepparam",
+        "cluster.local",
+        "svc.cluster.local",
+        "default.svc.cluster.local",
     ],
 )
 def test_ordinary_text_is_unchanged_by_host_rules(text):
@@ -229,6 +288,13 @@ def test_rules_finish_fast_on_hostile_text():
         "-----BEGIN PRIVATE KEY-----",
         "AccountKey=",
         "://",
+        "Authorization: Basic ",
+        "password**",
+        "password:** abcd #",
+        "{token=abcd",
+        "sk-1sk-",
+        "a://:a@",
+        "ghp_x",
         "a:b@",
         "x://a:",
         '"password": "',
