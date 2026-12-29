@@ -21,10 +21,12 @@ import anyio
 from adapters.azure.llm_client import CallLimitExceeded
 from agent.models import AgentResult
 from core.tracing import ExperimentItem, service_version, untraced
+from core.usage import Price
 from demo_system.ground_truth import Fault, load_faults
 from evals.agent_cases import AgentCase, load_agent_cases, load_agent_feedback_cases
 from evals.agent_scoring import case_passes, evidence_found, tool_choice
 from evals.corpus import corpus_version
+from evals.costs import cost_entry, format_cost
 from evals.experiment import (
     AGENT_DATASET,
     CaseItem,
@@ -73,6 +75,9 @@ class RunRecord:
     passed: bool
     error: str | None
     trace_id: str | None = None
+    # None in records from before milestone 7, and for a run that ended with an error.
+    usage: dict[str, Any] | None = None
+    cost: dict[str, float] | None = None
 
 
 def _failed(case: AgentCase, repeat: int, baseline: bool, error: str) -> RunRecord:
@@ -104,6 +109,7 @@ def _score(
     baseline: bool,
     result: AgentResult,
     judge: Callable[[AgentCase, str], Verdict],
+    prices: Mapping[str, Price],
 ) -> RunRecord:
     answer = result.answer
     diagnosis_ok, reason = False, ""
@@ -130,6 +136,7 @@ def _score(
         judge_reason=reason,
         passed=case_passes(diagnosis_ok, answer, result.evidence),
         error=None,
+        **cost_entry(result.usage, prices),
     )
 
 
@@ -178,6 +185,7 @@ def run_eval(
     baseline: bool = False,
     sink: list[RunRecord] | None = None,
     experiment: Experiment | None = None,
+    prices: Mapping[str, Price] | None = None,
 ) -> list[RunRecord]:
     # `sink` receives each record as it is made, so an interrupt does not lose finished runs.
     records = sink if sink is not None else []
@@ -218,7 +226,7 @@ def run_eval(
                             result = run_one(case)
                         # The judge would otherwise make a root span of its own in the experiment.
                         with untraced():
-                            record = _score(case, repeat, baseline, result, judge)
+                            record = _score(case, repeat, baseline, result, judge, prices or {})
                     except CallLimitExceeded:
                         record = _failed(case, repeat, baseline, "call limit")
                     except Exception as exc:
@@ -479,6 +487,7 @@ def _run(
             baseline=args.baseline,
             sink=records,
             experiment=experiment,
+            prices=settings.pricing.models,
         )
     except EvalCleanupError as exc:
         print(str(exc), file=sys.stderr)
@@ -506,6 +515,14 @@ def _run(
                 experiment_complete=None if experiment is None else False,
                 feedback_case_ids=[c.id for c in cases] if args.feedback else None,
             )
+            judges = cost_entry(judge_llm.usage, settings.pricing.models)
+            meta |= {
+                "prices_read_on": settings.pricing.read_on.isoformat(),
+                "judge_totals": judges,
+                # That call is made inside the MCP server, where this process cannot count it.
+                "cost_leaves_out": ["embedding call of each runbook search"],
+            }
+            print(format_cost("cost of the judge", judges))
             path = write_record(records, meta, args.baseline, RUNS_DIR, now)
             print(f"run record: {path}")
             if experiment is not None:

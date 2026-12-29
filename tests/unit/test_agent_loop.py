@@ -348,3 +348,15 @@ def test_runbook_only_prompt_says_it_cannot_tell_what_is_happening_now():
     prompt = load_agent_prompt(["search_runbooks"])
     assert "cannot tell what is happening now" in prompt
     assert "list_services" not in prompt
+
+
+def test_steps_say_which_model_call_asked_for_them():
+    llm = FakeLlm(
+        8,
+        [
+            tool_reply(metric_call(1), metric_call(2)),
+            tool_reply(metric_call(3)),
+            answer_reply(cited("query_metrics#1", "rose from 0.2 s")),
+        ],
+    )
+    assert [s.model_call for s in run(llm).steps] == [1, 1, 2]

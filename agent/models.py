@@ -1,6 +1,7 @@
 from dataclasses import dataclass, field
 from typing import Literal
 
+from core.usage import Usage
 from rag.models import CheckedAnswer
 
 StopReason = Literal["answered", "max_calls", "token_budget", "repeat", "model_error"]
@@ -16,6 +17,8 @@ class Step:
     error: bool
     skipped: bool
     cite: str | None
+    # Which model call asked for the tool, counted from 1.
+    model_call: int = 0
 
 
 @dataclass
@@ -28,3 +31,5 @@ class AgentResult:
     total_tokens: int = 0
     wall_seconds: float = 0.0
     trace_id: str | None = None
+    # None when the model client does not count tokens.
+    usage: dict[str, Usage] | None = None

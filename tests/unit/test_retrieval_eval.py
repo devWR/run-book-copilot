@@ -70,6 +70,7 @@ def make_settings(eval_index="runbooks-eval", sizes=(300, 800, 2000), live="runb
                 "judge_max_calls": 10,
             },
             "feedback": {"flagged_max": 10, "random_size": 10, "judge_max_calls": 25},
+            "pricing": {"read_on": "2026-12-29", "models": {}},
         }
     )
 

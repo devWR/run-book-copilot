@@ -9,7 +9,9 @@ from opentelemetry import trace
 
 from adapters.azure.llm_client import CallLimitExceeded
 from agent.models import AgentResult, Step
+from core.settings import ModelPrice
 from core.tracing import question_span, tracing_enabled
+from core.usage import Usage
 from demo_system.ground_truth import load_faults
 from evals.agent_cases import AgentCase, load_agent_cases
 from evals.agent_eval import EvalCleanupError, corpus_version, run_eval
@@ -562,6 +564,7 @@ class Main:
             eval=types.SimpleNamespace(judge_deployment="j", agent_judge_max_calls=5),
             ingestion=types.SimpleNamespace(corpus_dir=tmp_path),
             agent=types.SimpleNamespace(model_dump=dict),
+            pricing=types.SimpleNamespace(models={}, read_on=NOW.date()),
             mcp_servers=servers,
         )
 
@@ -924,3 +927,35 @@ def test_a_broken_file_on_disk_exits_2_without_a_traceback(main_run, monkeypatch
     err = capsys.readouterr().err
     assert "line 1" in err and "SENTINEL" not in err and "Traceback" not in err
     assert run.stack is None and run.model_calls == 0
+
+
+def test_a_run_record_holds_its_usage_and_cost():
+    result = good_result()
+    result.usage = {"mini": Usage(3, 1_000_000, 0, 0)}
+    records = run_eval(
+        cases_for("slow_query", per=1),
+        1,
+        faults=FAULTS,
+        stack=Env(),
+        set_load=lambda profile: None,
+        settle=lambda fault: True,
+        run_one=lambda case: result,
+        judge=lambda case, text: Verdict(reason="r", correct=True),
+        clear_wait=lambda fault: True,
+        prices={"mini": ModelPrice(input=0.4)},
+    )
+    assert records[0].cost["billed_usd"] == pytest.approx(0.4)
+    assert records[0].usage["mini"]["calls"] == 3
+
+
+def test_a_run_without_usage_has_no_cost():
+    [record] = Env().run(cases_for("slow_query", per=1), repeats=1)
+    assert record.usage is None and record.cost is None
+
+
+def test_the_run_record_says_what_its_cost_leaves_out(main_run):
+    run = main_run()
+    run()
+    record = run.record()
+    assert "embedding" in record["cost_leaves_out"][0]
+    assert record["judge_totals"]["usage"] == {}

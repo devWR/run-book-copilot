@@ -1,6 +1,6 @@
 """What model calls used and what that costs. It works with tracing off."""
 
-from collections.abc import Mapping
+from collections.abc import Iterable, Mapping
 from dataclasses import astuple, dataclass
 from typing import Any, Protocol
 
@@ -64,6 +64,15 @@ def since(before: Mapping[str, Usage], after: Mapping[str, Usage]) -> dict[str, 
     """What was used between two snapshots of one client."""
     used = {name: usage - before.get(name, Usage()) for name, usage in after.items()}
     return {name: usage for name, usage in used.items() if usage != Usage()}
+
+
+def total(parts: Iterable[Mapping[str, Usage]]) -> dict[str, Usage]:
+    """Several clients or runs added up."""
+    out: dict[str, Usage] = {}
+    for part in parts:
+        for name, usage in part.items():
+            out[name] = out.get(name, Usage()) + usage
+    return out
 
 
 def price(usage: Mapping[str, Usage], prices: Mapping[str, Price]) -> Cost | None:

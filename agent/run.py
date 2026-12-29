@@ -8,6 +8,7 @@ from agent.mcp_client import open_toolbox
 from agent.models import AgentResult
 from core.settings import Settings
 from core.tracing import current_trace_id, question_span, set_answer
+from core.usage import since
 
 
 def build_agent_llm(settings: Settings) -> LlmClient:
@@ -57,13 +58,17 @@ async def run_question(
             )
             prompt = load_agent_prompt([spec["function"]["name"] for spec in toolbox.specs])
             root.set_attribute("copilot.prompt_version", prompt_version(prompt))
+            model = llm if llm is not None else build_agent_llm(settings)
+            before = getattr(model, "usage", None)
             result = await run_agent(
                 question,
-                llm if llm is not None else build_agent_llm(settings),
+                model,
                 toolbox,
                 prompt,
                 settings.agent,
             )
+            if before is not None:
+                result.usage = since(before, model.usage)  # type: ignore[attr-defined]
             root.set_attribute("copilot.stop_reason", result.stop_reason)
             # The run's own count leaves out a call with invalid output. There is at most one,
             # because it ends the run.

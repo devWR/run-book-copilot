@@ -413,6 +413,16 @@ Other commands:
 - `uv run python -m scripts.import_public_docs` re-downloads `corpus/docs/public`. Ingest again afterwards.
 - `python3 -m unittest discover -s tests -t .` runs the hook tests.
 
+### Cost of a run
+
+Both evals record tokens, cost, latency and model calls per case, and the cost of the judge apart from the answers. Tracing can be off. Prices are in `config/settings.toml` under `[pricing]`, with the date they were read. A deployment without a price gives "no cost", never zero. The agent record leaves out the embedding call of each runbook search, because the MCP server makes it.
+
+```bash
+uv run python -m evals.cost_report evals/runs/<before>.json evals/runs/<after>.json
+```
+
+It compares two records of the same cases. "Billed" counts cached input at its lower price. The second cost counts all input at the full price, because the cached share depends on how recently the same prompt was sent.
+
 ### Judge calibration
 
 The agent eval judges each diagnosis with `evals/prompts/agent_judge.md`, a copy of `judge.md` that can be tuned without moving the gate scores. Each run record stores `judge_prompt_version`. The first calibration is done (26 labels, see `docs/judge-calibration.md`). To repeat it against your own labels: re-sampling replaces `sample.json`, so start a fresh `labels.jsonl` too, and a second measurement run needs a new judge prompt version or another `--results-dir`, because the measurement split is refused a second time for the same prompt version.

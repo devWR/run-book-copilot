@@ -175,7 +175,17 @@ async def run_agent(
                         made[key] = cite or call.name
                         if error:
                             guard.forget(call.name, arguments)
-                step = Step(index, call.name, server, key, len(text), error, skipped, cite)
+                step = Step(
+                    index,
+                    call.name,
+                    server,
+                    key,
+                    len(text),
+                    error,
+                    skipped,
+                    cite,
+                    model_call=guard.calls,
+                )
                 _record_result(current, text, truncated=truncated, cite=cite, error=error)
             add_tool_message(call, text, cite, error or skipped)
             steps.append(step)
