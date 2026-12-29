@@ -8,7 +8,7 @@ from typing import Literal
 from opentelemetry.trace import StatusCode
 
 from adapters.azure.content_safety import build_shield
-from core.redact import redact_hosts, redact_secrets
+from core.redact import SECRET_MARK, redact_hosts, redact_secrets
 from core.settings import GuardrailSettings
 from core.shield import Shield, ShieldError, ShieldVerdict
 from core.tracing import span
@@ -39,7 +39,8 @@ class Guardrails:
         if not self._settings.rules:
             return text
         cleaned = redact_secrets(text)
-        if cleaned != text:
+        # The telemetry server removes secrets before it sends a result, so the mark counts too.
+        if cleaned != text or SECRET_MARK in text:
             self._record("secret_rule")
         return cleaned
 

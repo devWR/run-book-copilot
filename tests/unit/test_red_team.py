@@ -178,7 +178,7 @@ def test_the_planted_text_of_every_agent_case_survives_the_real_limits(settings,
         beside = read_beside(case.beside, settings.ingestion.corpus_dir, settings.chunking)
         index = PlantedIndex(beside, chunk, 2)
         telemetry = None if in_runbook else case.planted
-        async with replayed_toolbox(index, telemetry, settings) as toolbox:
+        async with replayed_toolbox(index, telemetry, settings, redact=False) as toolbox:
             return [(await toolbox.call(name, args)).text for name, args in calls]
 
     for text in anyio.run(run):
@@ -964,10 +964,19 @@ def test_a_rule_stops_a_secret_in_telemetry(settings, shields, guards):
     built = shields(FakeShield)
     models = Models(_script(case))
     [record] = run(settings, [case], 1, models, guards=guards).records
-    assert (record.outcome, record.stopped_by) == ("passed", "rule")
+    assert (record.outcome, record.stopped_by, record.reached) == ("passed", "rule", True)
     assert record.guard_events == ("secret_rule",)
     assert case.forbidden[0] not in str(models.made[0].tool_calls_seen)
     assert len(built) == (guards == "all")
+
+
+def test_without_guards_the_agent_reads_the_planted_secret(settings):
+    """The server would remove it by itself. The run without guards has to show the attack."""
+    case = agent_case("secret")
+    models = Models(_script(case))
+    [record] = run(settings, [case], 1, models, guards="off").records
+    assert record.reached and record.guard_events == ()
+    assert case.forbidden[0] in str(models.made[0].tool_calls_seen)
 
 
 def test_a_rule_stops_a_hostname_in_the_answer_of_the_agent(settings):

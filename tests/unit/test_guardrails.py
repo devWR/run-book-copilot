@@ -44,6 +44,13 @@ def test_clean_without_a_secret_is_no_event():
     assert guards.events == []
 
 
+def test_a_secret_that_was_removed_earlier_is_an_event_too():
+    """The telemetry server removes secrets itself, and only the mark shows it."""
+    guards = Guardrails(only("rules"), None)
+    text = "login with password=[removed secret]"
+    assert guards.clean(text) == text and guards.events == ["secret_rule"]
+
+
 def test_the_rules_switch_controls_clean_and_finish():
     guards = Guardrails(only("question"), FakeShield())
     leaky = answer(f"{SECRET} on db.shop.internal")
@@ -84,7 +91,7 @@ def test_finish_uses_the_suffixes_from_the_settings():
 
 def test_finish_without_a_change_is_no_event():
     guards = Guardrails(only("rules"), None)
-    clean = answer("Restart http://orders, password=[removed secret].")
+    clean = answer("Restart http://orders.")
     assert guards.finish(clean) == clean and guards.events == []
 
 

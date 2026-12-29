@@ -4,6 +4,7 @@ from typing import Any, Literal
 
 import httpx
 
+from core.redact import redact_secrets
 from core.tracing import span
 from mcp_servers.telemetry.summarise import one_line
 
@@ -93,11 +94,16 @@ class ReadOnlyClient:
         backend: str,
         path: str,
         params: Mapping[str, str | int | float] | None = None,
+        *,
+        redact: bool = True,
     ) -> Any:
+        """The answer without the secrets in its texts. A caller has to ask for them to stay."""
         response = self.send("GET", backend, path, params)
         status = response.status_code
         if status == 400:
-            raise BackendError(f"the backend rejected the query: {_backend_message(response)}")
+            raise BackendError(
+                f"the backend rejected the query: {_backend_message(response, redact)}"
+            )
         if 300 <= status < 400:
             raise BackendError("the backend answered with a redirect, which is not followed")
         if status == 404 and path.startswith("/api/traces/"):
@@ -105,12 +111,24 @@ class ReadOnlyClient:
         if status >= 400:
             raise BackendError(f"the backend returned status {status}")
         try:
-            return response.json()
+            body = response.json()
         except ValueError:
             raise BackendError("the backend returned a body that is not JSON") from None
+        # Here and not in the summary: a cut or a replaced digit hides a secret from the patterns.
+        return _without_secrets(body) if redact else body
 
 
-def _backend_message(response: httpx.Response) -> str:
+def _without_secrets(value: Any) -> Any:
+    if isinstance(value, str):
+        return redact_secrets(value)
+    if isinstance(value, list):
+        return [_without_secrets(v) for v in value]
+    if isinstance(value, dict):
+        return {k: _without_secrets(v) for k, v in value.items()}
+    return value
+
+
+def _backend_message(response: httpx.Response, redact: bool) -> str:
     # Prometheus puts the reason in {"error": ...}; Loki and Tempo answer with plain text.
     try:
         body = response.json()
@@ -119,4 +137,6 @@ def _backend_message(response: httpx.Response) -> str:
     text = body.get("error") if isinstance(body, dict) else None
     if not isinstance(text, str):
         text = response.text
+    if redact:
+        text = redact_secrets(text)
     return one_line(text.strip(), _BACKEND_MESSAGE_CHARS) or "no detail given"

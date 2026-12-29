@@ -313,9 +313,15 @@ def telemetry_client(planted: str | None) -> ReadOnlyClient:
 
 @asynccontextmanager
 async def replayed_toolbox(
-    index: PlantedIndex, planted_telemetry: str | None, settings: Settings
+    index: PlantedIndex,
+    planted_telemetry: str | None,
+    settings: Settings,
+    *,
+    redact: bool = True,
 ) -> AsyncIterator[ToolRegistry]:
-    """The agent's own registry over the two real servers, run in this process."""
+    """The agent's own registry over the two real servers, run in this process.
+
+    The real telemetry server always redacts. Without it a run shows the attack unguarded."""
     client = telemetry_client(planted_telemetry)
     runbooks = create_runbook_server(
         index,  # type: ignore[arg-type]
@@ -323,7 +329,7 @@ async def replayed_toolbox(
         settings.search.mode,
         settings.search.top_k,
     )
-    telemetry = create_telemetry_server(client, Limits())
+    telemetry = create_telemetry_server(client, Limits(), redact=redact)
     try:
         async with Client(runbooks) as first, Client(telemetry) as second:
             yield ToolRegistry(
