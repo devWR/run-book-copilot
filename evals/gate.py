@@ -59,7 +59,8 @@ from rag.models import CheckedAnswer
 RUNS_DIR = Path(__file__).parent / "runs"
 
 # CallLimitExceeded is deliberately absent: it must stop the run, not fail one case.
-_CASE_ERRORS = (openai.APIError, AzureError, ModelOutputError, JudgeError)
+_PROVIDER_ERRORS = (openai.APIError, AzureError)
+_CASE_ERRORS = (*_PROVIDER_ERRORS, ModelOutputError, JudgeError)
 
 
 @dataclass(frozen=True)
@@ -147,7 +148,7 @@ def run_cases(
             outcomes.append(outcome)
             _send_scores(experiment, item, gate_scores(outcome))
         except _CASE_ERRORS as e:
-            errors.append(CaseError(case.id, f"{type(e).__name__}: {e}"))
+            errors.append(CaseError(case.id, _error_text(e)))
             _send_scores(experiment, item, {"case_error": type(e).__name__})
         except CallLimitExceeded as e:
             _send_scores(experiment, item, {"case_error": type(e).__name__})
@@ -156,6 +157,12 @@ def run_cases(
             if trace_ids is not None and item is not None and item.trace_id is not None:
                 trace_ids[case.id] = item.trace_id
     return outcomes, errors
+
+
+def _error_text(error: Exception) -> str:
+    name = type(error).__name__
+    # The record is public, and the text of a provider error can carry an endpoint or a key.
+    return name if isinstance(error, _PROVIDER_ERRORS) else f"{name}: {error}"
 
 
 def _send_scores(

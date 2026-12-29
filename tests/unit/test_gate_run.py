@@ -1,4 +1,7 @@
+import httpx
+import openai
 import pytest
+from azure.core.exceptions import ServiceRequestError
 
 from adapters.azure.llm_client import CallLimitExceeded, ModelOutputError
 from evals.cases import EvalCase
@@ -255,6 +258,36 @@ def test_a_case_error_exits_2_and_prints_no_fail_lines(full_env, tmp_path, capsy
     assert record["exit_code"] == 2 and record["errors"]
 
 
+_REQUEST = httpx.Request("POST", "https://oai.example.com/openai")
+
+
+@pytest.mark.parametrize(
+    "error",
+    [
+        openai.APIConnectionError(message="no route to oai.example.com", request=_REQUEST),
+        openai.RateLimitError(
+            "quota of oai.example.com", response=httpx.Response(429, request=_REQUEST), body=None
+        ),
+        ServiceRequestError("cannot resolve search.example.com"),
+    ],
+    ids=lambda e: type(e).__name__,
+)
+def test_a_provider_error_is_recorded_and_printed_by_type_only(full_env, tmp_path, capsys, error):
+    assert _run(full_env, tmp_path, llm=FakeLlm(50, chat=[error, error])) == 2
+    text = next(tmp_path.glob("gate-*.json")).read_text()
+    assert [e["message"] for e in json.loads(text)["errors"]] == [type(error).__name__] * 2
+    captured = capsys.readouterr()
+    assert f"error in q01: {type(error).__name__}\n" in captured.out
+    assert "example.com" not in text + captured.out + captured.err
+
+
+def test_our_own_error_texts_stay_in_the_record(full_env, tmp_path):
+    llm = FakeLlm(50, chat=[ModelOutputError("bad")] * 4)
+    assert _run(full_env, tmp_path, llm=llm) == 2
+    record = json.loads(next(tmp_path.glob("gate-*.json")).read_text())
+    assert record["errors"][0]["message"] == "ModelOutputError: invalid_model_output"
+
+
 def test_the_call_limit_exits_2_and_the_record_says_where_it_stopped(full_env, tmp_path):
     assert _run(full_env, tmp_path, llm=FakeLlm(1)) == 2
     record = json.loads(next(tmp_path.glob("gate-*.json")).read_text())
@@ -318,8 +351,6 @@ def test_main_exits_2_when_the_prompt_file_is_empty(tmp_path, capsys):
 # --- --langfuse: the run as an experiment -------------------------------------------------
 
 from types import SimpleNamespace  # noqa: E402
-
-import httpx  # noqa: E402
 
 from core import tracing  # noqa: E402
 from core.tracing import INPUT_MESSAGES, OUTPUT_MESSAGES  # noqa: E402
