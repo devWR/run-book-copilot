@@ -1,6 +1,18 @@
 # The Langfuse dashboard
 
-One dashboard answers two questions: what does an answer cost, and did a change make the answers better or worse. It is built by hand in the Langfuse UI. This page holds the definitions, so it can be rebuilt.
+One dashboard answers two questions: what does an answer cost, and did a change make the answers better or worse. `docs/dashboard.json` builds it. This page explains each widget and is enough to rebuild it by hand.
+
+## Build it
+
+1. In Langfuse, open **Dashboards**, select **New dashboard** and name it `Runbook Copilot`.
+2. Drag `docs/dashboard.json` from a file window onto the open dashboard. Six widgets appear.
+
+Imported on 2026-12-29 into Langfuse Cloud 4.106.0. The file format is internal to Langfuse and can change. If the import fails, build the widgets from the table below.
+
+Two limits of that version shaped the file:
+
+- A fixed daily bucket is rejected, so the bar size follows the date range. Pick a longer range if the "per day" widgets show hours.
+- A widget cannot be grouped by experiment name. "Eval scores" groups by code version, so runs on the same commit share a row. Compare single runs on the experiments page.
 
 ## Rules for every widget
 
@@ -17,9 +29,9 @@ One dashboard answers two questions: what does an answer cost, and did a change 
 | Cost per answer | Observations | sum of total cost / unique trace ids (a formula) | trace name, per day | not `eval` |
 | Answers per day | Observations | unique trace ids | trace name, per day | not `eval` |
 | Latency per answer | Observations | p50 and p95 of latency | observation name | not `eval`; name is `chat_request` or `invoke_agent` |
-| Tokens per day | Observations | sum of input, cached input and output tokens | model, per day | not `eval` |
+| Tokens per day | Observations | sum of input tokens (cached ones included) and of output tokens | model, per day | not `eval` |
 | Errors | Observations | count | observation name | not `eval`; level is error; name is `chat_request` or `invoke_agent` |
-| Eval scores | Numeric scores | average value | experiment name and score name | environment is `eval` |
+| Eval scores | Numeric scores | average value | trace version and score name | environment is `eval` |
 
 The latency and error widgets look at root spans only, so they filter by the root spans' names.
 
