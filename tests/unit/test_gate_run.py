@@ -141,7 +141,7 @@ def test_the_call_limit_stops_the_run_and_keeps_what_was_scored():
 import json  # noqa: E402
 from datetime import UTC, datetime  # noqa: E402
 
-from core.index import IndexStats  # noqa: E402
+from core.index import IndexStats, RerankError  # noqa: E402
 from core.settings import ModelPrice, load_settings  # noqa: E402
 from core.usage import Usage  # noqa: E402
 from evals.gate import execute  # noqa: E402
@@ -910,3 +910,26 @@ def test_priced_answers_and_judges_are_totalled_apart(full_env, tmp_path, capsys
         sum(c["cost"]["billed_usd"] for c in cases)
     )
     assert "cost of the answers: $" in capsys.readouterr().out
+
+
+def test_a_ranker_fallback_is_a_case_error_and_not_a_score(full_env, tmp_path):
+    settings = _settings(full_env, tmp_path)
+    chat = settings.chat_search.model_copy(update={"rerank": True})
+    index = _Index()
+    index.rerank_error = RerankError("HttpResponseError")
+    code = execute(
+        settings.model_copy(update={"chat_search": chat}),
+        full=False,
+        prompt_text="PROMPT",
+        prompt_source="p",
+        index=index,
+        answer_llm=_llm_that_answers(),
+        correctness=lambda c, t: Verdict(reason="r", correct=True),
+        ragas=lambda q, a, ctx: 0.9,
+        deepeval=lambda q, a, ctx: 0.9,
+        out_dir=tmp_path,
+        now=NOW,
+    )
+    record = _record(tmp_path)
+    assert code == 2 and record["outcomes"] == []
+    assert "reranking failed" in record["errors"][0]["message"]

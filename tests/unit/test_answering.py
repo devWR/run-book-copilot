@@ -3,8 +3,9 @@ import logging
 import pytest
 
 from adapters.azure.llm_client import CallLimitExceeded, ModelOutputError
+from core.index import RerankError
 from core.models import Chunk, IndexedChunk
-from core.settings import SearchSettings
+from core.settings import ChatSearchSettings, SearchSettings
 from fakes import FakeIndex, FakeLlm
 from rag.answering import answer_question, load_prompt
 from rag.models import Citation, ModelAnswer
@@ -120,3 +121,27 @@ def test_quote_from_document_context_is_valid(idx_with_context, prompt):
     llm = FakeLlm(max_calls=3, chat=[ModelAnswer(answerable=True, answer="Old.", citations=[cite])])
     r = answer_question("q", llm, idx_with_context, SEARCH, prompt)
     assert r.answer.answerable
+
+
+def test_chat_can_show_fewer_chunks_than_the_agent(idx_two, prompt):
+    llm = FakeLlm(max_calls=3, chat=[GOOD_ANSWER])
+    chat = ChatSearchSettings(top_k=1, rerank=False)
+    r = answer_question("q", llm, idx_two, SEARCH, prompt, chat)
+    assert r.retrieved_chunk_ids == [FIRST_ID] and not r.rerank_failed
+
+
+def test_reranked_chunks_are_shown_in_their_new_order(idx_two, prompt):
+    llm = FakeLlm(max_calls=3, chat=[GOOD_ANSWER])
+    chat = ChatSearchSettings(top_k=2, rerank=True)
+    r = answer_question("q", llm, idx_two, SEARCH, prompt, chat)
+    assert r.retrieved_chunk_ids == [SECOND_ID, FIRST_ID] and not r.rerank_failed
+
+
+def test_a_ranker_failure_falls_back_to_the_normal_search(idx_two, prompt, caplog):
+    idx_two.rerank_error = RerankError("HttpResponseError")
+    llm = FakeLlm(max_calls=3, chat=[GOOD_ANSWER])
+    chat = ChatSearchSettings(top_k=1, rerank=True)
+    r = answer_question("q", llm, idx_two, SEARCH, prompt, chat)
+    # The normal number of chunks, not the smaller one.
+    assert r.retrieved_chunk_ids == [FIRST_ID, SECOND_ID]
+    assert r.rerank_failed and r.answer.answerable

@@ -1,9 +1,10 @@
 import base64
 import json
 from collections.abc import Iterable, Sequence
+from typing import Any
 
 from azure.core.credentials import AzureKeyCredential
-from azure.core.exceptions import HttpResponseError
+from azure.core.exceptions import AzureError, HttpResponseError
 from azure.search.documents import SearchClient
 from azure.search.documents.indexes import SearchIndexClient
 from azure.search.documents.indexes.models import (
@@ -12,19 +13,24 @@ from azure.search.documents.indexes.models import (
     SearchField,
     SearchFieldDataType,
     SearchIndex,
+    SemanticConfiguration,
+    SemanticField,
+    SemanticPrioritizedFields,
+    SemanticSearch,
     SimpleField,
     VectorSearch,
     VectorSearchProfile,
 )
 from azure.search.documents.models import VectorizedQuery
 
-from core.index import IndexStats
+from core.index import IndexStats, RerankError
 from core.models import IndexedChunk, SearchHit, SearchMode
 from core.settings import SearchSettings
 from core.tracing import span
 
 _PROFILE = "hnsw-default"
 _ALGORITHM = "hnsw"
+_SEMANTIC = "semantic-default"
 _BATCH = 500
 
 
@@ -75,6 +81,21 @@ class AzureVectorIndex:
                     VectorSearchProfile(name=_PROFILE, algorithm_configuration_name=_ALGORITHM)
                 ],
             ),
+            # Costs nothing until a query asks for it.
+            semantic_search=SemanticSearch(
+                configurations=[
+                    SemanticConfiguration(
+                        name=_SEMANTIC,
+                        prioritized_fields=SemanticPrioritizedFields(
+                            title_field=SemanticField(field_name="heading_path"),
+                            content_fields=[
+                                SemanticField(field_name="content"),
+                                SemanticField(field_name="context"),
+                            ],
+                        ),
+                    )
+                ]
+            ),
         )
 
     def drop_index(self) -> None:
@@ -118,6 +139,24 @@ class AzureVectorIndex:
         return {r["chunk_id"] for r in results}
 
     def search(self, text: str, vector: list[float], k: int, mode: SearchMode) -> list[SearchHit]:
+        return self._search(text, vector, k, mode, {})
+
+    def search_reranked(self, text: str, vector: list[float], k: int) -> list[SearchHit]:
+        options = {
+            "query_type": "semantic",
+            "semantic_configuration_name": _SEMANTIC,
+            # The default returns results in the old order when the ranker fails, without an error.
+            "semantic_error_mode": "fail",
+        }
+        try:
+            return self._search(text, vector, k, "hybrid", options)
+        except AzureError as e:
+            # Only the type: the message can hold the endpoint.
+            raise RerankError(type(e).__name__) from e
+
+    def _search(
+        self, text: str, vector: list[float], k: int, mode: SearchMode, options: dict[str, Any]
+    ) -> list[SearchHit]:
         # Hybrid fuses ranks, so the vector side needs more candidates than the results returned.
         neighbours = self._vector_candidates if mode == "hybrid" else k
         attributes = {
@@ -125,6 +164,7 @@ class AzureVectorIndex:
             "gen_ai.retrieval.query.text": text,
             "copilot.search.mode": mode,
             "copilot.search.top_k": k,
+            "copilot.search.rerank": bool(options),
         }
         # The results are lazy, so the span stays open until they are all read.
         with span("search runbooks", "retriever", attributes) as current:
@@ -136,6 +176,7 @@ class AzureVectorIndex:
                 vector_queries=[vector_query],
                 top=k,
                 select=["chunk_id", "document_id", "heading_path", "content", "context"],
+                **options,
             )
             hits = [
                 SearchHit(

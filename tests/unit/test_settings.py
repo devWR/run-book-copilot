@@ -91,3 +91,17 @@ def test_the_judge_limit_must_cover_both_groups(tmp_path, full_env):
     bad = _variant(tmp_path, "judge_max_calls = 25", "judge_max_calls = 19")
     with pytest.raises(SettingsError, match="flagged_max \\+ random_size"):
         load_settings(bad, full_env)
+
+
+def test_reranking_needs_hybrid_search(tmp_path, full_env):
+    text = TOML.read_text(encoding="utf-8").replace('mode = "hybrid"', 'mode = "vector"')
+    path = tmp_path / "settings.toml"
+    path.write_text(text.replace("rerank = false", "rerank = true"), encoding="utf-8")
+    with pytest.raises(SettingsError, match="rerank needs"):
+        load_settings(path, env=full_env)
+
+
+def test_chat_may_not_show_more_chunks_than_the_fallback(tmp_path, full_env):
+    path = _variant(tmp_path, "top_k = 5\nrerank", "top_k = 6\nrerank")
+    with pytest.raises(SettingsError, match=r"chat_search\.top_k"):
+        load_settings(path, env=full_env)

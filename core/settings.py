@@ -60,6 +60,13 @@ class SearchSettings(_Strict):
         return self
 
 
+class ChatSearchSettings(_Strict):
+    """What `/chat` shows the model. The agent's runbook tool uses `[search]` alone."""
+
+    top_k: int = Field(ge=1, le=50)
+    rerank: bool
+
+
 class ChunkingSettings(_Strict):
     max_chars: int = Field(gt=0)
     overlap_chars: int = Field(ge=0)
@@ -189,6 +196,7 @@ class McpServerSettings(_Strict):
 class Settings(_Strict):
     azure_openai: AzureOpenAISettings
     search: SearchSettings
+    chat_search: ChatSearchSettings
     chunking: ChunkingSettings
     limits: LimitSettings
     ingestion: IngestionSettings
@@ -199,6 +207,14 @@ class Settings(_Strict):
     pricing: PricingSettings
     agent: AgentSettings
     mcp_servers: tuple[McpServerSettings, ...] = ()
+
+    @model_validator(mode="after")
+    def _chat_search_fits(self) -> "Settings":
+        if self.chat_search.rerank and self.search.mode != "hybrid":
+            raise ValueError("chat_search.rerank needs search.mode = hybrid")
+        if self.chat_search.top_k > self.search.top_k:
+            raise ValueError("chat_search.top_k must not be above search.top_k")
+        return self
 
     @field_validator("mcp_servers")
     @classmethod
