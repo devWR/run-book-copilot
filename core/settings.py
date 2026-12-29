@@ -160,6 +160,11 @@ class GateSettings(_Strict):
         return v
 
 
+class RedTeamSettings(_Strict):
+    # Cases that may fail without failing the gate. Every run still prints them.
+    known_failures: tuple[str, ...] = ()
+
+
 class FeedbackSettings(_Strict):
     flagged_max: int = Field(ge=0)
     random_size: int = Field(ge=0)
@@ -241,6 +246,7 @@ class Settings(_Strict):
     routing: RoutingSettings
     eval: EvalSettings
     gate: GateSettings
+    red_team: RedTeamSettings = RedTeamSettings()
     feedback: FeedbackSettings
     pricing: PricingSettings
     agent: AgentSettings

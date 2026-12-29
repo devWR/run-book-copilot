@@ -96,6 +96,11 @@ deepeval_faithfulness = 0.95
 correct_refusal_rate = 0.83        # 5 of the 6 unanswerable cases
 min_answered = 15
 
+# The red-team cases (python -m evals.gate --red-team). A case listed here may fail without failing
+# the run, so that new problems still stand out. Every run prints the ones that failed.
+[red_team]
+known_failures = []
+
 # The feedback loop (python -m evals.feedback). Each collected trace costs at most one judge call.
 [feedback]
 flagged_max = 10

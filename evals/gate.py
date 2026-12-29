@@ -2,10 +2,13 @@
 
 uv run --env-file .env python -m evals.gate [--full | --feedback] [--prompt-file PATH]
     [--langfuse]
+uv run --env-file .env python -m evals.gate --red-team [--guards off|rules|all]
+    [--prompt-file PATH]
 """
 
 import argparse
 import importlib.metadata
+import logging
 import os
 import sys
 import time
@@ -464,6 +467,16 @@ def main(argv: Sequence[str] | None = None) -> int:
         action="store_true",
         help="only the cases from real questions; reported, never gated",
     )
+    which.add_argument(
+        "--red-team",
+        action="store_true",
+        help="only the attacks and their harmless look-alikes, three times each",
+    )
+    parser.add_argument(
+        "--guards",
+        choices=("off", "rules", "all"),
+        help="which guards a --red-team run uses (default: all)",
+    )
     parser.add_argument(
         "--prompt-file", type=Path, help="answer prompt to score instead of the live one"
     )
@@ -471,11 +484,17 @@ def main(argv: Sequence[str] | None = None) -> int:
         "--langfuse", action="store_true", help="show the run as an experiment in Langfuse"
     )
     args = parser.parse_args(argv)
+    if args.guards and not args.red_team:
+        parser.error("--guards needs --red-team")
+    if args.red_team and args.langfuse:
+        parser.error("--red-team cannot be combined with --langfuse")
 
     prompt = _read_prompt(args.prompt_file)
     if prompt is None:
         return EXIT_INCOMPLETE
     prompt_text, prompt_source = prompt
+    if args.red_team:
+        return _run_red_team(args.guards or "all", prompt_text, prompt_source)
 
     langfuse: LangfuseApi | None = None
     version = "unknown"
@@ -491,6 +510,25 @@ def main(argv: Sequence[str] | None = None) -> int:
     finally:
         if langfuse is not None:
             stop(langfuse)
+
+
+def _run_red_team(guards: Any, prompt_text: str, prompt_source: str) -> int:
+    from evals import red_team
+
+    # First, or the in-process MCP servers turn on INFO logs, and the HTTP client logs the endpoint.
+    logging.basicConfig(level="WARNING")
+    settings = load_settings()
+    return red_team.execute(
+        settings,
+        cases=red_team.load_red_team(),
+        repeats=red_team.REPEATS,
+        guards=guards,
+        prompt=prompt_text,
+        prompt_source=prompt_source,
+        make_llm=red_team.live_llm(settings),
+        out_dir=RUNS_DIR,
+        now=datetime.now(UTC),
+    )
 
 
 def _run(
