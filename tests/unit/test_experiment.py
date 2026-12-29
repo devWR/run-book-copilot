@@ -24,6 +24,8 @@ from evals.experiment import (
 from evals.gate_scoring import CaseOutcome, summarize
 from evals.langfuse_api import LangfuseApi
 
+pytestmark = pytest.mark.usefixtures("waits")
+
 KEY = "Basic c2VjcmV0LWtleQ=="
 ENV = {
     "OTEL_EXPORTER_OTLP_TRACES_ENDPOINT": "https://cloud.example.com/api/public/otel/v1/traces",
@@ -317,16 +319,16 @@ def test_a_score_id_changes_with_the_repeat_the_name_and_the_experiment():
 
 
 @pytest.mark.parametrize("missing", ["trace_id", "observation_id"])
-def test_score_without_a_trace_or_root_span_sends_nothing(missing):
+def test_score_without_a_trace_or_root_span_sends_nothing_and_is_incomplete(missing):
     exp, server = opened()
     item = traced(exp)
     setattr(item, missing, None)
     exp.score(item, {"hit": 1.0})
-    assert exp.finish() is True
+    assert exp.finish() is False
     assert server.requests == []
 
 
-def test_a_failed_request_is_sent_once_more_by_finish():
+def test_a_failed_request_is_sent_again_by_finish():
     exp, server = opened(httpx.Response(500), OK)
     exp.score(traced(exp), {"hit": 1.0})
     assert len(server.requests) == 1
@@ -335,11 +337,42 @@ def test_a_failed_request_is_sent_once_more_by_finish():
     assert server.score_bodies()[0] == server.score_bodies()[1]
 
 
-def test_finish_gives_up_on_a_request_that_fails_again():
+def test_finish_waits_and_retries_after_a_short_failure(waits):
+    exp, server = opened(httpx.Response(500), httpx.Response(429), httpx.Response(502), OK)
+    exp.score(traced(exp), {"hit": 1.0})
+    assert exp.finish() is True
+    assert len(server.requests) == 4
+    assert waits == [1.0, 4.0]
+
+
+def test_finish_gives_up_on_a_request_after_three_tries(capsys):
     exp, server = opened(httpx.Response(500))
     exp.score(traced(exp), {"hit": 1.0})
+    server.requests.clear()
     assert exp.finish() is False
-    assert len(server.requests) == 2
+    assert len(server.requests) == 3
+    assert "1 scores were not sent" in capsys.readouterr().err
+
+
+def test_an_interrupt_while_waiting_to_retry_keeps_the_scores(monkeypatch):
+    def interrupted(seconds):
+        raise KeyboardInterrupt
+
+    exp, server = opened(httpx.Response(500), httpx.Response(500), OK)
+    exp.score(traced(exp), {"hit": 1.0})
+    monkeypatch.setattr(experiment, "_sleep", interrupted)
+    with pytest.raises(KeyboardInterrupt):
+        exp.finish()
+    server.requests.clear()
+    assert exp.finish() is True
+    assert len(server.score_bodies()[0]) == 1
+
+
+def test_a_run_marked_incomplete_stays_incomplete():
+    exp, _ = opened()
+    exp.score(traced(exp), {"hit": 1.0})
+    exp.mark_incomplete("case c2 has no trace")
+    assert exp.finish() is False
 
 
 def test_a_partly_rejected_batch_is_not_sent_again_and_is_incomplete():
@@ -401,6 +434,7 @@ def test_a_success_between_failures_resets_the_count():
 def test_finish_stops_at_its_deadline_when_every_request_times_out(monkeypatch, capsys):
     clock = FakeClock()
     monkeypatch.setattr(experiment, "_clock", clock)
+    monkeypatch.setattr(experiment, "_sleep", lambda s: setattr(clock, "now", clock.now + s))
     timeouts = []
 
     def slow(request):
@@ -412,8 +446,9 @@ def test_finish_stops_at_its_deadline_when_every_request_times_out(monkeypatch, 
         exp.score(traced(exp, repeat=index), {"hit": 1.0})
     sent_while_scoring = len(timeouts)
     assert exp.finish(retry_s=12.0) is False
-    assert timeouts[sent_while_scoring:] == [5.0, 5.0, 2.0]
-    assert "101 scores were not sent in time" in capsys.readouterr().err
+    # 5 s, a wait of 1 s, 5 s, and a wait cut to the last second.
+    assert timeouts[sent_while_scoring:] == [5.0, 5.0]
+    assert "401 scores were not sent in time" in capsys.readouterr().err
 
 
 def test_a_span_flush_that_times_out_makes_the_run_incomplete(monkeypatch):

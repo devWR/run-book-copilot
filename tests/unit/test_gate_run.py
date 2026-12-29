@@ -10,6 +10,8 @@ from evals.gate_judges import JudgeError
 from evals.judge import Verdict
 from rag.models import CheckedAnswer, Citation
 
+pytestmark = pytest.mark.usefixtures("waits")
+
 
 def case(case_id: str = "q1", kind: str = "easy") -> EvalCase:
     answerable = kind != "unanswerable"

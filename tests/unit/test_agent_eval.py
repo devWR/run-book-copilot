@@ -18,6 +18,8 @@ from evals.judge import Verdict
 from evals.langfuse_api import LangfuseApi
 from rag.models import CheckedAnswer, Citation
 
+pytestmark = pytest.mark.usefixtures("waits")
+
 FAULTS = {f.switch: f for f in load_faults()}
 NOW = datetime(2026, 12, 29, 10, 0, 0, tzinfo=UTC)
 
@@ -467,6 +469,26 @@ def test_an_unsettled_fault_has_no_trace_id_and_sends_no_score(spans):
     records = Env(settled=False).run(cases, repeats=2, experiment=exp)
     assert [r.trace_id for r in records] == [None, None]
     assert not server.requests
+    assert exp.finish() is False
+
+
+def test_a_fault_that_cannot_be_set_again_makes_the_experiment_incomplete(spans):
+    cases = cases_for("slow_query", per=1)
+    exp, server = open_experiment(cases)
+    env = Env(run_one=traced_answer)
+    set_fault, calls = env.set_fault, []
+
+    def flaky(service, name):
+        calls.append(name)
+        if len(calls) == 2:
+            raise TimeoutError
+        set_fault(service, name)
+
+    env.set_fault = flaky
+    records = env.run(cases, repeats=2, experiment=exp)
+    assert [r.error for r in records] == ["TimeoutError", None]
+    assert len(server.scores()) == 4
+    assert exp.finish() is False
 
 
 def test_judge_calls_make_no_spans(spans):
@@ -522,7 +544,7 @@ def test_a_failed_write_keeps_the_first_record_and_leaves_no_temporary_file(tmp_
 class Main:
     """Runs `main` with the stack, the settings and the model replaced."""
 
-    def __init__(self, monkeypatch, tmp_path, langfuse=None, quiet=True):
+    def __init__(self, monkeypatch, tmp_path, langfuse=None, quiet=True, servers=()):
         import agent.run
         import core.settings
         import demo_system.stack as stack_module
@@ -540,6 +562,7 @@ class Main:
             eval=types.SimpleNamespace(judge_deployment="j", agent_judge_max_calls=5),
             ingestion=types.SimpleNamespace(corpus_dir=tmp_path),
             agent=types.SimpleNamespace(model_dump=dict),
+            mcp_servers=servers,
         )
 
         class Stack:
@@ -622,7 +645,7 @@ def test_without_the_flag_run_question_gets_the_unchanged_environment(main_run, 
 
 
 def test_with_the_flag_run_question_gets_the_eval_environment_and_os_environ_is_untouched(
-    main_run, monkeypatch, capsys
+    main_run, spans, monkeypatch, capsys
 ):
     monkeypatch.setenv("DEPLOYMENT_ENVIRONMENT", "dev")
     run = main_run(langfuse=Langfuse())
@@ -660,6 +683,39 @@ def test_a_stack_that_is_not_quiet_returns_1_and_closes_the_api(main_run):
     run = main_run(langfuse=Langfuse(), quiet=False)
     assert run("--langfuse") == 1
     assert run.closed == 1 and not run.run_envs
+
+
+def test_an_interrupted_eval_is_recorded_as_incomplete(main_run, monkeypatch):
+    import agent.run
+
+    async def interrupted(question, settings, **kwargs):
+        with question_span("invoke_agent", "agent", question):
+            raise KeyboardInterrupt
+
+    run = main_run(langfuse=Langfuse())
+    monkeypatch.setattr(agent.run, "run_question", interrupted)
+    with pytest.raises(KeyboardInterrupt):
+        run("--langfuse")
+    assert run.record()["experiment_complete"] is False
+
+
+SERVERS = (
+    types.SimpleNamespace(name="telemetry", transport="http"),
+    types.SimpleNamespace(name="runbook_search", transport="stdio"),
+)
+
+
+def test_a_server_over_http_exits_2_before_the_stack_is_touched(main_run, capsys):
+    run = main_run(langfuse=Langfuse(), servers=SERVERS)
+    assert run("--langfuse") == 2
+    assert "telemetry" in capsys.readouterr().err
+    assert run.stack is None and not run.run_envs
+
+
+@pytest.mark.parametrize("argv", [(), ("--langfuse", "--baseline")])
+def test_a_server_over_http_is_fine_when_unused_or_without_the_flag(main_run, argv):
+    run = main_run(langfuse=Langfuse(), servers=SERVERS)
+    assert run(*argv) == 0
 
 
 def test_the_record_is_on_disk_as_incomplete_if_finish_is_interrupted(main_run, monkeypatch):

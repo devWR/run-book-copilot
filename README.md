@@ -183,7 +183,8 @@ Add `--langfuse` to `evals.gate` or `evals.agent_eval` to send the run as an exp
 
 - Traces get the environment `eval`, so they stay out of the cost dashboard.
 - Missing variables or a rejected key stop the command with exit code 2 before any model call.
-- After that, a Langfuse failure never changes a score or an exit code. The output and the run record say when the experiment is incomplete.
+- `evals.agent_eval --langfuse` needs its MCP servers over stdio. A server over HTTP reports its own environment, so its spans would count as real traffic.
+- After that, a Langfuse failure never changes a score or an exit code. The output and the run record say when the experiment is incomplete: a case without a trace, lost scores or spans, or a run stopped early. Spans that an MCP server itself fails to send are not noticed.
 - The run record in `evals/runs/` stays the official result. It holds the experiment name and the trace ids.
 
 `docs/dashboard.json` is a dashboard with cost per answer and eval scores that you can import. `docs/dashboard.md` has the steps and explains each widget.

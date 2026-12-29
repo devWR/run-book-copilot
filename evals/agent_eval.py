@@ -196,6 +196,8 @@ def run_eval(
                 settled = settle(fault)
             except Exception as exc:
                 setup_error = f"setup: {type(exc).__name__}"
+            if experiment is not None and not settled:
+                experiment.mark_incomplete(f"{switch} did not settle, so its cases have no trace")
             for case in group:
                 for repeat in range(repeats):
                     if not settled:
@@ -225,8 +227,11 @@ def run_eval(
                         record.trace_id = item.trace_id
                     records.append(record)
                     # The record is kept first: an interrupt while sending must not lose it.
-                    if experiment is not None and item is not None:
-                        experiment.score(item, agent_scores(record))
+                    if experiment is not None:
+                        if item is None:
+                            experiment.mark_incomplete(f"{case.id} did not run, so it has no trace")
+                        else:
+                            experiment.score(item, agent_scores(record))
         finally:
             problems = _clear(fault, stack, set_load, clear_wait)
         if problems:
@@ -369,6 +374,19 @@ def _run(
         print(f"experiment: {experiment.name}")
 
     settings = load_settings()
+    servers = ["runbook_search"] if args.baseline else None
+    over_http = [
+        s.name
+        for s in settings.mcp_servers
+        if s.transport == "http" and (servers is None or s.name in servers)
+    ]
+    if experiment is not None and over_http:
+        # Their spans would carry their own environment and count as real traffic.
+        print(
+            f"agent eval not run: --langfuse needs MCP servers over stdio, not {over_http}",
+            file=sys.stderr,
+        )
+        return 2
     faults_by_switch = {f.switch: f for f in faults}
     stack = StackClient(StackUrls.from_env(os.environ), token)
     oai = settings.azure_openai
@@ -381,7 +399,6 @@ def _run(
         temperature=0.0,
     )
     judge_prompt = load_agent_judge_prompt()
-    servers = ["runbook_search"] if args.baseline else None
 
     def settle(fault: Fault) -> bool:
         return wait_for(
@@ -432,6 +449,10 @@ def _run(
     except EvalCleanupError as exc:
         print(str(exc), file=sys.stderr)
         code = 1
+    except BaseException:
+        if experiment is not None:
+            experiment.mark_incomplete("the run was stopped early")
+        raise
     finally:
         try:
             stack.close()

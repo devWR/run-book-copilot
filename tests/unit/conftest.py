@@ -25,6 +25,14 @@ def no_tracing_variables(monkeypatch: pytest.MonkeyPatch) -> None:
 
 
 @pytest.fixture
+def waits(monkeypatch: pytest.MonkeyPatch) -> list[float]:
+    """The waits between score retries, recorded and not waited for."""
+    seconds: list[float] = []
+    monkeypatch.setattr("evals.experiment._sleep", seconds.append)
+    return seconds
+
+
+@pytest.fixture
 def full_env() -> dict[str, str]:
     return {
         "AZURE_OPENAI_ENDPOINT": "https://oai.example.com",
