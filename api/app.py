@@ -126,8 +126,9 @@ def chat(
         ) from None
     # AzureError also covers connection failures, which are not HttpResponseError.
     # ModelOutputError here can only come from embedding; answer parsing is retried.
-    except (openai.APIError, AzureError, ModelOutputError):
-        logging.getLogger(__name__).exception("upstream call failed")
+    except (openai.APIError, AzureError, ModelOutputError) as exc:
+        # The message can hold the endpoint and request details.
+        logging.getLogger(__name__).error("upstream call failed: %s", type(exc).__name__)
         raise HTTPException(
             status_code=503, detail="An upstream service failed. Try again later."
         ) from None

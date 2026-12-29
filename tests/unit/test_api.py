@@ -130,6 +130,17 @@ def test_upstream_failure_maps_to_503(full_env):
     assert r.json()["detail"] == "An upstream service failed. Try again later."
 
 
+def test_upstream_failure_logs_only_the_type(full_env, caplog):
+    try:
+        _client_with(FakeLlm(3), _UnreachableIndex(), full_env).post(
+            "/chat", json={"question": "q"}
+        )
+    finally:
+        app.dependency_overrides = {}
+    assert "ServiceRequestError" in caplog.text
+    assert "name resolution failed" not in caplog.text
+
+
 class _UnreachableIndex(FakeIndex):
     def search(self, *args, **kwargs):
         raise ServiceRequestError("name resolution failed")
