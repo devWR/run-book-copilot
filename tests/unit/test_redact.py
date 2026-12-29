@@ -166,6 +166,29 @@ _PEM = "-----BEGIN " + "PRIVATE KEY-----\n" + _KEY_BODY + "-----END " + "PRIVATE
         ('password="${PW:-hunter22}"', f'password="{SECRET}"'),
         ("postgres://u:${PW:-hunter22}@h/v", f"postgres://u:{SECRET}@h/v"),
         ("password=(abc1234", f"password={SECRET}"),
+        # A separator or a closing bracket can be part of the password.
+        ("password=abc,def123xyz", f"password={SECRET}"),
+        ("password=ab&cdefgh12", f"password={SECRET}"),
+        ("password=Tr0ub;adour99", f"password={SECRET}"),
+        ("password=Tr0ub;adour99 host=db", f"password={SECRET} host=db"),
+        ("password=ab;cd99 user=app", f"password={SECRET} user=app"),
+        ("password=abc)def99", f"password={SECRET}"),
+        ("password=ab,cd12==", f"password={SECRET}"),
+        ("password=,abc9def", f"password={SECRET}"),
+        ("password=null,hunter22", f"password={SECRET}"),
+        ("password=null)hunter22", f"password={SECRET}"),
+        ("password=ab,cd99.", f"password={SECRET}."),
+        ("password=abc123,user=app", f"password={SECRET},user=app"),
+        ("password=abc123&user=app", f"password={SECRET}&user=app"),
+        ("password=abc123;host=db", f"password={SECRET};host=db"),
+        ("password=ab,cd99,user=app", f"password={SECRET},user=app"),
+        ("password=ab,cd99&api_key=ef;gh88,a=1", f"password={SECRET}&api_key={SECRET},a=1"),
+        ("Password=ab;cd99;User Id=app", f"Password={SECRET};User Id=app"),
+        ("password=abc123;", f"password={SECRET};"),
+        ("f(password=ab,cd99).run()", f"f(password={SECRET}).run()"),
+        ("Login{user=app, password=ab,cd99}, next", f"Login{{user=app, password={SECRET}}}, next"),
+        ('{"m":"password=ab,cd99","n":1}', f'{{"m":"password={SECRET}","n":1}}'),
+        ('{\\"m\\":\\"password=ab,cd99\\"}', f'{{\\"m\\":\\"password={SECRET}\\"}}'),
         # Dots or a bracket alone do not make a value a piece of code.
         ("password=my.secret.pass", f"password={SECRET}"),
         ("access_token=abc.def.ghi", f"access_token={SECRET}"),
@@ -175,6 +198,8 @@ _PEM = "-----BEGIN " + "PRIVATE KEY-----\n" + _KEY_BODY + "-----END " + "PRIVATE
         ("password=Abc( host=db", f"password={SECRET} host=db"),
         ("password=Abc[\nnext]", f"password={SECRET}\nnext]"),
         ("connect(password=Abc(, user=x)", f"connect(password={SECRET}, user=x)"),
+        ("password=Abc(\n    at f(x)", f"password={SECRET}\n    at f(x)"),
+        ("password=Abc()def99", f"password={SECRET}"),
         ("password=abc(defg, x", f"password={SECRET}, x"),
         *[(f"x {value} y", f"x {SECRET} y") for value in _PARTS.values()],
     ],
@@ -224,7 +249,15 @@ def test_secrets_are_removed(text, expected):
         'password=os.getenv("X", "")',
         'password=os.getenv( "X" )',
         "password=load()",
+        'api_key = get_from_env(\n    values, "api_key"\n)',
         "password=vault.orders.main",
+        "password=,user=app",
+        "https://x.example/a?password=&confirm=",
+        "connect(password=password,user=user)",
+        "f(password=None,timeout=5)",
+        "PASSWORD=$PW;python3 run.py",
+        "PASSWORD=$PW;psql -h db",
+        "UPDATE users SET password=?,name=?",
         "password=request.db_password",
         "password=app.state.pw",
         "postgres://u:{password}@{host}/v",
@@ -356,7 +389,8 @@ def test_rules_are_idempotent(rule):
     text = (
         f"password=EXAMPLE-not-real-1 Bearer EXAMPLE-not-real-1 {_JWT} {_PEM} "
         '"api_key": "abc" postgresql://a:EXAMPLE1@db.internal:5432/x 10.0.4.7:5432 '
-        "orders.shop.svc.cluster.local AccountKey=ZmFrZQ== token: from Key Vault"
+        "orders.shop.svc.cluster.local AccountKey=ZmFrZQ== token: from Key Vault "
+        "password=ab,cd99,user=app password=ab,cd99] password=x;y9z"
     )
     once = rule(text)
     assert rule(once) == once
@@ -398,13 +432,28 @@ def test_rules_finish_fast_on_hostile_text():
         "password=a()",
         "password=a(b,",
         "password=a[",
+        "password=a,",
+        "password=a;b",
+        "password=null,",
+        "password=null)",
+        "password=abcd)",
+        "password=abcd,user",
+        "password=[removed secret]",
+        "password=,",
+        "password=a,b=",
+        "password=)a",
+        "password=&.",
+        "password=$a)",
     ]
+    # One value with many parts, which no second name interrupts.
+    unit += [f"password={part * 200_000}"[:200_000] for part in (",", ",a", ")", ")a", "&a.", "a ")]
+
     for chunk in unit:
         text = (chunk * (200_000 // len(chunk) + 1))[:200_000]
         started = time.perf_counter()
         redact_secrets(text)
         redact_hosts(text, SUFFIXES)
-        assert time.perf_counter() - started < 1.0, chunk
+        assert time.perf_counter() - started < 1.0, chunk[:40]
 
 
 @pytest.mark.parametrize("end", ["x", "", ",", " , x", "}"])

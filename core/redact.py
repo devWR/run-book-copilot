@@ -80,8 +80,23 @@ _NAMED_VALUE = re.compile(
     r"|\"(?P<dq>[^\"\n]+)\""
     r"|'(?P<sq>[^'\n]+)'"
     r"|`(?P<bt>[^`\s]+)`"
-    r"|(?P<raw>[^\s,;\"'`&)}\]]+))"
+    r"|(?P<raw>[^\s,;\"'`&)}\]]+)"
+    r"|(?P<lead>(?=[,;&)}\]])))"
 )
+# The names with a space that a connection string has.
+_SPACED_FIELDS = (
+    r"user id|data source|initial catalog|integrated security|persist security info"
+    r"|(?:connect|connection|command) timeout|application name|(?:max|min) pool size"
+    r"|multiple active result sets|trust server certificate|ssl mode"
+)
+# Where the value of "password=" ends. A separator belongs to the password unless a new field
+# follows it, and a closing bracket unless the text around the value goes on after it.
+_VALUE_END = re.compile(
+    r"\\?[\"'`]|\s"
+    rf"|[,;&](?=[ \t]{{0,3}}(?:[A-Za-z_][\w.-]{{0,60}}|(?i:{_SPACED_FIELDS}))[ \t]{{0,3}}=[^\s=])"
+    r"|[)}\]](?=[\s\"'`.,:;&|)}\]\\<]|\Z)"
+)
+_MARK_TAIL = SECRET_MARK[SECRET_MARK.index(" ") :]
 _QUOTES = (("edq", '\\"'), ("dq", '"'), ("sq", "'"), ("bt", "`"))
 _NOT_A_VALUE = {"null", "none", "nil", "true", "false"}
 # Words that stand for "no value yet" after "password:" in a schema or a table.
@@ -116,10 +131,11 @@ _ENDS_IN_SECRET_NAME = re.compile(rf"(?i:{_STRONG_NAMES}|token|secret)\Z")
 # A raw value stops at a quote, a comma and a closing bracket, so a call such as get_secret(name)
 # is checked in the text.
 _CALL_OR_INDEX = re.compile(
-    r"[A-Za-z_][A-Za-z_.]*[(\[](?=[ \t]*(?:\\?[\"'`]|[)\]]))"
+    r"[A-Za-z_][A-Za-z_.]*[(\[](?=[ \t]*(?:\\?[\"'`]|[)\]]|\r?\n[ \t]))"
     r"|[A-Za-z_][\w.]*(?:\([A-Za-z_][A-Za-z_.]*(?=[),])|\[[A-Za-z_][A-Za-z_.]*(?=\]))"
 )
 _BRACKET = re.compile(r"[()\[\]\n]")
+_GOES_ON = re.compile(r"[\w@#$%^!~]")
 # Far enough for the arguments of a call, and short enough to keep a long line linear.
 _CALL_WINDOW = 200
 _AT_LINE_END = re.compile(r"\}*[ \t]*(?:,[ \t]*)?(?:#|\r|\n|$)")
@@ -181,22 +197,27 @@ def _is_reference(value: str) -> bool:
 
 
 def _is_call(text: str, start: int, end: int) -> bool:
-    """Whether text[start:end] is a word and an open bracket that is closed on the same line."""
+    """Whether text[start:end] is a word and an open bracket that is closed further on.
+
+    On the same line, unless the arguments start on an indented line of their own."""
     call = _CALL_OR_INDEX.match(text, start)
     if not call or call.end() != end:
         return False
+    several_lines = text[end : end + 20].lstrip(" \t\r").startswith("\n")
     depth = 0
     for bracket in _BRACKET.finditer(text, start, end + _CALL_WINDOW):
         if bracket[0] == "\n":
+            if several_lines:
+                continue
             return False
         depth += 1 if bracket[0] in "([" else -1
         if depth == 0:
-            return True
+            return not _GOES_ON.match(text, bracket.end())
     return False
 
 
 def _keeps_plain_value(match: re.Match[str], value: str, weak: bool) -> bool:
-    if len(value) < 4 or _is_placeholder(value) or _is_secret_name(value):
+    if _is_placeholder(value) or _is_secret_name(value):
         return True
     start = match.start("raw")
     if _is_reference(value) or _is_call(match.string, start, start + len(value)):
@@ -222,19 +243,71 @@ def _keeps_quoted_value(match: re.Match[str], group: str, value: str, weak: bool
     return group == "dq" and weak and _in_label_selector(match, value)
 
 
-def _named_value(match: re.Match[str]) -> str:
+def _value_end(text: str, start: int, limit: int) -> int:
+    position = start
+    while end := _VALUE_END.search(text, position, limit):
+        at = end.start()
+        # An earlier rule may have put our mark, which has a space, inside the value.
+        if not (text.startswith(_MARK_TAIL, at) and text.endswith("[removed", start, at)):
+            return at
+        position = at + len(_MARK_TAIL)
+    return limit
+
+
+def _whole_value(match: re.Match[str]) -> tuple[str, int]:
+    """What stands for "password=..." without quotes, and where it ends."""
+    text, start = match.string, match.start("post") + len(match["post"])
+    first = (match["raw"] or "").rstrip(".:")
+    if first and _keeps_plain_value(match, first, weak=False):
+        # "$PW;python3" is a shell line, but in "null,hunter22" the word is a part of a password.
+        # The window keeps a line with many such names linear.
+        end = _value_end(text, match.end(), min(len(text), match.end() + _CALL_WINDOW))
+        rest = text[match.end() : end]
+        code = (
+            _PLACEHOLDER_SHAPES.fullmatch(first)
+            or first.startswith("$")
+            or _is_call(text, start, start + len(first))
+        )
+        if code or not _has_digit(rest):
+            return match[0], match.end()
+    value = text[start : _value_end(text, start, len(text))].rstrip(".:,;&")
+    if len(value) < 4:
+        return match[0], match.end()
+    end = start + len(value)
+    if match["lead"] is not None and not _has_digit(value):
+        # An empty value and the text behind it. That text is skipped, so that a line with many
+        # such names is read once.
+        return text[match.start() : end], end
+    return match["head"] + SECRET_MARK, end
+
+
+def _named_value(match: re.Match[str]) -> tuple[str, int]:
+    """The text to put in the place of the match, and the position in the input behind it."""
     weak = match["name"].lower() in _WEAK_NAMES
     for group, quote in _QUOTES:
         value = match[group]
         if value is not None:
             if _keeps_quoted_value(match, group, value, weak):
-                return match[0]
-            return f"{match['head']}{quote}{SECRET_MARK}{quote}"
-    raw = match["raw"]
+                return match[0], match.end()
+            return f"{match['head']}{quote}{SECRET_MARK}{quote}", match.end()
+    if match["sep"] == "=" and not weak:
+        return _whole_value(match)
+    raw = match["raw"] or ""
     value = raw.rstrip(".:")
-    if _keeps_plain_value(match, value, weak):
-        return match[0]
-    return f"{match['head']}{SECRET_MARK}{raw[len(value) :]}"
+    if len(value) < 4 or _keeps_plain_value(match, value, weak):
+        return match[0], match.end()
+    return f"{match['head']}{SECRET_MARK}{raw[len(value) :]}", match.end()
+
+
+def _redact_named_values(text: str) -> str:
+    # Not re.sub: where a value ends depends on what follows it, so the search goes on from there.
+    out: list[str] = []
+    done = 0
+    while match := _NAMED_VALUE.search(text, done):
+        shown, end = _named_value(match)
+        out += [text[done : match.start()], shown]
+        done = end
+    return "".join([*out, text[done:]])
 
 
 def _url_password(match: re.Match[str]) -> str:
@@ -250,7 +323,7 @@ def redact_secrets(text: str) -> str:
     text = _BASIC_AUTH.sub(_basic_auth, text)
     text = _URL_PASSWORD.sub(_url_password, text)
     text = _TOKEN_PREFIXES.sub(SECRET_MARK, text)
-    return _NAMED_VALUE.sub(_named_value, text)
+    return _redact_named_values(text)
 
 
 def opens_private_key(text: str) -> bool:
