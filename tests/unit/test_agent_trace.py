@@ -334,17 +334,32 @@ def test_unknown_tool_has_no_server(settings, monkeypatch, spans):
     assert "copilot.tool.server" not in span.attributes
 
 
-def test_repeated_calls_get_a_skipped_span_and_calls_after_the_end_get_none(
-    settings, monkeypatch, spans
-):
+def test_repeated_calls_and_calls_after_the_end_get_a_skipped_span(settings, monkeypatch, spans):
     use_box(monkeypatch, Box())
     replies = [tool_reply(metric()), tool_reply(metric()), tool_reply(metric(), runbook())]
-    ask(settings, FakeLlm(8, [*replies, answer_reply(REFUSED)]))
+    result = ask(settings, FakeLlm(8, [*replies, answer_reply(REFUSED)]))
     calls = named(spans, "execute_tool query_metrics")
     assert [s.attributes.get("copilot.tool.skipped") for s in calls] == [None, True, True]
     assert "identical call" in calls[1].attributes["gen_ai.tool.call.result"]
     assert len(named(spans, "MCP send tools/call query_metrics")) == 1
-    assert named(spans, "execute_tool search_runbooks") == []
+    [after_end] = named(spans, "execute_tool search_runbooks")
+    text = "not executed: the run ended"
+    ours = {k: v for k, v in after_end.attributes.items() if k.startswith(("gen_ai.", "copilot."))}
+    assert ours == {
+        "gen_ai.operation.name": "execute_tool",
+        "gen_ai.tool.name": "search_runbooks",
+        "gen_ai.tool.call.id": "r1",
+        "gen_ai.tool.call.arguments": '{"query": "q1"}',
+        "gen_ai.tool.call.result": text,
+        "copilot.tool.server": "runbook_search",
+        "copilot.tool.result_chars": len(text),
+        "copilot.tool.truncated": False,
+        "copilot.tool.skipped": True,
+    }
+    assert after_end.attributes.keys() == calls[2].attributes.keys()
+    assert after_end.status.status_code is not StatusCode.ERROR
+    assert named(spans, "MCP send tools/call search_runbooks") == []
+    assert [s.tool for s in result.steps] == ["query_metrics"] * 3
 
 
 @pytest.mark.parametrize("arguments", ["{not json", "[1, 2]"])

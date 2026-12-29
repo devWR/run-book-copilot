@@ -84,13 +84,20 @@ def _tool_span(call: ToolCall, server: str) -> AbstractContextManager[Span]:
     return span(f"execute_tool {call.name}", "tool", attributes)
 
 
-def _record_result(current: Span, step: Step, text: str, truncated: bool) -> None:
+def _record_result(
+    current: Span,
+    text: str,
+    *,
+    truncated: bool = False,
+    cite: str | None = None,
+    error: bool = False,
+) -> None:
     current.set_attribute("gen_ai.tool.call.result", text)
-    current.set_attribute("copilot.tool.result_chars", step.result_chars)
+    current.set_attribute("copilot.tool.result_chars", len(text))
     current.set_attribute("copilot.tool.truncated", truncated)
-    if step.cite:
-        current.set_attribute("copilot.tool.cite", step.cite)
-    if step.error:
+    if cite:
+        current.set_attribute("copilot.tool.cite", cite)
+    if error:
         current.set_attribute("error.type", "tool_error")
         current.set_status(StatusCode.ERROR, "tool_error")
 
@@ -132,10 +139,14 @@ async def run_agent(
         """Runs one assistant turn's calls. True when a repeat ended the run."""
         ended = False
         for call in reply.tool_calls:
-            if ended:
-                add_tool_message(call, "not executed: the run ended", None, True)
-                continue
             server = toolbox.server_of(call.name) or ""
+            if ended:
+                text = "not executed: the run ended"
+                with _tool_span(call, server) as current:
+                    current.set_attribute("copilot.tool.skipped", True)
+                    _record_result(current, text)
+                add_tool_message(call, text, None, True)
+                continue
             index, key, cite = 0, "-", None
             error = skipped = truncated = False
             with _tool_span(call, server) as current:
@@ -168,7 +179,7 @@ async def run_agent(
                         if error:
                             guard.forget(call.name, arguments)
                 step = Step(index, call.name, server, key, len(text), error, skipped, cite)
-                _record_result(current, step, text, truncated)
+                _record_result(current, text, truncated=truncated, cite=cite, error=error)
             add_tool_message(call, text, cite, error or skipped)
             steps.append(step)
             _log_step(
