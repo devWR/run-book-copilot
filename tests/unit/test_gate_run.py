@@ -1,4 +1,7 @@
+import httpx
+import openai
 import pytest
+from azure.core.exceptions import ServiceRequestError
 
 from adapters.azure.llm_client import CallLimitExceeded, ModelOutputError
 from evals.cases import EvalCase
@@ -6,6 +9,8 @@ from evals.gate import Answered, RunStopped, run_cases
 from evals.gate_judges import JudgeError
 from evals.judge import Verdict
 from rag.models import CheckedAnswer, Citation
+
+pytestmark = pytest.mark.usefixtures("waits")
 
 
 def case(case_id: str = "q1", kind: str = "easy") -> EvalCase:
@@ -255,6 +260,36 @@ def test_a_case_error_exits_2_and_prints_no_fail_lines(full_env, tmp_path, capsy
     assert record["exit_code"] == 2 and record["errors"]
 
 
+_REQUEST = httpx.Request("POST", "https://oai.example.com/openai")
+
+
+@pytest.mark.parametrize(
+    "error",
+    [
+        openai.APIConnectionError(message="no route to oai.example.com", request=_REQUEST),
+        openai.RateLimitError(
+            "quota of oai.example.com", response=httpx.Response(429, request=_REQUEST), body=None
+        ),
+        ServiceRequestError("cannot resolve search.example.com"),
+    ],
+    ids=lambda e: type(e).__name__,
+)
+def test_a_provider_error_is_recorded_and_printed_by_type_only(full_env, tmp_path, capsys, error):
+    assert _run(full_env, tmp_path, llm=FakeLlm(50, chat=[error, error])) == 2
+    text = next(tmp_path.glob("gate-*.json")).read_text()
+    assert [e["message"] for e in json.loads(text)["errors"]] == [type(error).__name__] * 2
+    captured = capsys.readouterr()
+    assert f"error in q01: {type(error).__name__}\n" in captured.out
+    assert "example.com" not in text + captured.out + captured.err
+
+
+def test_our_own_error_texts_stay_in_the_record(full_env, tmp_path):
+    llm = FakeLlm(50, chat=[ModelOutputError("bad")] * 4)
+    assert _run(full_env, tmp_path, llm=llm) == 2
+    record = json.loads(next(tmp_path.glob("gate-*.json")).read_text())
+    assert record["errors"][0]["message"] == "ModelOutputError: invalid_model_output"
+
+
 def test_the_call_limit_exits_2_and_the_record_says_where_it_stopped(full_env, tmp_path):
     assert _run(full_env, tmp_path, llm=FakeLlm(1)) == 2
     record = json.loads(next(tmp_path.glob("gate-*.json")).read_text())
@@ -313,3 +348,351 @@ def test_main_exits_2_when_the_prompt_file_is_empty(tmp_path, capsys):
     empty = tmp_path / "empty.md"
     empty.write_text("  \n")
     assert main(["--prompt-file", str(empty)]) == 2
+
+
+# --- --langfuse: the run as an experiment -------------------------------------------------
+
+from types import SimpleNamespace  # noqa: E402
+
+from core import tracing  # noqa: E402
+from core.tracing import INPUT_MESSAGES, OUTPUT_MESSAGES  # noqa: E402
+from evals.langfuse_api import LangfuseApi  # noqa: E402
+
+LANGFUSE_ENV = {
+    "OTEL_EXPORTER_OTLP_TRACES_ENDPOINT": "https://cloud.example.com/api/public/otel/v1/traces",
+    "OTEL_EXPORTER_OTLP_TRACES_HEADERS": "authorization=Basic c2VjcmV0LWtleQ==",
+}
+
+
+class Langfuse:
+    """Answers the access check with `check` and every later request with `after`."""
+
+    def __init__(self, check=200, after=202):
+        self.check, self.after, self.requests = check, after, []
+
+    def __call__(self, request):
+        self.requests.append(request)
+        status = self.check if len(self.requests) == 1 else self.after
+        if isinstance(status, Exception):
+            raise status
+        return httpx.Response(status, json={})
+
+    def api(self):
+        return LangfuseApi.from_env(LANGFUSE_ENV, httpx.MockTransport(self))
+
+    def score_names(self):
+        return [
+            s["name"]
+            for r in self.requests
+            if r.url.path.endswith("/scores")
+            for s in json.loads(r.content)
+        ]
+
+
+def _run_with(full_env, tmp_path, langfuse=None, **kwargs):
+    return execute(
+        _settings(full_env, tmp_path),
+        full=False,
+        prompt_text="PROMPT",
+        prompt_source="rag/prompts/answer.md",
+        index=kwargs.pop("index", _Index()),
+        answer_llm=kwargs.pop("llm", _llm_that_answers()),
+        correctness=lambda c, t: Verdict(reason="r", correct=True),
+        ragas=kwargs.pop("ragas", lambda q, a, ctx: 0.9),
+        deepeval=kwargs.pop("deepeval", lambda q, a, ctx: 0.9),
+        out_dir=tmp_path,
+        now=NOW,
+        langfuse=langfuse,
+        version="v1",
+    )
+
+
+def _assert_no_leak(captured):
+    for text in (captured.out, captured.err):
+        assert "cloud.example.com" not in text and "c2VjcmV0" not in text
+
+
+def _record(tmp_path):
+    return json.loads(next(tmp_path.glob("gate-*.json")).read_text())
+
+
+def test_without_an_experiment_its_record_fields_are_null(full_env, tmp_path):
+    assert _run_with(full_env, tmp_path) == 0
+    record = _record(tmp_path)
+    assert record["experiment"] is None
+    assert record["trace_ids"] is None
+    assert record["experiment_complete"] is None
+
+
+def test_each_case_is_one_chat_request_root_and_the_record_maps_case_to_trace(
+    full_env, tmp_path, spans, capsys
+):
+    server = Langfuse()
+    assert _run_with(full_env, tmp_path, server.api()) == 0
+    roots = [s for s in spans.get_finished_spans() if s.parent is None]
+    assert [r.name for r in roots] == ["chat_request", "chat_request"]
+    assert all(r.attributes[INPUT_MESSAGES] and r.attributes[OUTPUT_MESSAGES] for r in roots)
+    from evals.cases import load_cases
+
+    assert load_cases()[0].question in roots[0].attributes[INPUT_MESSAGES]
+    assert "Payments failed." in roots[0].attributes[OUTPUT_MESSAGES]
+    record = _record(tmp_path)
+    assert record["trace_ids"] == {
+        "q01": format(roots[0].context.trace_id, "032x"),
+        "q09": format(roots[1].context.trace_id, "032x"),
+    }
+    assert record["experiment"] == "gate-smoke-v1-20261229T100000Z"
+    assert record["experiment_complete"] is True
+    assert record["experiment"] in capsys.readouterr().out
+    assert "hit" in server.score_names() and "refused_ok" in server.score_names()
+
+
+def _sdk(calls):
+    def reply(content):
+        message = SimpleNamespace(content=content)
+        return SimpleNamespace(choices=[SimpleNamespace(finish_reason="stop", message=message)])
+
+    def create(messages, model, temperature):
+        calls.append("create")
+        prompt = messages[0]["content"]
+        if "StatementFaithfulnessAnswer" in prompt:
+            verdict = {"statement": "Payments failed.", "reason": "r", "verdict": 1}
+            return reply(json.dumps({"statements": [verdict]}))
+        return reply(json.dumps({"statements": ["Payments failed."]}))
+
+    def parse(messages, model, response_format, temperature):
+        calls.append("parse")
+        name = response_format.__name__
+        data = {
+            "Truths": {"truths": ["Orders returns 503 when payments fails."]},
+            "Claims": {"claims": ["Payments failed."]},
+            "Verdicts": {"verdicts": [{"verdict": "yes"}]},
+        }[name]
+        parsed = response_format.model_validate(data)
+        return SimpleNamespace(
+            choices=[SimpleNamespace(finish_reason="stop", message=SimpleNamespace(parsed=parsed))]
+        )
+
+    return SimpleNamespace(
+        chat=SimpleNamespace(completions=SimpleNamespace(create=create, parse=parse))
+    )
+
+
+def test_the_real_judges_run_and_add_no_spans(full_env, tmp_path, spans):
+    from adapters.azure.llm_client import LlmClient
+    from evals.gate_judges import deepeval_faithfulness, ragas_faithfulness
+
+    ragas_calls, deepeval_calls = [], []
+    ragas_llm = LlmClient(_sdk(ragas_calls), "judge", "emb", 3, max_calls=20)
+    deepeval_llm = LlmClient(_sdk(deepeval_calls), "judge", "emb", 3, max_calls=20)
+    code = _run_with(
+        full_env,
+        tmp_path,
+        Langfuse().api(),
+        ragas=lambda q, a, ctx: ragas_faithfulness(ragas_llm, q, a, ctx),
+        deepeval=lambda q, a, ctx: deepeval_faithfulness(deepeval_llm, q, a, ctx),
+    )
+    assert code == 0
+    assert ragas_calls and deepeval_calls and ragas_llm.calls and deepeval_llm.calls
+    assert _record(tmp_path)["scores"]["ragas_faithfulness"] == 1.0
+    finished = spans.get_finished_spans()
+    assert [s.name for s in finished if s.parent is None] == ["chat_request"] * 2
+    # What the answer itself traces stays; a judge call would show as a "chat judge" span.
+    assert {s.name for s in finished} <= {"chat_request", "check_citations"}
+
+
+def test_a_judge_error_sends_its_type_and_not_its_message(full_env, tmp_path, spans):
+    server = Langfuse()
+
+    def ragas(q, a, ctx):
+        raise JudgeError("secret detail")
+
+    assert _run_with(full_env, tmp_path, server.api(), ragas=ragas) == 2
+    body = next(
+        s for r in server.requests if r.url.path.endswith("/scores") for s in json.loads(r.content)
+    )
+    assert (body["name"], body["value"], body["dataType"]) == ("case_error", "JudgeError", "TEXT")
+    assert "secret detail" not in b"".join(r.content for r in server.requests).decode()
+
+
+def test_the_case_that_hits_the_call_limit_sends_call_limit_exceeded(full_env, tmp_path, spans):
+    server = Langfuse()
+    assert _run_with(full_env, tmp_path, server.api(), llm=FakeLlm(1)) == 2
+    values = [
+        s["value"]
+        for r in server.requests
+        if r.url.path.endswith("/scores")
+        for s in json.loads(r.content)
+    ]
+    assert values == ["CallLimitExceeded"]
+    assert _record(tmp_path)["experiment_complete"] is False
+
+
+def test_a_rejected_access_check_exits_2_before_any_model_call(full_env, tmp_path, capsys):
+    llm = _llm_that_answers()
+    assert _run_with(full_env, tmp_path, Langfuse(check=401).api(), llm=llm) == 2
+    captured = capsys.readouterr()
+    assert captured.out.startswith("gate not run: ") and "401" in captured.out
+    _assert_no_leak(captured)
+    assert llm.calls == 0 and not list(tmp_path.glob("gate-*.json"))
+
+
+@pytest.mark.parametrize(
+    "after",
+    [httpx.ConnectError("down at cloud.example.com"), 401, 429, 500],
+    ids=["down", "401", "429", "500"],
+)
+def test_langfuse_failing_after_the_access_check_changes_no_score_and_no_exit_code(
+    full_env, tmp_path, spans, capsys, after
+):
+    plain_dir = tmp_path / "plain"
+    assert _run_with(full_env, plain_dir) == 0
+    code = _run_with(full_env, tmp_path, Langfuse(after=after).api())
+    assert code == 0
+    assert _record(tmp_path)["scores"] == _record(plain_dir)["scores"]
+    assert _record(tmp_path)["experiment_complete"] is False
+    captured = capsys.readouterr()
+    assert "experiment is incomplete" in captured.out
+    assert "warning: langfuse: " in captured.err
+    _assert_no_leak(captured)
+
+
+def test_the_first_record_is_on_disk_as_incomplete_if_finish_is_interrupted(
+    full_env, tmp_path, spans, monkeypatch
+):
+    from evals.experiment import Experiment
+
+    def interrupted(self, *args, **kwargs):
+        raise KeyboardInterrupt
+
+    monkeypatch.setattr(Experiment, "finish", interrupted)
+    with pytest.raises(KeyboardInterrupt):
+        _run_with(full_env, tmp_path, Langfuse().api())
+    assert _record(tmp_path)["experiment_complete"] is False
+
+
+def test_an_interrupted_second_write_keeps_the_first_record_whole(
+    full_env, tmp_path, spans, monkeypatch
+):
+    import os
+
+    real, calls = os.replace, []
+
+    def second_is_interrupted(source, target):
+        calls.append(target)
+        if len(calls) == 2:
+            raise KeyboardInterrupt
+        real(source, target)
+
+    monkeypatch.setattr(os, "replace", second_is_interrupted)
+    with pytest.raises(KeyboardInterrupt):
+        _run_with(full_env, tmp_path, Langfuse().api())
+    assert len(calls) == 2
+    assert _record(tmp_path)["experiment_complete"] is False
+    assert len(list(tmp_path.iterdir())) == 1
+
+
+class GateMain:
+    """Runs `main` with the clients and `execute` replaced. `events` has the order of the calls."""
+
+    def __init__(self, monkeypatch, settings, outcome=0):
+        import adapters.azure.llm_client as llm_client
+        import adapters.azure.vector_index as vector_index
+        from evals import experiment, gate
+
+        self.events, self.passed, self.api = [], {}, self
+
+        def execute(settings, **kwargs):
+            self.events.append("execute")
+            self.passed = kwargs
+            if isinstance(outcome, BaseException):
+                raise outcome
+            return outcome
+
+        def flush(timeout_s):
+            self.events.append("flush")
+            return True
+
+        monkeypatch.setattr(gate, "execute", execute)
+        monkeypatch.setattr(gate, "load_settings", lambda: settings)
+        monkeypatch.setattr(llm_client, "build_sdk_client", lambda *args: object())
+        monkeypatch.setattr(vector_index, "AzureVectorIndex", lambda *args: object())
+        monkeypatch.setattr(experiment, "flush_tracing", flush)
+        monkeypatch.setattr(gate, "start", self.start)
+
+    def start(self, service_name, env):
+        self.events.append("start")
+        return self.api, {**env, "SERVICE_VERSION": "v-test"}
+
+    def close(self):
+        self.events.append("close")
+
+
+def test_main_without_the_flag_never_starts_langfuse_or_tracing(
+    full_env, tmp_path, monkeypatch, fresh_tracing
+):
+    from evals import gate
+
+    def never(*args, **kwargs):
+        raise AssertionError("Langfuse must not be started")
+
+    # The variables are set, as in a real .env. Only the flag may turn tracing on.
+    for name, value in LANGFUSE_ENV.items():
+        monkeypatch.setenv(name, value)
+    run = GateMain(monkeypatch, _settings(full_env, tmp_path), outcome=1)
+    monkeypatch.setattr(gate, "start", never)
+    assert gate.main([]) == 1
+    assert run.events == ["execute"]
+    assert run.passed["langfuse"] is None and run.passed["version"] == "unknown"
+    assert not tracing.tracing_enabled()
+
+
+# 2 is what `execute` returns early, for an empty index or a failed access check.
+@pytest.mark.parametrize("code", [0, 1, 2])
+def test_main_with_the_flag_passes_langfuse_on_and_ends_it(full_env, tmp_path, monkeypatch, code):
+    from evals import gate
+
+    run = GateMain(monkeypatch, _settings(full_env, tmp_path), outcome=code)
+    assert gate.main(["--langfuse"]) == code
+    assert run.events == ["start", "execute", "close", "flush"]
+    assert run.passed["langfuse"] is run.api
+    assert run.passed["version"] == "v-test"
+
+
+@pytest.mark.parametrize("error", [RuntimeError("boom"), KeyboardInterrupt()])
+def test_main_ends_langfuse_when_the_run_raises(full_env, tmp_path, monkeypatch, error):
+    from evals import gate
+
+    run = GateMain(monkeypatch, _settings(full_env, tmp_path), outcome=error)
+    with pytest.raises(type(error)):
+        gate.main(["--langfuse"])
+    assert run.events == ["start", "execute", "close", "flush"]
+
+
+def test_main_with_a_client_that_fails_to_close_warns_and_keeps_the_exit_code(
+    full_env, tmp_path, monkeypatch, capsys
+):
+    from evals import gate
+
+    def broken():
+        raise RuntimeError("https://cloud.example.com")
+
+    run = GateMain(monkeypatch, _settings(full_env, tmp_path), outcome=1)
+    run.close = broken
+    assert gate.main(["--langfuse"]) == 1
+    err = capsys.readouterr().err
+    assert "RuntimeError" in err and "cloud.example.com" not in err
+    assert run.events == ["start", "execute", "flush"]
+
+
+def test_main_without_the_endpoint_exits_2_and_builds_no_client(monkeypatch, capsys):
+    import adapters.azure.llm_client as llm_client
+    from evals.gate import main
+
+    def never(*args, **kwargs):
+        raise AssertionError("the SDK client must not be built")
+
+    monkeypatch.setattr(llm_client, "build_sdk_client", never)
+    assert main(["--langfuse"]) == 2
+    out = capsys.readouterr().out
+    assert out.startswith("gate not run: ") and "Traceback" not in out

@@ -16,9 +16,10 @@ class ReceivedSpan(NamedTuple):
 
 
 class Collector:
-    """A loopback OTLP endpoint that keeps every request it gets."""
+    """A loopback OTLP endpoint that keeps every request it gets and answers with `status`."""
 
     def __init__(self) -> None:
+        self.status = 200
         self.requests: list[tuple[str, dict[str, str], ExportTraceServiceRequest]] = []
         self._received = threading.Condition()
         collector = self
@@ -31,7 +32,7 @@ class Collector:
                 with collector._received:
                     collector.requests.append((self.path, headers, message))
                     collector._received.notify_all()
-                self.send_response(200)
+                self.send_response(collector.status)
                 self.end_headers()
 
             def log_message(self, *args: object) -> None:

@@ -30,7 +30,7 @@ The documents describe a made-up shop with three services: `frontend`, `orders` 
 ## What comes next (planned)
 
 1. **Investigate (built, see "Ask the agent").** An agent calls the read-only MCP tools. Examples: a PromQL query for the error rate, a Loki log search, a Tempo trace search.
-2. **Observe (tracing is built, see "Tracing").** Every question produces a trace with token cost and latency. The dashboard and the feedback loop come next.
+2. **Observe (tracing and eval experiments are built, see "Tracing").** Every question produces a trace with token cost and latency, and eval runs can be compared in Langfuse. The feedback loop comes next.
 3. **Evaluate diagnoses.** Eval runs score the agent against faults with a known root cause. The runner exists; the first full run is still to do.
 
 The project runs against a demo system with injected faults. It uses no real customer data.
@@ -157,7 +157,7 @@ The milestone rule: at least 3 of 5 faults pass, a fault needs 2 of its 3 cases,
 
 ## Tracing
 
-Tracing is off by default. When it is on, each `/chat` or agent question makes one trace in Langfuse: model calls with tokens and cost, retrieval, tool calls, the work inside both MCP servers, and the citation check. Eval commands are never traced.
+Tracing is off by default. When it is on, each `/chat` or agent question makes one trace in Langfuse: model calls with tokens and cost, retrieval, tool calls, the work inside both MCP servers, and the citation check. Eval commands are traced only with `--langfuse`.
 
 To turn it on, create a project in Langfuse Cloud (the free Hobby plan is enough) and set these in `.env`:
 
@@ -175,6 +175,19 @@ The agent prints the trace id after its answer. The code uses plain OpenTelemetr
 - **Langfuse down:** answers still work. You get warnings on stderr, and the process can take up to 5 seconds longer to exit.
 - **Bad configuration:** tracing stays off, and a warning names the variable without showing its value.
 - **Known gap:** an MCP server that runs over HTTP and is stopped with SIGTERM can lose about the last second of spans.
+- **MCP servers over HTTP** report their own `DEPLOYMENT_ENVIRONMENT`, and a caller can set the session, trace name and experiment labels on their spans. Other names from a caller are ignored.
+
+### Eval runs in Langfuse
+
+Add `--langfuse` to `evals.gate` or `evals.agent_eval` to send the run as an experiment: one trace per case, with its scores attached. Two experiments can be compared case by case. It uses the same variables as above, and the endpoint must end in `/v1/traces`.
+
+- Traces get the environment `eval`, so they stay out of the cost dashboard.
+- Missing variables or a rejected key stop the command with exit code 2 before any model call.
+- `evals.agent_eval --langfuse` needs its MCP servers over stdio. A server over HTTP reports its own environment, so its spans would count as real traffic.
+- After that, a Langfuse failure never changes a score or an exit code. The output and the run record say when the experiment is incomplete: a case without a trace, lost scores or spans, or a run stopped early. Spans that an MCP server itself fails to send are not noticed.
+- The run record in `evals/runs/` stays the official result. It holds the experiment name and the trace ids.
+
+`docs/dashboard.json` is a dashboard with cost per answer and eval scores that you can import. `docs/dashboard.md` has the steps and explains each widget.
 
 ## Repository layout
 
@@ -215,6 +228,8 @@ evals/               evaluation
   judge.py           asks the judge model whether an answer is correct
   prompts/judge.md   system prompt of the judge
   report.py          prints the score table and writes the output file
+  experiment.py      sends a run to Langfuse as an experiment (--langfuse)
+  langfuse_api.py    small REST client for scores
   output/            every answer and verdict of a run; ignored by git
 mcp_servers/        MCP servers, each its own package
   serving.py         shared start-up: arguments, stderr logging, transport switch; no server logic
@@ -223,7 +238,7 @@ mcp_servers/        MCP servers, each its own package
   live_check.py      calls the tools against the demo system for one fault
 scripts/import_public_docs.py  re-downloads docs/public from GitHub at pinned commits
 infra/               Bicep for the Azure resources (see "Deploying the infrastructure")
-docs/                design notes: decisions.md and interview-qa.md
+docs/                design notes: decisions.md, interview-qa.md, dashboard.md and dashboard.json
 tests/unit/          pytest suite; runs with fakes, no Azure needed
 tests/hooks/         tests for the Claude Code hook
 .claude/             Claude Code settings, a hook that blocks reading secret files, project skills
@@ -350,7 +365,7 @@ The scores come from a re-run after the runbooks were corrected against the demo
 
 ### Eval gate
 
-`uv run --env-file .env python -m evals.gate` scores the live index, settings and prompt, and is the check to run after a prompt or retrieval change. It uses a 15-case smoke set by default (about 3 minutes). `--full` runs all 40 cases (about 7 minutes). `--prompt-file <path>` scores another answer prompt without editing the tracked one.
+`uv run --env-file .env python -m evals.gate` scores the live index, settings and prompt, and is the check to run after a prompt or retrieval change. It uses a 15-case smoke set by default (about 3 minutes). `--full` runs all 40 cases (about 7 minutes). `--prompt-file <path>` scores another answer prompt without editing the tracked one. `--langfuse` also sends the run to Langfuse (see "Eval runs in Langfuse").
 
 | Exit code | Meaning |
 |---|---|

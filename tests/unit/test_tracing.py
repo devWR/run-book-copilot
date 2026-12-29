@@ -9,25 +9,34 @@ import threading
 import time
 from pathlib import Path
 
+import anyio
 import pytest
 from opentelemetry import baggage, trace
 from opentelemetry.context import Context
+from opentelemetry.sdk.trace.export import SpanExportResult
 from opentelemetry.sdk.trace.export.in_memory_span_exporter import InMemorySpanExporter
 from opentelemetry.trace import StatusCode
 from otlp_collector import Collector
 
 from core import tracing
 from core.tracing import (
+    ExperimentItem,
+    TracingConfigError,
     add_run_tokens,
     configure_tracing,
     current_trace_id,
     estimate_tokens,
+    experiment_item,
+    export_failed,
     flush_tracing,
     messages_json,
+    otlp_target,
     question_span,
+    service_version,
     set_output,
     span,
     tracing_enabled,
+    untraced,
 )
 
 ENDPOINT = "OTEL_EXPORTER_OTLP_TRACES_ENDPOINT"
@@ -397,6 +406,138 @@ def test_session_is_copied_from_a_parent_that_got_it_from_baggage(
     assert len(spans.get_finished_spans()) == 3
 
 
+# Entry point and experiment on every span
+
+ITEM = ExperimentItem("exp-1", "gate run", "ds-1", "item-1")
+EXPERIMENT_NAMES = (
+    "langfuse.experiment.id",
+    "langfuse.experiment.name",
+    "langfuse.experiment.dataset.id",
+    "langfuse.experiment.item.id",
+)
+
+
+def test_every_span_has_the_entry_point_name(spans: InMemorySpanExporter) -> None:
+    with question_span("chat_request", "agent", "why?"), span("child", "tool"):
+        pass
+    assert {s.attributes["langfuse.trace.name"] for s in spans.get_finished_spans()} == {
+        "chat_request"
+    }
+    assert len(spans.get_finished_spans()) == 2
+
+
+def test_experiment_values_are_on_every_span(spans: InMemorySpanExporter) -> None:
+    with experiment_item(ITEM), question_span("root", "agent", "why?"), span("child", "tool"):
+        pass
+
+    exported = finished(spans)
+    root_id = f"{exported['root'].context.span_id:016x}"
+    for s in exported.values():
+        assert [s.attributes[n] for n in EXPERIMENT_NAMES] == [
+            "exp-1",
+            "gate run",
+            "ds-1",
+            "item-1",
+        ]
+        assert s.attributes["langfuse.experiment.item.root_observation_id"] == root_id
+
+
+def test_expected_output_and_metadata_are_only_on_the_root(spans: InMemorySpanExporter) -> None:
+    item = ExperimentItem("e", "n", "d", "i", expected_output='a "b"', metadata={"fault": "3"})
+    with experiment_item(item), question_span("root", "agent", "why?"), span("child", "tool"):
+        pass
+    bare = ExperimentItem("e", "n", "d", "i")
+    with experiment_item(bare), question_span("bare", "agent", "why?"):
+        pass
+
+    exported = finished(spans)
+    assert exported["root"].attributes["langfuse.experiment.item.expected_output"] == json.dumps(
+        'a "b"'
+    )
+    assert exported["root"].attributes["langfuse.experiment.item.metadata.fault"] == "3"
+    assert not [
+        k for k in exported["child"].attributes if "expected_output" in k or "metadata" in k
+    ]
+    assert not [k for k in exported["bare"].attributes if "expected_output" in k or "metadata" in k]
+
+
+def test_item_gets_the_trace_id_even_when_the_question_fails(spans: InMemorySpanExporter) -> None:
+    item = ExperimentItem("e", "n", "d", "i")
+    with pytest.raises(ValueError), experiment_item(item), question_span("root", "agent", "q"):
+        raise ValueError(SECRET)
+    assert item.trace_id == f"{finished(spans)['root'].context.trace_id:032x}"
+    assert item.observation_id == f"{finished(spans)['root'].context.span_id:016x}"
+
+
+def test_item_reaches_a_question_inside_anyio_run(spans: InMemorySpanExporter) -> None:
+    async def scenario() -> None:
+        with question_span("root", "agent", "why?"):
+            pass
+
+    # Not the shared ITEM, which keeps the ids that other tests gave it.
+    item = ExperimentItem("exp-1", "gate run", "ds-1", "item-1")
+    with experiment_item(item):
+        anyio.run(scenario)
+    root = finished(spans)["root"]
+    assert root.attributes["langfuse.experiment.item.id"] == "item-1"
+    assert item.trace_id == f"{root.context.trace_id:032x}"
+
+
+def test_question_after_the_item_has_no_experiment_values(spans: InMemorySpanExporter) -> None:
+    with experiment_item(ITEM):
+        pass
+    with question_span("root", "agent", "why?"):
+        pass
+    assert not [k for k in finished(spans)["root"].attributes if k.startswith("langfuse.exper")]
+
+
+def test_unknown_baggage_is_not_copied(spans: InMemorySpanExporter) -> None:
+    incoming = baggage.set_baggage("evil", "1", Context())
+    with trace.get_tracer("mcp-python-sdk").start_as_current_span("server", context=incoming):
+        with span("child", "tool"):
+            pass
+    assert all("evil" not in s.attributes for s in spans.get_finished_spans())
+
+
+def test_copied_values_survive_a_parent_that_got_them_from_baggage(
+    spans: InMemorySpanExporter,
+) -> None:
+    incoming = baggage.set_baggage("langfuse.experiment.id", "e-1", Context())
+    with trace.get_tracer("mcp-python-sdk").start_as_current_span("server", context=incoming):
+        with span("child", "tool"):
+            pass
+    assert {s.attributes["langfuse.experiment.id"] for s in spans.get_finished_spans()} == {"e-1"}
+
+
+def test_untraced_hides_spans_also_in_a_worker_thread(spans: InMemorySpanExporter) -> None:
+    def open_span() -> None:
+        with span("in thread", "tool"):
+            pass
+
+    async def in_thread() -> None:
+        await asyncio.to_thread(open_span)
+
+    with untraced():
+        with span("direct", "tool") as direct:
+            assert not direct.is_recording()
+            with span("nested", "tool"):
+                pass
+        asyncio.run(in_thread())
+    assert spans.get_finished_spans() == ()
+    with span("after", "tool"):
+        pass
+    assert list(finished(spans)) == ["after"]
+
+
+def test_untraced_and_experiment_item_do_nothing_when_tracing_is_off(fresh_tracing: None) -> None:
+    item = ExperimentItem("e", "n", "d", "i")
+    with untraced(), experiment_item(item) as same, question_span("q", "agent", "why?"):
+        assert same is item
+        assert trace.get_current_span() is trace.INVALID_SPAN
+        assert not baggage.get_all()
+    assert item.trace_id is None
+
+
 def test_spans_of_the_mcp_package_are_captured(spans: InMemorySpanExporter) -> None:
     from mcp.shared._otel import send_span
 
@@ -638,3 +779,78 @@ def test_flush_gives_up_on_a_server_that_never_replies(
         start = time.monotonic()
         assert flush_tracing(0.5) is False
         assert time.monotonic() - start < 1
+
+
+# Setup helpers
+
+
+def test_otlp_target_gives_the_endpoint_and_headers() -> None:
+    env = {ENDPOINT: "http://127.0.0.1:4318/v1/traces", HEADERS: "x-key=a%20b"}
+    assert otlp_target(env) == ("http://127.0.0.1:4318/v1/traces", {"x-key": "a b"})
+
+
+def test_otlp_target_without_an_endpoint_names_the_variable() -> None:
+    with pytest.raises(TracingConfigError, match=ENDPOINT):
+        otlp_target({HEADERS: f"x={SECRET}"})
+
+
+def test_service_version_prefers_the_environment() -> None:
+    assert service_version({"SERVICE_VERSION": "v9"}) == "v9"
+
+
+class ScriptedExporter(InMemorySpanExporter):
+    """Gives each export the next outcome. An exception is raised."""
+
+    def __init__(self, *outcomes: SpanExportResult | Exception) -> None:
+        super().__init__()
+        self._outcomes = list(outcomes)
+
+    def export(self, spans) -> SpanExportResult:
+        outcome = self._outcomes.pop(0)
+        if isinstance(outcome, Exception):
+            raise outcome
+        return outcome
+
+
+def test_export_has_not_failed_when_tracing_is_off(fresh_tracing: None) -> None:
+    assert export_failed() is False
+
+
+@pytest.mark.parametrize("outcome", [SpanExportResult.FAILURE, RuntimeError(SECRET)])
+def test_a_failed_export_is_remembered_after_a_later_success(
+    fresh_tracing: None, outcome: SpanExportResult | Exception
+) -> None:
+    ok = SpanExportResult.SUCCESS
+    env = {"SERVICE_VERSION": "v1"}
+    assert configure_tracing("svc", env, exporter=ScriptedExporter(ok, outcome, ok))
+    seen = []
+    for _ in range(3):
+        with span("one", "tool"):
+            pass
+        seen.append(export_failed())
+    assert seen == [False, True, True]
+
+
+def test_a_new_provider_starts_without_a_failed_export(
+    fresh_tracing: None, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    env = {"SERVICE_VERSION": "v1"}
+    assert configure_tracing("svc", env, exporter=ScriptedExporter(SpanExportResult.FAILURE))
+    with span("one", "tool"):
+        pass
+    assert export_failed() is True
+    monkeypatch.setattr(tracing, "_provider", None)
+    assert export_failed() is False
+    assert configure_tracing("svc", env, exporter=InMemorySpanExporter())
+    assert export_failed() is False
+
+
+def test_a_backend_that_refuses_the_spans_is_a_failed_export(
+    fresh_tracing: None, collector: Collector
+) -> None:
+    collector.status = 404
+    assert configure_tracing("svc", {ENDPOINT: collector.url, "SERVICE_VERSION": "v1"})
+    with span("one", "tool"):
+        pass
+    assert flush_tracing(5) is True
+    assert export_failed() is True

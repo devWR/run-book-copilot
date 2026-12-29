@@ -1,0 +1,610 @@
+{
+  "$langfuseDashboard": true,
+  "version": 1,
+  "name": "Runbook Copilot",
+  "description": "What an answer costs, and whether a change made the answers better or worse.",
+  "widgets": [
+    {
+      "type": "widget",
+      "x": 0,
+      "y": 0,
+      "x_size": 6,
+      "y_size": 6,
+      "widget": {
+        "$langfuseWidget": true,
+        "version": 2,
+        "name": "Cost per answer",
+        "description": "Model cost in USD divided by the number of questions, refusals included. Eval traffic excluded.",
+        "view": "observations",
+        "dimensions": [
+          {
+            "field": "traceName"
+          }
+        ],
+        "metrics": [
+          {
+            "measure": "totalCost",
+            "agg": "sum"
+          }
+        ],
+        "filters": [
+          {
+            "type": "stringOptions",
+            "column": "environment",
+            "operator": "none of",
+            "value": [
+              "eval"
+            ]
+          }
+        ],
+        "chartType": "LINE_TIME_SERIES",
+        "chartConfig": {
+          "type": "LINE_TIME_SERIES"
+        },
+        "definition": {
+          "schemaVersion": 1,
+          "kind": "multiQuery",
+          "config": {
+            "title": "Cost per answer",
+            "description": "Model cost in USD divided by the number of questions, refusals included. Eval traffic excluded.",
+            "queries": [
+              {
+                "id": "A",
+                "label": "Cost",
+                "view": "observations",
+                "metrics": [
+                  {
+                    "id": "cost",
+                    "label": "Cost",
+                    "measure": "totalCost",
+                    "aggregation": "sum"
+                  }
+                ],
+                "dimensions": [
+                  {
+                    "field": "traceName"
+                  }
+                ],
+                "filters": [
+                  {
+                    "type": "stringOptions",
+                    "column": "environment",
+                    "operator": "none of",
+                    "value": [
+                      "eval"
+                    ]
+                  }
+                ],
+                "hidden": true
+              },
+              {
+                "id": "B",
+                "label": "Answers",
+                "view": "observations",
+                "metrics": [
+                  {
+                    "id": "answers",
+                    "label": "Answers",
+                    "measure": "traceId",
+                    "aggregation": "uniq"
+                  }
+                ],
+                "dimensions": [
+                  {
+                    "field": "traceName"
+                  }
+                ],
+                "filters": [
+                  {
+                    "type": "stringOptions",
+                    "column": "environment",
+                    "operator": "none of",
+                    "value": [
+                      "eval"
+                    ]
+                  }
+                ],
+                "hidden": true
+              }
+            ],
+            "display": {
+              "chartType": "LINE_TIME_SERIES"
+            },
+            "formulas": [
+              {
+                "id": "cost_per_answer",
+                "label": "Cost per answer",
+                "expression": "A.cost / B.answers",
+                "format": "number"
+              }
+            ]
+          }
+        }
+      }
+    },
+    {
+      "type": "widget",
+      "x": 6,
+      "y": 0,
+      "x_size": 6,
+      "y_size": 6,
+      "widget": {
+        "$langfuseWidget": true,
+        "version": 2,
+        "name": "Answers per day",
+        "description": "Questions per entry point, refusals included. Eval traffic excluded.",
+        "view": "observations",
+        "dimensions": [
+          {
+            "field": "traceName"
+          }
+        ],
+        "metrics": [
+          {
+            "measure": "traceId",
+            "agg": "uniq"
+          }
+        ],
+        "filters": [
+          {
+            "type": "stringOptions",
+            "column": "environment",
+            "operator": "none of",
+            "value": [
+              "eval"
+            ]
+          }
+        ],
+        "chartType": "BAR_TIME_SERIES",
+        "chartConfig": {
+          "type": "BAR_TIME_SERIES"
+        },
+        "definition": {
+          "schemaVersion": 1,
+          "kind": "multiQuery",
+          "config": {
+            "title": "Answers per day",
+            "description": "Questions per entry point, refusals included. Eval traffic excluded.",
+            "queries": [
+              {
+                "id": "A",
+                "label": "Answers",
+                "view": "observations",
+                "metrics": [
+                  {
+                    "id": "answers",
+                    "label": "Answers",
+                    "measure": "traceId",
+                    "aggregation": "uniq"
+                  }
+                ],
+                "dimensions": [
+                  {
+                    "field": "traceName"
+                  }
+                ],
+                "filters": [
+                  {
+                    "type": "stringOptions",
+                    "column": "environment",
+                    "operator": "none of",
+                    "value": [
+                      "eval"
+                    ]
+                  }
+                ]
+              }
+            ],
+            "display": {
+              "chartType": "BAR_TIME_SERIES"
+            }
+          }
+        }
+      }
+    },
+    {
+      "type": "widget",
+      "x": 0,
+      "y": 6,
+      "x_size": 6,
+      "y_size": 6,
+      "widget": {
+        "$langfuseWidget": true,
+        "version": 2,
+        "name": "Latency per answer",
+        "description": "p50 and p95 duration of the root span. Eval traffic excluded.",
+        "view": "observations",
+        "dimensions": [
+          {
+            "field": "name"
+          }
+        ],
+        "metrics": [
+          {
+            "measure": "latency",
+            "agg": "p50"
+          },
+          {
+            "measure": "latency",
+            "agg": "p95"
+          }
+        ],
+        "filters": [
+          {
+            "type": "stringOptions",
+            "column": "environment",
+            "operator": "none of",
+            "value": [
+              "eval"
+            ]
+          },
+          {
+            "type": "stringOptions",
+            "column": "name",
+            "operator": "any of",
+            "value": [
+              "chat_request",
+              "invoke_agent"
+            ]
+          }
+        ],
+        "chartType": "PIVOT_TABLE",
+        "chartConfig": {
+          "type": "PIVOT_TABLE",
+          "row_limit": 20
+        },
+        "definition": {
+          "schemaVersion": 1,
+          "kind": "multiQuery",
+          "config": {
+            "title": "Latency per answer",
+            "description": "p50 and p95 duration of the root span. Eval traffic excluded.",
+            "queries": [
+              {
+                "id": "A",
+                "label": "Latency",
+                "view": "observations",
+                "metrics": [
+                  {
+                    "id": "p50",
+                    "label": "p50",
+                    "measure": "latency",
+                    "aggregation": "p50"
+                  },
+                  {
+                    "id": "p95",
+                    "label": "p95",
+                    "measure": "latency",
+                    "aggregation": "p95"
+                  }
+                ],
+                "dimensions": [
+                  {
+                    "field": "name"
+                  }
+                ],
+                "filters": [
+                  {
+                    "type": "stringOptions",
+                    "column": "environment",
+                    "operator": "none of",
+                    "value": [
+                      "eval"
+                    ]
+                  },
+                  {
+                    "type": "stringOptions",
+                    "column": "name",
+                    "operator": "any of",
+                    "value": [
+                      "chat_request",
+                      "invoke_agent"
+                    ]
+                  }
+                ]
+              }
+            ],
+            "display": {
+              "chartType": "PIVOT_TABLE",
+              "rowLimit": 20
+            }
+          }
+        }
+      }
+    },
+    {
+      "type": "widget",
+      "x": 6,
+      "y": 6,
+      "x_size": 6,
+      "y_size": 6,
+      "widget": {
+        "$langfuseWidget": true,
+        "version": 2,
+        "name": "Tokens per day",
+        "description": "Input tokens (cached ones included) and output tokens per model. Eval traffic excluded.",
+        "view": "observations",
+        "dimensions": [
+          {
+            "field": "providedModelName"
+          }
+        ],
+        "metrics": [
+          {
+            "measure": "inputTokens",
+            "agg": "sum"
+          },
+          {
+            "measure": "outputTokens",
+            "agg": "sum"
+          }
+        ],
+        "filters": [
+          {
+            "type": "stringOptions",
+            "column": "environment",
+            "operator": "none of",
+            "value": [
+              "eval"
+            ]
+          }
+        ],
+        "chartType": "BAR_TIME_SERIES",
+        "chartConfig": {
+          "type": "BAR_TIME_SERIES"
+        },
+        "definition": {
+          "schemaVersion": 1,
+          "kind": "multiQuery",
+          "config": {
+            "title": "Tokens per day",
+            "description": "Input tokens (cached ones included) and output tokens per model. Eval traffic excluded.",
+            "queries": [
+              {
+                "id": "A",
+                "label": "Tokens",
+                "view": "observations",
+                "metrics": [
+                  {
+                    "id": "input",
+                    "label": "Input",
+                    "measure": "inputTokens",
+                    "aggregation": "sum"
+                  },
+                  {
+                    "id": "output",
+                    "label": "Output",
+                    "measure": "outputTokens",
+                    "aggregation": "sum"
+                  }
+                ],
+                "dimensions": [
+                  {
+                    "field": "providedModelName"
+                  }
+                ],
+                "filters": [
+                  {
+                    "type": "stringOptions",
+                    "column": "environment",
+                    "operator": "none of",
+                    "value": [
+                      "eval"
+                    ]
+                  }
+                ]
+              }
+            ],
+            "display": {
+              "chartType": "BAR_TIME_SERIES"
+            }
+          }
+        }
+      }
+    },
+    {
+      "type": "widget",
+      "x": 0,
+      "y": 12,
+      "x_size": 6,
+      "y_size": 6,
+      "widget": {
+        "$langfuseWidget": true,
+        "version": 2,
+        "name": "Errors",
+        "description": "Questions that ended with an error. Eval traffic excluded.",
+        "view": "observations",
+        "dimensions": [
+          {
+            "field": "name"
+          }
+        ],
+        "metrics": [
+          {
+            "measure": "count",
+            "agg": "count"
+          }
+        ],
+        "filters": [
+          {
+            "type": "stringOptions",
+            "column": "environment",
+            "operator": "none of",
+            "value": [
+              "eval"
+            ]
+          },
+          {
+            "type": "stringOptions",
+            "column": "name",
+            "operator": "any of",
+            "value": [
+              "chat_request",
+              "invoke_agent"
+            ]
+          },
+          {
+            "type": "stringOptions",
+            "column": "level",
+            "operator": "any of",
+            "value": [
+              "ERROR"
+            ]
+          }
+        ],
+        "chartType": "HORIZONTAL_BAR",
+        "chartConfig": {
+          "type": "HORIZONTAL_BAR",
+          "row_limit": 20
+        },
+        "definition": {
+          "schemaVersion": 1,
+          "kind": "multiQuery",
+          "config": {
+            "title": "Errors",
+            "description": "Questions that ended with an error. Eval traffic excluded.",
+            "queries": [
+              {
+                "id": "A",
+                "label": "Errors",
+                "view": "observations",
+                "metrics": [
+                  {
+                    "id": "errors",
+                    "label": "Errors",
+                    "measure": "count",
+                    "aggregation": "count"
+                  }
+                ],
+                "dimensions": [
+                  {
+                    "field": "name"
+                  }
+                ],
+                "filters": [
+                  {
+                    "type": "stringOptions",
+                    "column": "environment",
+                    "operator": "none of",
+                    "value": [
+                      "eval"
+                    ]
+                  },
+                  {
+                    "type": "stringOptions",
+                    "column": "name",
+                    "operator": "any of",
+                    "value": [
+                      "chat_request",
+                      "invoke_agent"
+                    ]
+                  },
+                  {
+                    "type": "stringOptions",
+                    "column": "level",
+                    "operator": "any of",
+                    "value": [
+                      "ERROR"
+                    ]
+                  }
+                ]
+              }
+            ],
+            "display": {
+              "chartType": "HORIZONTAL_BAR",
+              "rowLimit": 20
+            }
+          }
+        }
+      }
+    },
+    {
+      "type": "widget",
+      "x": 6,
+      "y": 12,
+      "x_size": 6,
+      "y_size": 6,
+      "widget": {
+        "$langfuseWidget": true,
+        "version": 2,
+        "name": "Eval scores",
+        "description": "Average of each score per code version. The run records in evals/runs are the official results.",
+        "view": "scores-numeric",
+        "dimensions": [
+          {
+            "field": "traceVersion"
+          },
+          {
+            "field": "name"
+          }
+        ],
+        "metrics": [
+          {
+            "measure": "value",
+            "agg": "avg"
+          }
+        ],
+        "filters": [
+          {
+            "type": "stringOptions",
+            "column": "environment",
+            "operator": "any of",
+            "value": [
+              "eval"
+            ]
+          }
+        ],
+        "chartType": "PIVOT_TABLE",
+        "chartConfig": {
+          "type": "PIVOT_TABLE",
+          "row_limit": 200
+        },
+        "definition": {
+          "schemaVersion": 1,
+          "kind": "multiQuery",
+          "config": {
+            "title": "Eval scores",
+            "description": "Average of each score per code version. The run records in evals/runs are the official results.",
+            "queries": [
+              {
+                "id": "A",
+                "label": "Scores",
+                "view": "scores-numeric",
+                "metrics": [
+                  {
+                    "id": "average",
+                    "label": "Average",
+                    "measure": "value",
+                    "aggregation": "avg"
+                  }
+                ],
+                "dimensions": [
+                  {
+                    "field": "traceVersion"
+                  },
+                  {
+                    "field": "name"
+                  }
+                ],
+                "filters": [
+                  {
+                    "type": "stringOptions",
+                    "column": "environment",
+                    "operator": "any of",
+                    "value": [
+                      "eval"
+                    ]
+                  }
+                ]
+              }
+            ],
+            "display": {
+              "chartType": "PIVOT_TABLE",
+              "rowLimit": 200
+            }
+          }
+        }
+      }
+    }
+  ]
+}

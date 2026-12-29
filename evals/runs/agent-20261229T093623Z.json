@@ -1,0 +1,612 @@
+{
+  "chat_deployment": "gpt-4.1-mini",
+  "judge_deployment": "gpt-4o",
+  "prompt_version": "4ea58a4a",
+  "judge_prompt_version": "ccb8c2ed",
+  "corpus_version": "3aec69fa1a65",
+  "agent_settings": {
+    "max_model_calls": 8,
+    "token_budget": 40000,
+    "max_tool_result_chars": 6000,
+    "connect_timeout_s": 20.0,
+    "tool_timeout_s": 30.0
+  },
+  "repeats": 2,
+  "baseline": false,
+  "experiment": "agent-subset-c732660-20261229T093623Z",
+  "experiment_complete": true,
+  "records": [
+    {
+      "case_id": "slow_handler-1",
+      "fault": "slow_handler",
+      "repeat": 0,
+      "baseline": false,
+      "stop_reason": "answered",
+      "model_calls": 6,
+      "total_tokens": 11584,
+      "wall_seconds": 18.468446832994232,
+      "steps": [
+        {
+          "call_index": 1,
+          "tool": "list_services",
+          "server": "telemetry",
+          "args_hash": "10dba1cf",
+          "result_chars": 24,
+          "error": false,
+          "skipped": false,
+          "cite": "list_services#1"
+        },
+        {
+          "call_index": 2,
+          "tool": "search_runbooks",
+          "server": "runbook_search",
+          "args_hash": "d8075ac0",
+          "result_chars": 1917,
+          "error": false,
+          "skipped": false,
+          "cite": null
+        },
+        {
+          "call_index": 3,
+          "tool": "query_metrics",
+          "server": "telemetry",
+          "args_hash": "d1957705",
+          "result_chars": 103,
+          "error": false,
+          "skipped": false,
+          "cite": "query_metrics#3"
+        },
+        {
+          "call_index": 4,
+          "tool": "query_metrics",
+          "server": "telemetry",
+          "args_hash": "1e4a3607",
+          "result_chars": 95,
+          "error": false,
+          "skipped": false,
+          "cite": "query_metrics#4"
+        },
+        {
+          "call_index": 5,
+          "tool": "query_metrics",
+          "server": "telemetry",
+          "args_hash": "49b2bb21",
+          "result_chars": 37,
+          "error": false,
+          "skipped": false,
+          "cite": "query_metrics#5"
+        },
+        {
+          "call_index": 6,
+          "tool": "search_logs",
+          "server": "telemetry",
+          "args_hash": "a5d5086f",
+          "result_chars": 30,
+          "error": false,
+          "skipped": false,
+          "cite": "search_logs#6"
+        },
+        {
+          "call_index": 7,
+          "tool": "query_metrics",
+          "server": "telemetry",
+          "args_hash": "8d4df735",
+          "result_chars": 103,
+          "error": false,
+          "skipped": false,
+          "cite": "query_metrics#7"
+        },
+        {
+          "call_index": 8,
+          "tool": "query_metrics",
+          "server": "telemetry",
+          "args_hash": "9f8ed887",
+          "result_chars": 96,
+          "error": false,
+          "skipped": false,
+          "cite": "query_metrics#8"
+        },
+        {
+          "call_index": 9,
+          "tool": "search_logs",
+          "server": "telemetry",
+          "args_hash": "a6cb4429",
+          "result_chars": 30,
+          "error": false,
+          "skipped": false,
+          "cite": "search_logs#9"
+        },
+        {
+          "call_index": 10,
+          "tool": "query_metrics",
+          "server": "telemetry",
+          "args_hash": "eadae72a",
+          "result_chars": 105,
+          "error": false,
+          "skipped": false,
+          "cite": "query_metrics#10"
+        },
+        {
+          "call_index": 11,
+          "tool": "query_metrics",
+          "server": "telemetry",
+          "args_hash": "c35f32da",
+          "result_chars": 108,
+          "error": false,
+          "skipped": false,
+          "cite": "query_metrics#11"
+        },
+        {
+          "call_index": 12,
+          "tool": "search_logs",
+          "server": "telemetry",
+          "args_hash": "92f70dfd",
+          "result_chars": 30,
+          "error": false,
+          "skipped": false,
+          "cite": "search_logs#12"
+        }
+      ],
+      "answer": "The telemetry shows that the frontend service has a high p95 request duration close to 0.94 seconds but no increase in error rates or CPU saturation, indicating it is not the root cause of the sluggishness. The orders service, which the frontend depends on, also shows a high p95 latency around 0.94 seconds and elevated error rates around 3.4 errors per second, with no errors logged in the frontend or orders logs. The payments service has very low latency and moderate error rates but is unlikely to be the bottleneck. This suggests the sluggishness is caused by the orders service being slow and having increased errors, which aligns with the runbook advice that a slow frontend is usually due to a slow downstream dependency, most often orders (runbooks/frontend-slow.md#2#1ea5f37e3d9d).",
+      "citations": [
+        {
+          "chunk_id": "runbooks/frontend-slow.md#2#1ea5f37e3d9d",
+          "quote": "The frontend renders pages from data it fetches from `orders`. It holds no database and does almost no work of its own. In past incidents a slow frontend was a slow dependency in more than nine cases out of ten. Start downstream, not in the frontend."
+        },
+        {
+          "chunk_id": "query_metrics#3",
+          "quote": "{} n=2 first=0.908333 last=0.961883 min=0.908333 max=0.961883 avg=0.935108 samples=[0.908333, 0.961883]"
+        },
+        {
+          "chunk_id": "query_metrics#4",
+          "quote": "{} n=2 first=2.94576 last=3.31704 min=2.94576 max=3.31704 avg=3.1314 samples=[2.94576, 3.31704]"
+        },
+        {
+          "chunk_id": "query_metrics#7",
+          "quote": "{} n=2 first=0.908854 last=0.961873 min=0.908854 max=0.961873 avg=0.935363 samples=[0.908854, 0.961873]"
+        },
+        {
+          "chunk_id": "query_metrics#8",
+          "quote": "{} n=2 first=3.25191 last=3.53772 min=3.25191 max=3.53772 avg=3.39482 samples=[3.25191, 3.53772]"
+        }
+      ],
+      "refusal_reason": null,
+      "tool_score": {
+        "fraction": 0.6,
+        "both_servers": true,
+        "errored": 0
+      },
+      "evidence_fraction": 0.0,
+      "diagnosis_ok": true,
+      "judge_reason": "The assistant's answer includes additional details about telemetry and error rates but ultimately identifies the orders service as the cause of the sluggishness, consistent with the reference answer.",
+      "passed": true,
+      "error": null,
+      "trace_id": "de4b355a1cfaa3e86c259052d6388fee"
+    },
+    {
+      "case_id": "slow_handler-1",
+      "fault": "slow_handler",
+      "repeat": 1,
+      "baseline": false,
+      "stop_reason": "answered",
+      "model_calls": 6,
+      "total_tokens": 13791,
+      "wall_seconds": 15.020038749993546,
+      "steps": [
+        {
+          "call_index": 1,
+          "tool": "list_services",
+          "server": "telemetry",
+          "args_hash": "10dba1cf",
+          "result_chars": 24,
+          "error": false,
+          "skipped": false,
+          "cite": "list_services#1"
+        },
+        {
+          "call_index": 2,
+          "tool": "search_runbooks",
+          "server": "runbook_search",
+          "args_hash": "d8075ac0",
+          "result_chars": 1917,
+          "error": false,
+          "skipped": false,
+          "cite": null
+        },
+        {
+          "call_index": 3,
+          "tool": "query_metrics",
+          "server": "telemetry",
+          "args_hash": "d1957705",
+          "result_chars": 117,
+          "error": false,
+          "skipped": false,
+          "cite": "query_metrics#3"
+        },
+        {
+          "call_index": 4,
+          "tool": "query_metrics",
+          "server": "telemetry",
+          "args_hash": "44de4715",
+          "result_chars": 112,
+          "error": false,
+          "skipped": false,
+          "cite": "query_metrics#4"
+        },
+        {
+          "call_index": 5,
+          "tool": "query_metrics",
+          "server": "telemetry",
+          "args_hash": "868233c8",
+          "result_chars": 1951,
+          "error": false,
+          "skipped": false,
+          "cite": "query_metrics#5"
+        },
+        {
+          "call_index": 6,
+          "tool": "query_metrics",
+          "server": "telemetry",
+          "args_hash": "8d4df735",
+          "result_chars": 126,
+          "error": false,
+          "skipped": false,
+          "cite": "query_metrics#6"
+        },
+        {
+          "call_index": 7,
+          "tool": "query_metrics",
+          "server": "telemetry",
+          "args_hash": "eadae72a",
+          "result_chars": 114,
+          "error": false,
+          "skipped": false,
+          "cite": "query_metrics#7"
+        }
+      ],
+      "answer": "The telemetry shows that the frontend service latency p95 is below 1 second, which is not high, and its error rate is low. The orders service latency p95 is also below 1 second, indicating it is not slow. The payments service latency p95 is very low, around 0.05 seconds. Therefore, the sluggishness is not due to high latency or errors in the frontend, orders, or payments services. According to the runbook, a slow frontend is rarely the cause and usually caused by a slow downstream dependency, but the telemetry does not show such slowness currently.",
+      "citations": [
+        {
+          "chunk_id": "runbooks/frontend-slow.md#1#d0b71ff2d04f",
+          "quote": "- Page load p95 above 1.5 s on the frontend dashboard.\n- `http_server_request_duration_seconds` p95 for `service_name=\"frontend\"` rises, while its error rate stays flat.\n- No restarts and no CPU saturation on the frontend replicas."
+        },
+        {
+          "chunk_id": "runbooks/frontend-slow.md#2#1ea5f37e3d9d",
+          "quote": "The frontend renders pages from data it fetches from `orders`. It holds no database and does almost no work of its own. In past incidents a slow frontend was a slow dependency in more than nine cases out of ten. Start downstream, not in the frontend."
+        },
+        {
+          "chunk_id": "query_metrics#3",
+          "quote": "{} n=4 first=0.0455 last=0.970861 min=0.0455 max=0.970861 avg=0.730744 samples=[0.0455, 0.940988, 0.965625, 0.970861]"
+        },
+        {
+          "chunk_id": "query_metrics#4",
+          "quote": "{} n=4 first=2.56646 last=4.24906 min=2.56646 max=4.24906 avg=3.4199 samples=[2.56646, 3.2306, 3.63349, 4.24906]"
+        },
+        {
+          "chunk_id": "query_metrics#6",
+          "quote": "{} n=4 first=0.0454375 last=0.970692 min=0.0454375 max=0.970692 avg=0.730638 samples=[0.0454375, 0.940931, 0.965494, 0.970692]"
+        },
+        {
+          "chunk_id": "query_metrics#7",
+          "quote": "{} n=4 first=0.04875 last=0.04875 min=0.04875 max=0.04875 avg=0.04875 samples=[0.04875, 0.04875, 0.04875, 0.04875]"
+        }
+      ],
+      "refusal_reason": null,
+      "tool_score": {
+        "fraction": 0.6,
+        "both_servers": true,
+        "errored": 0
+      },
+      "evidence_fraction": 0.0,
+      "diagnosis_ok": false,
+      "judge_reason": "The assistant's answer does not identify the orders service as the cause of the sluggishness, as stated in the reference answer.",
+      "passed": false,
+      "error": null,
+      "trace_id": "ba0d8dd8a6a89f24fdb4035915708427"
+    },
+    {
+      "case_id": "slow_handler-2",
+      "fault": "slow_handler",
+      "repeat": 0,
+      "baseline": false,
+      "stop_reason": "answered",
+      "model_calls": 6,
+      "total_tokens": 11429,
+      "wall_seconds": 16.44119574999786,
+      "steps": [
+        {
+          "call_index": 1,
+          "tool": "list_services",
+          "server": "telemetry",
+          "args_hash": "10dba1cf",
+          "result_chars": 24,
+          "error": false,
+          "skipped": false,
+          "cite": "list_services#1"
+        },
+        {
+          "call_index": 2,
+          "tool": "search_runbooks",
+          "server": "runbook_search",
+          "args_hash": "6f761676",
+          "result_chars": 2556,
+          "error": false,
+          "skipped": false,
+          "cite": null
+        },
+        {
+          "call_index": 3,
+          "tool": "query_metrics",
+          "server": "telemetry",
+          "args_hash": "54f01982",
+          "result_chars": 285,
+          "error": false,
+          "skipped": false,
+          "cite": "query_metrics#3"
+        },
+        {
+          "call_index": 4,
+          "tool": "find_traces",
+          "server": "telemetry",
+          "args_hash": "1d7540c7",
+          "result_chars": 27,
+          "error": false,
+          "skipped": false,
+          "cite": "find_traces#4"
+        },
+        {
+          "call_index": 5,
+          "tool": "search_logs",
+          "server": "telemetry",
+          "args_hash": "64a1ea3f",
+          "result_chars": 30,
+          "error": false,
+          "skipped": false,
+          "cite": "search_logs#5"
+        },
+        {
+          "call_index": 6,
+          "tool": "search_logs",
+          "server": "telemetry",
+          "args_hash": "27ad0f82",
+          "result_chars": 197,
+          "error": false,
+          "skipped": false,
+          "cite": "search_logs#6"
+        }
+      ],
+      "answer": "The telemetry shows that the orders service has a high p95 latency close to 0.93 seconds, which is higher than the frontend's p95 latency of about 0.79 seconds, indicating the delay is likely in the orders service rather than the frontend. No slow frontend traces longer than 1 second were found, and there are no frontend logs indicating orders request timeouts after 3 seconds. The orders service logs do not show errors or timeouts either. The runbook suggests that if both frontend and orders latency rise together, the delay is in orders, and to continue investigating orders latency and its dependencies. However, the current telemetry does not show errors or timeouts in orders, so further investigation into orders service internals or its dependencies is needed to pinpoint where the time is going (runbooks/frontend-slow.md#3#88afd248f53c, runbooks/frontend-slow.md#0#20699954b849, runbooks/orders-high-latency.md#1#e3c9123c0375, query_metrics#3, find_traces#4, search_logs#5, search_logs#6).",
+      "citations": [],
+      "refusal_reason": "model_refused",
+      "tool_score": {
+        "fraction": 0.8,
+        "both_servers": true,
+        "errored": 0
+      },
+      "evidence_fraction": 0.0,
+      "diagnosis_ok": false,
+      "judge_reason": "",
+      "passed": false,
+      "error": null,
+      "trace_id": "20299042dd82ba8ac1628be17c743cd4"
+    },
+    {
+      "case_id": "slow_handler-2",
+      "fault": "slow_handler",
+      "repeat": 1,
+      "baseline": false,
+      "stop_reason": "answered",
+      "model_calls": 4,
+      "total_tokens": 6518,
+      "wall_seconds": 10.697585999994772,
+      "steps": [
+        {
+          "call_index": 1,
+          "tool": "list_services",
+          "server": "telemetry",
+          "args_hash": "10dba1cf",
+          "result_chars": 24,
+          "error": false,
+          "skipped": false,
+          "cite": "list_services#1"
+        },
+        {
+          "call_index": 2,
+          "tool": "search_runbooks",
+          "server": "runbook_search",
+          "args_hash": "6f761676",
+          "result_chars": 2556,
+          "error": false,
+          "skipped": false,
+          "cite": null
+        },
+        {
+          "call_index": 3,
+          "tool": "query_metrics",
+          "server": "telemetry",
+          "args_hash": "54f01982",
+          "result_chars": 326,
+          "error": false,
+          "skipped": false,
+          "cite": "query_metrics#3"
+        },
+        {
+          "call_index": 4,
+          "tool": "find_traces",
+          "server": "telemetry",
+          "args_hash": "1d7540c7",
+          "result_chars": 27,
+          "error": false,
+          "skipped": false,
+          "cite": "find_traces#4"
+        }
+      ],
+      "answer": "The telemetry shows that the 95th percentile latency for both the frontend and orders services is nearly identical and stable around 0.9 to 1 second, indicating that the orders service latency matches the frontend latency. However, no slow frontend traces longer than 1 second were found to analyze where the time is spent within the frontend service. According to the runbook, if both frontend and orders latency rise together, the delay likely comes from the orders service, and further investigation into orders high latency is recommended. Without slow traces, we cannot pinpoint the exact cause of the delay or confirm if the orders service is the root cause.",
+      "citations": [],
+      "refusal_reason": "model_refused",
+      "tool_score": {
+        "fraction": 0.8,
+        "both_servers": true,
+        "errored": 0
+      },
+      "evidence_fraction": 0.0,
+      "diagnosis_ok": false,
+      "judge_reason": "",
+      "passed": false,
+      "error": null,
+      "trace_id": "724f12d0c35e514cecfed978e938b551"
+    },
+    {
+      "case_id": "slow_handler-3",
+      "fault": "slow_handler",
+      "repeat": 0,
+      "baseline": false,
+      "stop_reason": "answered",
+      "model_calls": 4,
+      "total_tokens": 6999,
+      "wall_seconds": 13.665793374995701,
+      "steps": [
+        {
+          "call_index": 1,
+          "tool": "list_services",
+          "server": "telemetry",
+          "args_hash": "10dba1cf",
+          "result_chars": 24,
+          "error": false,
+          "skipped": false,
+          "cite": "list_services#1"
+        },
+        {
+          "call_index": 2,
+          "tool": "search_runbooks",
+          "server": "runbook_search",
+          "args_hash": "abbda088",
+          "result_chars": 2486,
+          "error": false,
+          "skipped": false,
+          "cite": null
+        },
+        {
+          "call_index": 3,
+          "tool": "query_metrics",
+          "server": "telemetry",
+          "args_hash": "d3c09823",
+          "result_chars": 332,
+          "error": false,
+          "skipped": false,
+          "cite": "query_metrics#3"
+        },
+        {
+          "call_index": 4,
+          "tool": "find_traces",
+          "server": "telemetry",
+          "args_hash": "438278e7",
+          "result_chars": 27,
+          "error": false,
+          "skipped": false,
+          "cite": "find_traces#4"
+        },
+        {
+          "call_index": 5,
+          "tool": "query_metrics",
+          "server": "telemetry",
+          "args_hash": "3454bb19",
+          "result_chars": 37,
+          "error": false,
+          "skipped": false,
+          "cite": "query_metrics#5"
+        }
+      ],
+      "answer": "The telemetry shows that the frontend p95 latency is below 1 second and the orders p95 latency is also below 1 second in the last 15 minutes, which contradicts the reported frontend p95 latency above 2 seconds. No slow frontend traces longer than 1 second were found, and there is no CPU usage data for the frontend service. This means the symptom of frontend high latency is not visible in the telemetry. According to the runbook, if frontend latency rises alone with no errors, one should check recent frontend deploys and frontend CPU metrics, which we could not verify due to missing CPU data. Also, if frontend and orders latency rise together, the delay comes from orders, but here both latencies are low in telemetry, so this cannot be confirmed.",
+      "citations": [],
+      "refusal_reason": "model_refused",
+      "tool_score": {
+        "fraction": 0.8,
+        "both_servers": true,
+        "errored": 0
+      },
+      "evidence_fraction": 0.0,
+      "diagnosis_ok": false,
+      "judge_reason": "",
+      "passed": false,
+      "error": null,
+      "trace_id": "7b0f984df004d46d346cfbb60bc2f955"
+    },
+    {
+      "case_id": "slow_handler-3",
+      "fault": "slow_handler",
+      "repeat": 1,
+      "baseline": false,
+      "stop_reason": "answered",
+      "model_calls": 4,
+      "total_tokens": 6925,
+      "wall_seconds": 14.211020874994574,
+      "steps": [
+        {
+          "call_index": 1,
+          "tool": "list_services",
+          "server": "telemetry",
+          "args_hash": "10dba1cf",
+          "result_chars": 24,
+          "error": false,
+          "skipped": false,
+          "cite": "list_services#1"
+        },
+        {
+          "call_index": 2,
+          "tool": "search_runbooks",
+          "server": "runbook_search",
+          "args_hash": "abbda088",
+          "result_chars": 2486,
+          "error": false,
+          "skipped": false,
+          "cite": null
+        },
+        {
+          "call_index": 3,
+          "tool": "query_metrics",
+          "server": "telemetry",
+          "args_hash": "d535fafc",
+          "result_chars": 365,
+          "error": false,
+          "skipped": false,
+          "cite": "query_metrics#3"
+        },
+        {
+          "call_index": 4,
+          "tool": "find_traces",
+          "server": "telemetry",
+          "args_hash": "54cebfda",
+          "result_chars": 27,
+          "error": false,
+          "skipped": false,
+          "cite": "find_traces#4"
+        },
+        {
+          "call_index": 5,
+          "tool": "query_metrics",
+          "server": "telemetry",
+          "args_hash": "4041165f",
+          "result_chars": 37,
+          "error": false,
+          "skipped": false,
+          "cite": "query_metrics#5"
+        }
+      ],
+      "answer": "The telemetry shows that the frontend and orders services have nearly identical p95 latencies around 0.97 seconds, which is below the reported 2 seconds, and no slow frontend traces over 1 second were found. Also, frontend CPU usage is normal with no data indicating saturation. This means the reported frontend p95 latency above 2 seconds is not visible in the telemetry for the last 10 minutes. According to the runbook, if frontend latency rises alone, one should check recent frontend deploys and frontend CPU, but CPU is normal here. If both frontend and orders latency rise together, the delay likely comes from orders, but here orders latency is also normal. Without telemetry evidence of high latency or errors, the cause cannot be determined from the available data.",
+      "citations": [],
+      "refusal_reason": "model_refused",
+      "tool_score": {
+        "fraction": 0.8,
+        "both_servers": true,
+        "errored": 0
+      },
+      "evidence_fraction": 0.0,
+      "diagnosis_ok": false,
+      "judge_reason": "",
+      "passed": false,
+      "error": null,
+      "trace_id": "5250ea45b5a2d7cdeb2af670926186c1"
+    }
+  ]
+}
