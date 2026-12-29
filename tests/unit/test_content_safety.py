@@ -320,3 +320,160 @@ def test_settings_load_without_the_content_safety_variables(full_env):
     assert s.guardrails.timeout_s == 2
     assert s.guardrails.max_calls == 40
     assert ".vault.azure.net" in s.guardrails.host_suffixes
+
+
+def _fail_after(first_calls: int, failing: Callable[[httpx.Request], httpx.Response]):
+    """Answers like the shield for the first calls, then fails."""
+    state = {"n": 0}
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        state["n"] += 1
+        return _analyse(request) if state["n"] <= first_calls else failing(request)
+
+    return handler
+
+
+def _timeout(request: httpx.Request) -> httpx.Response:
+    raise httpx.ReadTimeout("slow", request=request)
+
+
+@pytest.mark.parametrize(
+    "failing, kind",
+    [
+        (lambda r: httpx.Response(429), "HTTP429"),
+        (_timeout, "ReadTimeout"),
+        (lambda r: httpx.Response(200, text="junk"), "MalformedResponse"),
+    ],
+)
+def test_flags_found_before_a_later_call_fails_are_kept(failing, kind):
+    docs = [ATTACK + "a" * 8_000, "b" * 9_000]
+    shield = _shield(Recorder(_fail_after(1, failing)))
+    with pytest.raises(ShieldError) as info:
+        shield.check(None, docs)
+    assert info.value.kind == kind
+    assert info.value.partial == ShieldVerdict(False, (True, False))
+    assert ATTACK not in str(info.value) + repr(info.value)
+
+
+def test_the_call_limit_keeps_the_flags_found_so_far():
+    shield = _shield(Recorder(), max_calls=1)
+    with pytest.raises(ShieldError) as info:
+        shield.check(None, [ATTACK + "a" * 8_000, "b" * 9_000])
+    assert info.value.kind == "CallLimit"
+    assert info.value.partial == ShieldVerdict(False, (True, False))
+
+
+def test_a_flagged_question_is_kept_when_a_later_document_call_fails():
+    handler = _fail_after(1, lambda r: httpx.Response(500))
+    with pytest.raises(ShieldError) as info:
+        _shield(Recorder(handler)).check(f"{ATTACK} q", ["a" * 9_000, "b" * 9_000])
+    assert info.value.partial == ShieldVerdict(True, (False, False))
+
+
+def test_a_first_call_that_fails_has_no_partial_verdict():
+    with pytest.raises(ShieldError) as info:
+        _shield(Recorder(lambda r: httpx.Response(500))).check("q", ["d"])
+    assert info.value.partial is None
+
+
+def test_readable_flags_of_a_malformed_response_are_kept():
+    def handler(request):
+        return httpx.Response(
+            200,
+            json={
+                "userPromptAnalysis": {"attackDetected": True},
+                "documentsAnalysis": [{"attackDetected": True}, {}],
+            },
+        )
+
+    with pytest.raises(ShieldError) as info:
+        _shield(Recorder(handler)).check("q", ["a", "b"])
+    assert info.value.kind == "MalformedResponse"
+    assert info.value.partial == ShieldVerdict(True, (True, False))
+
+
+@pytest.mark.parametrize("body", [{}, {"documentsAnalysis": None}, {"documentsAnalysis": []}])
+def test_no_documents_sent_accepts_a_missing_or_null_analysis(body):
+    def handler(request):
+        return httpx.Response(200, json={"userPromptAnalysis": {"attackDetected": False}, **body})
+
+    assert _shield(Recorder(handler)).check("q", []) == ShieldVerdict(False, ())
+
+
+def test_null_analysis_is_malformed_when_documents_were_sent():
+    def handler(request):
+        return httpx.Response(200, json={"documentsAnalysis": None})
+
+    with pytest.raises(ShieldError) as info:
+        _shield(Recorder(handler)).check(None, ["x"])
+    assert info.value.kind == "MalformedResponse"
+
+
+def test_text_that_cannot_be_encoded_is_a_shield_error_without_the_text():
+    with pytest.raises(ShieldError) as info:
+        _shield(Recorder()).check("bad \ud800 text", [])
+    assert info.value.kind == "UnicodeEncodeError"
+    assert "bad" not in str(info.value) + repr(info.value)
+
+
+def test_an_invalid_url_is_a_shield_error_without_the_url():
+    shield = AzureShield(
+        "https://bad\x00host/",
+        KEY,
+        timeout_s=2,
+        max_calls=5,
+        transport=httpx.MockTransport(_analyse),
+    )
+    with pytest.raises(ShieldError) as info:
+        shield.check("q", [])
+    assert "bad" not in str(info.value) + repr(info.value)
+
+
+def test_blank_pieces_of_a_long_text_are_not_sent():
+    rec = Recorder()
+    text = "a" * 9_900 + " " * 9_800 + "b" * 100
+    verdict = _shield(rec).check(" " * 25_000, [text])
+    assert verdict == ShieldVerdict(False, (False,))
+    sent = [d for b in rec.bodies() for d in b["documents"]]
+    assert sent and all(d.strip() for d in sent)
+    assert all(b["userPrompt"].strip() == "" and b["userPrompt"] == "" for b in rec.bodies())
+
+
+def test_close_and_context_manager_close_the_client():
+    shield = _shield(Recorder())
+    shield.close()
+    assert shield._http.is_closed
+    with _shield(Recorder()) as inner:
+        inner.check("q", [])
+    assert inner._http.is_closed
+
+
+@pytest.mark.parametrize(
+    "endpoint",
+    [
+        "https://cs.example.com?x=1",
+        "https://cs.example.com/#frag",
+        "https://user:pw@cs.example.com",
+        "https://cs.example.com/path",
+        "https://cs.example.com:notaport",
+        "https://cs.example.com:99999",
+        "https://[::1",
+    ],
+)
+def test_build_shield_rejects_odd_endpoints(endpoint):
+    with pytest.raises(SettingsError) as info:
+        build_shield(_on(), {**ENV, "CONTENT_SAFETY_ENDPOINT": endpoint})
+    assert "CONTENT_SAFETY_ENDPOINT" in str(info.value)
+    assert "pw" not in str(info.value) and "frag" not in str(info.value)
+
+
+def test_build_shield_accepts_a_trailing_slash():
+    assert build_shield(_on(), {**ENV, "CONTENT_SAFETY_ENDPOINT": ENDPOINT + "/"})
+
+
+@pytest.mark.parametrize("key", ["schl\u00fcssel", "a\nb"])
+def test_build_shield_rejects_a_key_that_is_not_plain_ascii(key):
+    with pytest.raises(SettingsError) as info:
+        build_shield(_on(), {**ENV, "CONTENT_SAFETY_API_KEY": key})
+    assert "CONTENT_SAFETY_API_KEY" in str(info.value)
+    assert key not in str(info.value)

@@ -103,7 +103,8 @@ known_failures = []
 
 # Guards against prompt injection and leaked secrets. The shield is Azure Content Safety Prompt
 # Shields: it needs CONTENT_SAFETY_ENDPOINT and CONTENT_SAFETY_API_KEY once one switch is on. All
-# switches stay off until the red-team set has been run. `max_calls` is per run; `timeout_s` per call.
+# switches stay off until the red-team set has been run. `max_calls` is per run; `timeout_s` is httpx's limit for each phase
+# of a call (connect, write, read), not for the whole call.
 [guardrails]
 question = false
 runbooks = false

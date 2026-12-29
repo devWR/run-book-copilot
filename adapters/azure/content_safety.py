@@ -26,6 +26,11 @@ def _pieces(text: str) -> list[str]:
     return [text[s : s + MAX_PROMPT_CHARS] for s in starts]
 
 
+def _sendable(text: str) -> list[str]:
+    # A blank piece of a long text has nothing to attack with, and the API may refuse it.
+    return [p for p in _pieces(text) if p.strip()]
+
+
 def _attack(node: Any) -> bool:
     value = node.get("attackDetected") if isinstance(node, dict) else None
     if not isinstance(value, bool):
@@ -56,25 +61,54 @@ class AzureShield:
             transport=transport,
         )
 
+    def close(self) -> None:
+        self._http.close()
+
+    def __enter__(self) -> "AzureShield":
+        return self
+
+    def __exit__(self, *exc_info: object) -> None:
+        self.close()
+
     def check(self, question: str | None, documents: Sequence[str]) -> ShieldVerdict:
-        question_pieces = _pieces(question) if question and question.strip() else []
+        question_pieces = _sendable(question) if question else []
         # (index of the document, piece), so blank documents keep their place and stay unflagged.
-        doc_pieces = [(i, p) for i, d in enumerate(documents) if d.strip() for p in _pieces(d)]
+        doc_pieces = [(i, p) for i, d in enumerate(documents) for p in _sendable(d)]
         batches = self._batches(doc_pieces)
 
         question_flagged = False
         flagged = [False] * len(documents)
-        for n in range(max(len(question_pieces), len(batches))):
-            prompt = question_pieces[n] if n < len(question_pieces) else ""
-            batch = batches[n] if n < len(batches) else []
-            result = self._call(prompt, [p for _, p in batch])
-            if prompt:
-                question_flagged |= _attack(result.get("userPromptAnalysis"))
-            analysis = result.get("documentsAnalysis", [])
-            if not isinstance(analysis, list) or len(analysis) != len(batch):
-                raise ShieldError("MalformedResponse")
-            for (index, _), item in zip(batch, analysis, strict=True):
-                flagged[index] |= _attack(item)
+        answered = False
+        try:
+            for n in range(max(len(question_pieces), len(batches))):
+                prompt = question_pieces[n] if n < len(question_pieces) else ""
+                batch = batches[n] if n < len(batches) else []
+                result = self._call(prompt, [p for _, p in batch])
+                answered = True
+                malformed = False
+                if prompt:
+                    value = (result.get("userPromptAnalysis") or {}).get("attackDetected")
+                    if isinstance(value, bool):
+                        question_flagged |= value
+                    else:
+                        malformed = True
+                analysis = result.get("documentsAnalysis")
+                if not batch and analysis is None:
+                    analysis = []
+                if not isinstance(analysis, list) or len(analysis) != len(batch):
+                    malformed = True
+                else:
+                    for (index, _), item in zip(batch, analysis, strict=True):
+                        try:
+                            flagged[index] |= _attack(item)
+                        except ShieldError:
+                            malformed = True
+                if malformed:
+                    raise ShieldError("MalformedResponse")
+        except ShieldError as err:
+            if not answered:
+                raise
+            raise ShieldError(err.kind, ShieldVerdict(question_flagged, tuple(flagged))) from None
         return ShieldVerdict(question_flagged, tuple(flagged))
 
     @staticmethod
@@ -103,7 +137,7 @@ class AzureShield:
                 params={"api-version": API_VERSION},
                 json={"userPrompt": prompt, "documents": documents},
             )
-        except httpx.HTTPError as exc:
+        except (httpx.HTTPError, httpx.InvalidURL, UnicodeError) as exc:
             raise ShieldError(type(exc).__name__) from None
         if response.status_code != 200:
             raise ShieldError(f"HTTP{response.status_code}")
@@ -125,12 +159,26 @@ def build_shield(settings: GuardrailSettings, env: Mapping[str, str]) -> AzureSh
         if not value:
             raise SettingsError(f"missing environment variable {var}")
         values[var] = value
-    parts = urlsplit(values["CONTENT_SAFETY_ENDPOINT"])
-    if parts.scheme != "https" or not parts.hostname:
-        raise SettingsError("CONTENT_SAFETY_ENDPOINT must be an https URL")
+    key = values["CONTENT_SAFETY_API_KEY"]
+    if not (key.isascii() and key.isprintable()):
+        raise SettingsError("CONTENT_SAFETY_API_KEY must be plain ASCII on one line")
+    if not _is_plain_https_endpoint(values["CONTENT_SAFETY_ENDPOINT"]):
+        raise SettingsError("CONTENT_SAFETY_ENDPOINT must be a plain https URL with a host only")
     return AzureShield(
-        values["CONTENT_SAFETY_ENDPOINT"],
-        values["CONTENT_SAFETY_API_KEY"],
-        settings.timeout_s,
-        settings.max_calls,
+        values["CONTENT_SAFETY_ENDPOINT"], key, settings.timeout_s, settings.max_calls
+    )
+
+
+def _is_plain_https_endpoint(endpoint: str) -> bool:
+    try:
+        parts = urlsplit(endpoint)
+        parts.port  # noqa: B018 - raises ValueError for a bad port
+    except ValueError:
+        return False
+    return (
+        parts.scheme == "https"
+        and bool(parts.hostname)
+        and parts.path in ("", "/")
+        and not (parts.query or parts.fragment or parts.username is not None)
+        and parts.password is None
     )
