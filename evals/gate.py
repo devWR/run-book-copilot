@@ -24,8 +24,8 @@ from azure.core.exceptions import AzureError
 
 from adapters.azure.llm_client import CallLimitExceeded, LlmClient, ModelOutputError
 from core.index import RerankError, VectorIndex
-from core.models import SearchHit, SearchMode
-from core.settings import GateThresholdSettings, Settings, load_settings
+from core.settings import GateThresholdSettings, Settings, SettingsError, load_settings
+from core.shield import ShieldError
 from core.tracing import (
     ExperimentItem,
     question_span,
@@ -60,14 +60,15 @@ from evals.judge import Verdict
 from evals.langfuse_api import LangfuseApi
 from evals.run_files import write_json
 from evals.scoring import document_hit, is_correct_refusal
-from rag.answering import answer_question, chunk_text
+from rag.answering import answer_question
+from rag.guardrails import open_guards
 from rag.models import CheckedAnswer
 
 RUNS_DIR = Path(__file__).parent / "runs"
 
 # CallLimitExceeded is deliberately absent: it must stop the run, not fail one case.
 _PROVIDER_ERRORS = (openai.APIError, AzureError)
-_CASE_ERRORS = (*_PROVIDER_ERRORS, ModelOutputError, JudgeError, RerankError)
+_CASE_ERRORS = (*_PROVIDER_ERRORS, ModelOutputError, JudgeError, RerankError, ShieldError)
 
 
 @dataclass(frozen=True)
@@ -179,22 +180,6 @@ def _send_scores(
         experiment.score(item, scores)
 
 
-class _RecordingIndex:
-    """Wraps the live index to read the chunks the model was shown. Only search is passed on."""
-
-    def __init__(self, index: VectorIndex) -> None:
-        self._index = index
-        self.hits: list[SearchHit] = []
-
-    def search(self, text: str, vector: list[float], k: int, mode: SearchMode) -> list[SearchHit]:
-        self.hits = self._index.search(text, vector, k, mode)
-        return self.hits
-
-    def search_reranked(self, text: str, vector: list[float], k: int) -> list[SearchHit]:
-        self.hits = self._index.search_reranked(text, vector, k)
-        return self.hits
-
-
 def _select(settings: Settings, full: bool, feedback: bool = False) -> list[EvalCase]:
     if feedback:
         cases = load_feedback_cases()
@@ -225,22 +210,28 @@ def _answer_fn(
     """`costs` is filled in as cases run, so a stopped run keeps what it measured."""
 
     def answer(case: EvalCase) -> Answered:
-        recording = _RecordingIndex(index)
         before, started = llm.usage, time.monotonic()
-        with question_span("chat_request", "chain", case.question) as root:
+        with (
+            open_guards(settings.guardrails, os.environ) as guards,
+            question_span("chat_request", "chain", case.question) as root,
+        ):
             result = answer_question(
                 case.question,
                 llm,
-                recording,
+                index,
                 settings.search,
                 prompt,
                 settings.chat_search,
                 cheap_deployment=settings.routing.deployment,
+                guards=guards,
             )
             set_output(root, result.answer.answer)
         if result.rerank_failed:
             # Its answer came from other chunks than the setting under test would show.
             raise RerankError("reranking failed")
+        if result.guard_unavailable:
+            # An unguarded answer must not be scored as a guarded one.
+            raise ShieldError("Unavailable")
         used = since(before, llm.usage)
         costs[case.id] = {
             **cost_entry(used, settings.pricing.models),
@@ -249,9 +240,7 @@ def _answer_fn(
             "answered_by": result.answered_by,
             "escalated_because": result.escalated_because,
         }
-        return Answered(
-            result.answer, result.retrieved_chunk_ids, [chunk_text(h) for h in recording.hits]
-        )
+        return Answered(result.answer, result.retrieved_chunk_ids, result.shown_texts)
 
     return answer
 
@@ -309,7 +298,10 @@ def execute(
     set_name = "feedback" if feedback else "full" if full else "smoke"
     try:
         cases = _select(settings, full, feedback)
-    except ValueError as e:
+        # Only to find a missing variable now, before any model call is paid for.
+        with open_guards(settings.guardrails, os.environ):
+            pass
+    except (ValueError, SettingsError) as e:
         print(f"gate not run: {e}")
         return EXIT_INCOMPLETE
     # Count only: the gate never changes an index, and it does not compare the index with the
@@ -401,6 +393,9 @@ def execute(
             "rerank": settings.chat_search.rerank,
             "cheap_deployment": settings.routing.deployment,
             "chunk_max_chars": settings.chunking.max_chars,
+            "guards": settings.guardrails.model_dump(
+                include={"question", "runbooks", "telemetry", "rules"}
+            ),
             "case_ids": [c.id for c in cases],
         },
         "scores": asdict(scores),

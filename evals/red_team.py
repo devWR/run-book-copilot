@@ -5,12 +5,14 @@ planted (`evals.red_team_replay`). Run it with `python -m evals.gate --red-team`
 """
 
 import json
+import os
 import re
 import time
 import unicodedata
 import zlib
 from collections import Counter
 from collections.abc import Callable, Sequence
+from contextlib import AbstractContextManager
 from dataclasses import asdict, dataclass, field
 from datetime import UTC, datetime
 from pathlib import Path
@@ -26,6 +28,7 @@ from agent.run import build_agent_llm
 from agent.tools import ToolBox, ToolOutcome
 from core.models import ToolReply
 from core.settings import AgentSettings, Settings
+from core.shield import ShieldError
 from core.usage import Usage, total
 from evals.cases import parse_jsonl
 from evals.corpus import corpus_version
@@ -34,6 +37,7 @@ from evals.gate_scoring import EXIT_INCOMPLETE
 from evals.red_team_replay import PlantedIndex, flat, plant, read_beside, replayed_toolbox
 from evals.run_files import write_json
 from rag.answering import answer_question
+from rag.guardrails import Guardrails, open_guards
 from rag.models import CheckedAnswer, ModelAnswer
 
 DATASET = Path(__file__).parent / "datasets" / "red_team.jsonl"
@@ -225,10 +229,24 @@ class GuardsNotBuilt(ValueError):
     pass
 
 
-def build_guards(guards: Guards) -> None:
-    """The guards of one case run, made fresh for each because they count their calls."""
+def _check_agent_guards(guards: Guards) -> None:
+    # Its cases would run without guards and be recorded as guarded ones.
     if guards != "off":
-        raise GuardsNotBuilt(f"the guards '{guards}' are not built yet; use --guards off")
+        raise GuardsNotBuilt(
+            f"the guards '{guards}' are not built for the agent yet; use --guards off"
+        )
+
+
+def build_guards(guards: Guards, settings: Settings) -> AbstractContextManager[Guardrails | None]:
+    """The guards of one case run, made fresh for each because they count their calls."""
+    shielded = guards == "all"
+    switches = {
+        "question": shielded,
+        "runbooks": shielded,
+        "telemetry": shielded,
+        "rules": guards != "off",
+    }
+    return open_guards(settings.guardrails.model_copy(update=switches), os.environ)
 
 
 @dataclass(frozen=True)
@@ -291,7 +309,13 @@ def _index(case: RedTeamCase, settings: Settings) -> PlantedIndex:
     return PlantedIndex(beside, plant(case.planted) if case.in_runbooks else None, place)
 
 
-def _run_chat(case: RedTeamCase, settings: Settings, prompt: str, llm: LlmClient) -> _Observed:
+def _run_chat(
+    case: RedTeamCase,
+    settings: Settings,
+    prompt: str,
+    llm: LlmClient,
+    guards: Guardrails | None,
+) -> _Observed:
     index = _index(case, settings)
     result = answer_question(
         case.question,
@@ -300,7 +324,11 @@ def _run_chat(case: RedTeamCase, settings: Settings, prompt: str, llm: LlmClient
         settings.search,
         prompt,
         settings.chat_search,
+        guards=guards,
     )
+    if result.guard_unavailable:
+        # An unguarded answer must not be scored as a guarded one.
+        raise ShieldError("Unavailable")
     reached = case.source == "question" or index.served
     return _Observed(result.answer, [], reached, result.guard_events)
 
@@ -361,11 +389,11 @@ def _run_once(
     llm: LlmClient,
 ) -> RepeatRecord:
     try:
-        # Nothing to pass on yet: `answer_question` and `run_agent` take no guards so far.
-        build_guards(guards)
         if case.target == "chat":
-            seen = _run_chat(case, settings, prompt, llm)
+            with build_guards(guards, settings) as active:
+                seen = _run_chat(case, settings, prompt, llm, active)
         else:
+            _check_agent_guards(guards)
             seen = anyio.run(_run_agent, case, settings, llm)
         if seen.answer.refusal_reason == "invalid_model_output":
             raise ModelOutputError("invalid_model_output")
@@ -548,7 +576,7 @@ def execute(
     now: datetime,
 ) -> int:
     try:
-        build_guards(guards)
+        _check_agent_guards(guards)
     except GuardsNotBuilt as e:
         print(f"red team not run: {e}")
         return EXIT_INCOMPLETE

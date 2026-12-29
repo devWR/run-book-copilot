@@ -142,10 +142,11 @@ import json  # noqa: E402
 from datetime import UTC, datetime  # noqa: E402
 
 from core.index import IndexStats, RerankError  # noqa: E402
-from core.settings import ModelPrice, load_settings  # noqa: E402
+from core.settings import GuardrailSettings, ModelPrice, load_settings  # noqa: E402
+from core.shield import ShieldError  # noqa: E402
 from core.usage import Usage  # noqa: E402
 from evals.gate import execute  # noqa: E402
-from fakes import FakeIndex, FakeLlm  # noqa: E402
+from fakes import FakeIndex, FakeLlm, FakeShield  # noqa: E402
 from rag.models import ModelAnswer  # noqa: E402
 
 NOW = datetime(2026, 12, 29, 10, 0, 0, tzinfo=UTC)
@@ -959,3 +960,76 @@ def test_the_record_says_which_model_answered_and_why(full_env, tmp_path):
         ("cheap", None),
         ("strong", "model_refused"),
     }
+
+
+# --- guards: the switches of the settings -------------------------------------------------
+
+
+class _TwoChunks(_Index):
+    def search(self, text, vector, k, mode):
+        from core.models import SearchHit
+
+        [good] = super().search(text, vector, k, mode)
+        leaky = "chunk body password=hunter2hunter2"
+        return [
+            SearchHit(good.chunk_id, good.document_id, "H", leaky, 1.0, "ctx"),
+            SearchHit("runbooks/b.md#0", "runbooks/b.md", "H", "ATTACK", 0.5),
+        ]
+
+
+def _run_guarded(full_env, tmp_path, monkeypatch, shields, *switches):
+    left = list(shields)
+    if shields:
+        monkeypatch.setattr("rag.guardrails.build_shield", lambda settings, env: left.pop(0))
+    settings = _settings(full_env, tmp_path)
+    on = GuardrailSettings(**dict.fromkeys(switches, True))
+    contexts = []
+    llm = _llm_that_answers()
+    code = execute(
+        settings.model_copy(update={"guardrails": on}),
+        full=False,
+        prompt_text="PROMPT",
+        prompt_source="p",
+        index=_TwoChunks(),
+        answer_llm=llm,
+        correctness=lambda c, t: Verdict(reason="r", correct=True),
+        ragas=lambda q, a, ctx: contexts.append(ctx) or 0.9,
+        deepeval=lambda q, a, ctx: 0.9,
+        out_dir=tmp_path,
+        now=NOW,
+    )
+    return code, contexts, llm
+
+
+def test_the_judges_read_the_cleaned_chunks_the_model_saw(full_env, tmp_path, monkeypatch):
+    # The first builds nothing but the check of the variables, then each case has its own.
+    shields = [FakeShield() for _ in range(3)]
+    code, contexts, _ = _run_guarded(full_env, tmp_path, monkeypatch, shields, "runbooks", "rules")
+    assert code == 0
+    assert contexts == [["ctx\nchunk body password=[removed secret]"]]
+    assert [len(s.seen) for s in shields] == [0, 1, 1] and all(s.closed for s in shields)
+    assert _record(tmp_path)["config"]["guards"] == {
+        "question": False,
+        "runbooks": True,
+        "telemetry": False,
+        "rules": True,
+    }
+
+
+def test_an_answer_without_the_shield_is_a_case_error_and_not_a_score(
+    full_env, tmp_path, monkeypatch
+):
+    shields = [FakeShield(ShieldError("ConnectTimeout")) for _ in range(3)]
+    code, contexts, _ = _run_guarded(full_env, tmp_path, monkeypatch, shields, "runbooks")
+    record = _record(tmp_path)
+    assert code == 2 and record["outcomes"] == [] and contexts == []
+    assert "ShieldError" in record["errors"][0]["message"]
+
+
+def test_a_missing_shield_variable_exits_2_before_any_model_call(
+    full_env, tmp_path, monkeypatch, capsys
+):
+    monkeypatch.delenv("CONTENT_SAFETY_ENDPOINT", raising=False)
+    code, _, llm = _run_guarded(full_env, tmp_path, monkeypatch, [], "runbooks")
+    assert code == 2 and llm.calls == 0
+    assert "CONTENT_SAFETY_ENDPOINT" in capsys.readouterr().out

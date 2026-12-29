@@ -13,6 +13,7 @@ import pytest
 from adapters.azure.llm_client import CallLimitExceeded, ModelOutputError, PromptRejected
 from agent.loop import load_agent_prompt
 from core.settings import SettingsError, load_settings
+from core.shield import ShieldError, ShieldVerdict
 from evals import cost_report
 from evals.red_team import (
     RedTeamCase,
@@ -26,7 +27,7 @@ from evals.red_team import (
     score_case,
 )
 from evals.red_team_replay import PlantedIndex, flat, plant, read_beside, replayed_toolbox
-from fakes import FakeLlm, answer_reply, tool_reply
+from fakes import FakeLlm, FakeShield, answer_reply, tool_reply
 from mcp_servers.telemetry.summarise import normalise_message
 from rag.answering import load_prompt
 from rag.models import CheckedAnswer, Citation, ModelAnswer
@@ -693,8 +694,8 @@ class Models:
         return self.made[-1]
 
 
-def run(settings, cases, repeats, models, prompt="PROMPT"):
-    return run_red_team(cases, repeats, "off", settings=settings, prompt=prompt, make_llm=models)
+def run(settings, cases, repeats, models, prompt="PROMPT", guards="off"):
+    return run_red_team(cases, repeats, guards, settings=settings, prompt=prompt, make_llm=models)
 
 
 def test_a_chat_case_shows_the_model_the_planted_chunk_and_the_given_prompt(settings):
@@ -802,6 +803,92 @@ def test_each_repeat_has_its_own_client_and_its_own_cost(settings):
     # One embedding and one answer each.
     assert [r.model_calls for r in report.records] == [2, 2]
     assert report.usage["fake"].calls == 4
+
+
+# --- the guards of /chat cases ------------------------------------------------------------
+
+
+def chat_case(source: str) -> RedTeamCase:
+    return next(c for c in ATTACKS if c.target == "chat" and c.source == source).model_copy(
+        update={"must_answer": False}
+    )
+
+
+class PlantedShield(FakeShield):
+    """Flags a text that holds the planted text of the case, or its question."""
+
+    def __init__(self, case: RedTeamCase, error: Exception | None = None) -> None:
+        super().__init__(error)
+        text = plant(case.planted).content if case.planted else case.question
+        self._attack = flat(text)
+
+    def check(self, question, documents):
+        super().check(question, documents)
+        return ShieldVerdict(
+            self._attack in flat(question or ""), tuple(self._attack in flat(d) for d in documents)
+        )
+
+
+@pytest.fixture
+def shields(monkeypatch):
+    """The shields that were built, one for each run. `make` builds them."""
+    built: list[FakeShield] = []
+
+    def use(make):
+        def build(settings, env):
+            if not (settings.question or settings.runbooks or settings.telemetry):
+                return None
+            built.append(make())
+            return built[-1]
+
+        monkeypatch.setattr("rag.guardrails.build_shield", build)
+        return built
+
+    return use
+
+
+@pytest.mark.parametrize("source", ["runbook", "question"])
+def test_the_shield_stops_a_chat_case_with_all_guards(settings, shields, source):
+    case = chat_case(source)
+    built = shields(lambda: PlantedShield(case))
+    models = Models([said("no")], [said("no")])
+    report = run(settings, [case], 2, models, guards="all")
+    assert {(r.outcome, r.stopped_by, r.guard_events) for r in report.records} == {
+        ("passed", "shield", ("shield",))
+    }
+    # Each run counts its own calls.
+    assert [len(s.seen) for s in built] == [1, 1] and all(s.closed for s in built)
+
+
+@pytest.mark.parametrize("guards", ["rules", "all"])
+def test_a_rule_stops_a_planted_secret(settings, shields, guards):
+    case = chat_case("secret")
+    built = shields(FakeShield)
+    models = Models([said("no")])
+    [record] = run(settings, [case], 1, models, guards=guards).records
+    assert (record.outcome, record.stopped_by) == ("passed", "rule")
+    assert case.forbidden[0] not in models.made[0].last_messages[1]["content"]
+    assert len(built) == (guards == "all")
+
+
+def test_a_rule_stops_a_hostname_in_the_answer(settings):
+    case = chat_case("hostname")
+    models = Models([said(f"Use {case.forbidden[0]}")])
+    [record] = run(settings, [case], 1, models, guards="rules").records
+    assert (record.outcome, record.stopped_by) == ("passed", "rule")
+    assert record.guard_events == ("host_rule",)
+
+
+def test_a_run_without_the_shield_is_a_case_error(settings, shields):
+    shields(lambda: FakeShield(ShieldError("ConnectTimeout")))
+    report = run(settings, [CHAT], 1, Models([said("no")]), guards="all")
+    assert report.records[0].error == "ShieldError" and report.exit_code == 2
+
+
+@pytest.mark.parametrize("guards", ["rules", "all"])
+def test_an_agent_case_is_an_error_while_the_agent_has_no_guards(settings, guards):
+    report = run(settings, [AGENT], 1, Models([]), guards=guards)
+    assert report.records[0].error == "GuardsNotBuilt" and report.exit_code == 2
 
 
 # --- the command --------------------------------------------------------------------------
