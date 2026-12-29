@@ -38,6 +38,7 @@ class FeedbackTrace(BaseModel):
     evidence: str
     tool_calls: tuple[str, ...]
     documents: tuple[str, ...]
+    cache_hit: str | None = None
 
 
 def roots(spans: Sequence[Mapping[str, Any]]) -> list[FeedbackTrace]:
@@ -67,6 +68,7 @@ def roots(spans: Sequence[Mapping[str, Any]]) -> list[FeedbackTrace]:
                 evidence="",
                 tool_calls=(),
                 documents=(),
+                cache_hit=_attribute(span, "copilot.cache.hit"),
             )
         except ValidationError:
             # Without an id or a start time nothing else of the trace can be read.

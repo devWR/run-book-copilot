@@ -36,6 +36,15 @@ embed_batch_size = 16
 [answer]
 temperature = 0.0
 
+# Repeated /chat questions, answered from memory. Evals never use it. Restart the API after an
+# ingestion. A similar question must also hold the same `names`, numbers and negation.
+[answer_cache]
+enabled = false
+max_entries = 500
+ttl_s = 3600
+similarity_threshold = 0.95     # first guess, to be measured with evals.cache_eval
+names = ["frontend", "orders", "payments", "inventory", "postgres", "kubernetes", "prometheus"]
+
 [eval]
 judge_deployment = "gpt-4o"
 index_name = "runbooks-eval"   # separate from the live index so a grid run never touches it

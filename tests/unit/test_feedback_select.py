@@ -112,3 +112,8 @@ def test_the_seed_decides_the_sample_and_the_input_order_does_not():
     assert len(first) == 10
     assert picked(list(reversed(traces)), seed=7) == first
     assert picked(traces, seed=8) != first
+
+
+def test_a_cached_answer_is_skipped_because_its_trace_has_no_evidence():
+    traces = [trace(1, cache_hit="similar"), trace(2)]
+    assert [p.trace_id for p in picked(traces)] == ["t02"]

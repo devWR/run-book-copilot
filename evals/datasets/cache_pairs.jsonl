@@ -1,0 +1,40 @@
+{"id": "s01", "kind": "same", "split": "tuning", "first": "How do I tell whether orders is what makes the frontend slow?", "second": "The frontend is slow. How can I check if orders is the reason?"}
+{"id": "s02", "kind": "same", "split": "measurement", "first": "What is the default connection pool size per orders replica?", "second": "How many database connections does each orders replica get by default?"}
+{"id": "s03", "kind": "same", "split": "tuning", "first": "Which metric shows a memory leak in payments?", "second": "What metric tells me that payments is leaking memory?"}
+{"id": "s04", "kind": "same", "split": "measurement", "first": "Which index does the orders history query need?", "second": "The orders order-history query relies on which index?"}
+{"id": "s05", "kind": "same", "split": "tuning", "first": "What is the latency objective for orders?", "second": "What latency target does the orders service have?"}
+{"id": "s06", "kind": "same", "split": "measurement", "first": "How do I switch payments to the fallback card processor?", "second": "What are the steps to move payments over to the backup card processor?"}
+{"id": "s07", "kind": "same", "split": "tuning", "first": "Who gets paged when payments returns 500s at night?", "second": "Payments gives 500s at night, who is paged?"}
+{"id": "s08", "kind": "same", "split": "measurement", "first": "Why does the first page load take about ten seconds in the morning?", "second": "The first page of the morning needs about ten seconds, why?"}
+{"id": "s09", "kind": "same", "split": "tuning", "first": "How do I recreate the customer_id index in the orders database without blocking writes?", "second": "What is the way to rebuild the customer_id index of the orders database while writes continue?"}
+{"id": "s10", "kind": "same", "split": "measurement", "first": "How many payments restarts trigger a page?", "second": "After how many restarts of payments does someone get paged?"}
+{"id": "s11", "kind": "same", "split": "tuning", "first": "Why is a Kubernetes pod stuck in Pending?", "second": "What keeps a Kubernetes pod in the Pending state?"}
+{"id": "s12", "kind": "same", "split": "measurement", "first": "How soon after a SEV-1 is the review meeting?", "second": "When must the review meeting take place after a SEV-1?"}
+{"id": "s13", "kind": "same", "split": "tuning", "first": "What can use up all database connections in orders?", "second": "Which problems exhaust the orders database connections?"}
+{"id": "s14", "kind": "same", "split": "measurement", "first": "Is growing payments memory normal?", "second": "Payments memory keeps growing, is that expected behaviour?"}
+{"id": "s15", "kind": "same", "split": "tuning", "first": "Why does Prometheus have no data for a Kubernetes service?", "second": "Prometheus shows nothing for one Kubernetes service. What is the reason?"}
+{"id": "s16", "kind": "same", "split": "measurement", "first": "Checkout fails for some customers. What should I look at first?", "second": "Some customers cannot check out. Where do I start looking?"}
+{"id": "s17", "kind": "same", "split": "tuning", "first": "Why does orders return 503 to the frontend?", "second": "The frontend gets 503 from orders. What causes it?"}
+{"id": "s18", "kind": "same", "split": "measurement", "first": "How do I find slow queries in orders?", "second": "What is the best way to spot slow queries in orders?"}
+{"id": "s19", "kind": "same", "split": "tuning", "first": "What happens in orders when payments times out?", "second": "How does orders behave when a call to payments times out?"}
+{"id": "s20", "kind": "same", "split": "measurement", "first": "How do I roll back the last orders release?", "second": "What is the procedure to undo the latest orders release?"}
+{"id": "d01", "kind": "different", "split": "tuning", "first": "Why is orders slow?", "second": "Why is payments slow?"}
+{"id": "d02", "kind": "different", "split": "measurement", "first": "Orders returns 503, what is wrong?", "second": "Orders returns 500, what is wrong?"}
+{"id": "d03", "kind": "different", "split": "tuning", "first": "What is the latency objective for orders?", "second": "What is the latency objective for the frontend?"}
+{"id": "d04", "kind": "different", "split": "measurement", "first": "What is the default connection pool size in orders?", "second": "What is the maximum connection pool size in orders?"}
+{"id": "d05", "kind": "different", "split": "tuning", "first": "How do I raise the orders pool size?", "second": "How do I lower the orders pool size?"}
+{"id": "d06", "kind": "different", "split": "measurement", "first": "How do I turn on the fallback card processor in payments?", "second": "How do I turn off the fallback card processor in payments?"}
+{"id": "d07", "kind": "different", "split": "tuning", "first": "Can orders wait 3 seconds for payments?", "second": "Can orders wait 1.5 seconds for payments?"}
+{"id": "d08", "kind": "different", "split": "measurement", "first": "Orders is slow and there are errors. Why?", "second": "Orders is slow and there are no errors. Why?"}
+{"id": "d09", "kind": "different", "split": "tuning", "first": "Who owns the payments service?", "second": "Who owns the orders service?"}
+{"id": "d10", "kind": "different", "split": "measurement", "first": "How do I create the customer_id index in orders?", "second": "How do I drop the customer_id index in orders?"}
+{"id": "d11", "kind": "different", "split": "tuning", "first": "Why does payments use so much memory?", "second": "Why does payments use so much CPU?"}
+{"id": "d12", "kind": "different", "split": "measurement", "first": "Orders is slow after a release. What do I do?", "second": "Orders is slow before a release. What do I do?"}
+{"id": "d13", "kind": "different", "split": "tuning", "first": "What does orders do when payments times out?", "second": "What does orders do when the database times out?"}
+{"id": "d14", "kind": "different", "split": "measurement", "first": "How do I scale orders up?", "second": "How do I scale orders down?"}
+{"id": "d15", "kind": "different", "split": "tuning", "first": "Why did payments restart?", "second": "How do I restart payments?"}
+{"id": "d16", "kind": "different", "split": "measurement", "first": "Which alert fires when orders is slow?", "second": "Which dashboard shows that orders is slow?"}
+{"id": "d17", "kind": "different", "split": "tuning", "first": "How soon after a SEV-1 is the review meeting?", "second": "How soon after a SEV-2 is the review meeting?"}
+{"id": "d18", "kind": "different", "split": "measurement", "first": "Why is a Kubernetes pod stuck in Pending?", "second": "Why is a Kubernetes pod stuck in Terminating?"}
+{"id": "d19", "kind": "different", "split": "tuning", "first": "How long does a request wait for a database connection in orders?", "second": "How long does a database query take in orders?"}
+{"id": "d20", "kind": "different", "split": "measurement", "first": "What is the readiness probe of payments?", "second": "What is the liveness probe of payments?"}

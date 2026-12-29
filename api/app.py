@@ -23,6 +23,7 @@ from core.index import VectorIndex
 from core.settings import Settings, load_settings
 from core.tracing import configure_tracing, flush_tracing, question_span, set_answer
 from rag.answering import answer_question, load_prompt
+from rag.cache import AnswerCache
 from rag.models import Citation, RefusalReason
 
 logging.basicConfig(level=logging.INFO, stream=sys.stderr)
@@ -94,6 +95,21 @@ def get_index() -> VectorIndex:
 
 
 @lru_cache(maxsize=1)
+def _cache() -> AnswerCache:
+    cache = get_settings().answer_cache
+    return AnswerCache(
+        max_entries=cache.max_entries,
+        ttl_s=cache.ttl_s,
+        threshold=cache.similarity_threshold,
+        names=cache.names,
+    )
+
+
+def get_cache(settings: Annotated[Settings, Depends(get_settings)]) -> AnswerCache | None:
+    return _cache() if settings.answer_cache.enabled else None
+
+
+@lru_cache(maxsize=1)
 def get_prompt() -> str:
     return load_prompt()
 
@@ -110,11 +126,18 @@ def chat(
     llm: Annotated[LlmClient, Depends(get_llm)],
     index: Annotated[VectorIndex, Depends(get_index)],
     prompt: Annotated[str, Depends(get_prompt)],
+    cache: Annotated[AnswerCache | None, Depends(get_cache)],
 ) -> ChatResponse:
     try:
         with question_span("chat_request", "chain", request.question) as root:
             result = answer_question(
-                request.question, llm, index, settings.search, prompt, settings.chat_search
+                request.question,
+                llm,
+                index,
+                settings.search,
+                prompt,
+                settings.chat_search,
+                cache,
             )
             answer = result.answer
             set_answer(

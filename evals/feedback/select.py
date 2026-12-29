@@ -8,6 +8,7 @@ from pydantic import BaseModel, ConfigDict
 
 from evals.feedback.traces import FeedbackTrace
 from evals.langfuse_api import EVAL_ENVIRONMENT
+from rag.cache import normalise_question
 
 
 class Picked(BaseModel):
@@ -16,10 +17,6 @@ class Picked(BaseModel):
     trace_id: str
     flagged: bool
     random: bool
-
-
-def normalise_question(text: str) -> str:
-    return " ".join(text.casefold().split())
 
 
 def is_flagged(trace: FeedbackTrace) -> bool:
@@ -41,6 +38,8 @@ def candidates(
         for t in traces
         if t.environment != EVAL_ENVIRONMENT
         and t.trace_id not in reviewed
+        # A cached answer has no evidence in its trace. The first time it was given, it had.
+        and t.cache_hit is None
         and normalise_question(t.question) not in known
     ]
     return sorted(kept, key=lambda t: (t.started_at, t.trace_id), reverse=True)

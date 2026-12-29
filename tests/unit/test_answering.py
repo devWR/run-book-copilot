@@ -6,8 +6,10 @@ from adapters.azure.llm_client import CallLimitExceeded, ModelOutputError
 from core.index import RerankError
 from core.models import Chunk, IndexedChunk
 from core.settings import ChatSearchSettings, SearchSettings
+from core.tracing import question_span
 from fakes import FakeIndex, FakeLlm
 from rag.answering import answer_question, load_prompt
+from rag.cache import AnswerCache
 from rag.models import Citation, ModelAnswer
 
 FIRST_ID, SECOND_ID = "r.md#0#aaaaaaaaaaaa", "s.md#0#bbbbbbbbbbbb"
@@ -145,3 +147,50 @@ def test_a_ranker_failure_falls_back_to_the_normal_search(idx_two, prompt, caplo
     # The normal number of chunks, not the smaller one.
     assert r.retrieved_chunk_ids == [FIRST_ID, SECOND_ID]
     assert r.rerank_failed and r.answer.answerable
+
+
+def _cache() -> AnswerCache:
+    return AnswerCache(max_entries=5, ttl_s=60, threshold=0.9, names=("orders", "payments"))
+
+
+def test_the_same_question_costs_no_call_the_second_time(idx_two, prompt):
+    cache = _cache()
+    first_llm = FakeLlm(max_calls=3, chat=[GOOD_ANSWER])
+    first = answer_question("why slow?", first_llm, idx_two, SEARCH, prompt, cache=cache)
+    llm = FakeLlm(max_calls=0)
+    second = answer_question("Why  SLOW?", llm, idx_two, SEARCH, prompt, cache=cache)
+    assert first.cached is None and second.cached == "exact"
+    assert second.answer == first.answer and llm.calls == 0
+
+
+def test_a_similar_question_costs_one_embedding(idx_two, prompt):
+    class SameVector(FakeLlm):
+        def embed(self, texts):
+            super().embed(texts)
+            return [[1.0, 0.0] for _ in texts]
+
+    cache = _cache()
+    first_llm = SameVector(max_calls=3, chat=[GOOD_ANSWER])
+    answer_question("why is orders slow?", first_llm, idx_two, SEARCH, prompt, cache=cache)
+    llm = SameVector(max_calls=1)
+    r = answer_question("orders is slow, why?", llm, idx_two, SEARCH, prompt, cache=cache)
+    assert r.cached == "similar" and llm.calls == 1
+
+
+def test_a_refusal_is_asked_again(idx_two, prompt):
+    cache = _cache()
+    llm = FakeLlm(max_calls=4, chat=[REFUSAL_ANSWER, GOOD_ANSWER])
+    assert not answer_question("q", llm, idx_two, SEARCH, prompt, cache=cache).answer.answerable
+    assert answer_question("q", llm, idx_two, SEARCH, prompt, cache=cache).answer.answerable
+
+
+def test_a_cache_hit_is_on_the_root_span(idx_two, prompt, spans):
+    cache = _cache()
+    llm = FakeLlm(max_calls=3, chat=[GOOD_ANSWER])
+    for _ in range(2):
+        with question_span("chat_request", "chain", "q"):
+            answer_question("q", llm, idx_two, SEARCH, prompt, cache=cache)
+    first, second = [s for s in spans.get_finished_spans() if s.name == "chat_request"]
+    assert "copilot.cache.hit" not in first.attributes
+    assert second.attributes["copilot.cache.hit"] == "exact"
+    assert second.attributes["copilot.cache.similarity"] == 1.0

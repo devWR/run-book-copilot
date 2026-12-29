@@ -33,3 +33,5 @@ class ChatResult(BaseModel):
     top_score: float | None
     # Reranking was asked for and failed, so the chunks came from the plain search.
     rerank_failed: bool = False
+    # Set when the answer came from the cache: the same question, or a similar one.
+    cached: Literal["exact", "similar"] | None = None
