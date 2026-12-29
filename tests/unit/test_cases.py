@@ -78,3 +78,68 @@ def test_load_cases_reads_jsonl(tmp_path: Path) -> None:
     cases = load_cases(path)
     assert [c.id for c in cases] == ["c1"]
     assert cases[0].expected_documents == ("runbooks/a.md",)
+
+
+def _row(**overrides: object) -> dict[str, object]:
+    row: dict[str, object] = {
+        "id": "f1",
+        "question": "q?",
+        "type": "easy",
+        "expected_documents": ["runbooks/a.md"],
+        "reference_answer": "ref",
+        "notes": "n",
+        "source_trace_id": "abc123",
+        "added_on": "2026-12-29",
+    }
+    row.update(overrides)
+    return row
+
+
+def test_the_new_fields_are_optional_and_default_to_none() -> None:
+    case = make()
+    assert case.source_trace_id is None and case.added_on is None
+
+
+def test_a_feedback_file_with_one_case_loads(tmp_path: Path) -> None:
+    from datetime import date
+
+    from evals.cases import load_feedback_cases
+
+    path = tmp_path / "f.jsonl"
+    path.write_text(json.dumps(_row()) + "\n", encoding="utf-8")
+    [case] = load_feedback_cases(path)
+    assert case.source_trace_id == "abc123" and case.added_on == date(2026, 12, 29)
+
+
+def test_a_missing_feedback_file_gives_no_cases(tmp_path: Path) -> None:
+    from evals.cases import load_feedback_cases
+
+    assert load_feedback_cases(tmp_path / "none.jsonl") == []
+
+
+def test_duplicate_feedback_ids_are_refused(tmp_path: Path) -> None:
+    from evals.cases import load_feedback_cases
+
+    path = tmp_path / "f.jsonl"
+    path.write_text(json.dumps(_row()) + "\n" + json.dumps(_row()) + "\n", encoding="utf-8")
+    with pytest.raises(ValueError, match="unique"):
+        load_feedback_cases(path)
+
+
+def test_a_broken_line_names_the_line_and_not_its_content(tmp_path: Path) -> None:
+    from evals.cases import load_feedback_cases
+
+    path = tmp_path / "f.jsonl"
+    path.write_text(json.dumps(_row()) + "\n{not json SECRET\n", encoding="utf-8")
+    with pytest.raises(ValueError, match="line 2") as info:
+        load_feedback_cases(path)
+    assert "SECRET" not in str(info.value)
+
+
+def test_an_invalid_case_names_the_line(tmp_path: Path) -> None:
+    from evals.cases import load_feedback_cases
+
+    path = tmp_path / "f.jsonl"
+    path.write_text(json.dumps(_row(expected_documents=[])) + "\n", encoding="utf-8")
+    with pytest.raises(ValueError, match="line 1"):
+        load_feedback_cases(path)

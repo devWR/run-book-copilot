@@ -1,12 +1,15 @@
 import json
+from datetime import date
 from pathlib import Path
 from typing import Self
 
 from pydantic import BaseModel, ConfigDict, field_validator, model_validator
 
 from demo_system.ground_truth import load_faults
+from evals.cases import parse_jsonl
 
 DATASET = Path(__file__).parent / "agent_cases.jsonl"
+FEEDBACK_DATASET = Path(__file__).parent / "agent_feedback_cases.jsonl"
 TOOLS = frozenset(
     {"search_runbooks", "list_services", "query_metrics", "search_logs", "find_traces", "get_trace"}
 )
@@ -22,6 +25,8 @@ class AgentCase(BaseModel):
     expect_tools: tuple[str, ...]
     expect_diagnosis: str
     expect_evidence: tuple[str, ...]
+    source_trace_id: str | None = None
+    added_on: date | None = None
 
     @field_validator("expect_tools")
     @classmethod
@@ -61,4 +66,17 @@ def load_agent_cases(path: Path = DATASET) -> list[AgentCase]:
     for switch in faults:
         if sum(c.fault == switch for c in cases) != CASES_PER_FAULT:
             raise ValueError(f"fault {switch} needs exactly {CASES_PER_FAULT} cases")
+    return cases
+
+
+def load_agent_feedback_cases(path: Path = FEEDBACK_DATASET) -> list[AgentCase]:
+    if not path.exists():
+        return []
+    cases = parse_jsonl(path, AgentCase.model_validate)
+    if len({c.id for c in cases}) != len(cases):
+        raise ValueError(f"{path.name}: case ids must be unique")
+    known = {f.switch for f in load_faults()}
+    for c in cases:
+        if c.fault not in known:
+            raise ValueError(f"{path.name}: case {c.id}: unknown fault {c.fault!r}")
     return cases

@@ -51,6 +51,13 @@ def test_the_prompt_says_that_the_blocks_are_data_and_names_every_problem():
         assert f"`{problem}`" in prompt
 
 
+def test_the_prompt_decides_refusals_before_it_ranks_problems():
+    prompt = load_triage_prompt()
+    assert "use only `wrong_refusal` or ok" in prompt
+    assert prompt.index("`wrong_refusal`") < prompt.index("`contradicted`")
+    assert "no valid citation" in prompt and "invalid response" in prompt
+
+
 @pytest.mark.parametrize(
     "reply",
     [

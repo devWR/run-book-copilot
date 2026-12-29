@@ -1,14 +1,15 @@
 import json
 from datetime import timedelta
 from pathlib import Path
+from types import SimpleNamespace
 
 import httpx
 import openai
 import pytest
 from feedback_spans import T0, FakeApi, chat_trace, root_span, search_span
 
-from adapters.azure.llm_client import ModelOutputError
-from core.settings import FeedbackSettings
+from adapters.azure.llm_client import CallLimitExceeded, ModelOutputError
+from core.settings import FeedbackSettings, load_settings
 from evals.feedback import __main__ as command
 from evals.feedback import collect as collect_module
 from evals.feedback.batch import load_newest
@@ -93,7 +94,7 @@ def test_a_trace_that_cannot_be_rebuilt_gets_no_judge_call(tmp_path, spans):
     assert (batch.items[0].triage, batch.items[0].triage_error) == (None, None)
 
 
-@pytest.mark.parametrize("error", [provider_error(), ModelOutputError(SECRET)])
+@pytest.mark.parametrize("error", [provider_error(), ModelOutputError(SECRET), IndexError(SECRET)])
 def test_a_judge_error_is_stored_as_its_type_and_the_next_is_judged(tmp_path, error):
     batch, finished = run(FakeApi(traces(2)), FakeLlm(5, [error, OK]), tmp_path)
     assert finished
@@ -118,6 +119,21 @@ def test_the_call_limit_keeps_what_was_judged(tmp_path):
     assert not finished
     assert [i.triage for i in batch.items] == [OK, SUSPECT]
     assert load_newest(tmp_path) == batch
+
+
+class InterruptedLlm(FakeLlm):
+    """Ctrl+C during the second call. FakeLlm raises only what is an Exception."""
+
+    def chat_structured(self, messages, response_model, prompt_chars=None):
+        if self.calls == 1:
+            raise KeyboardInterrupt
+        return super().chat_structured(messages, response_model, prompt_chars)
+
+
+def test_an_interrupt_keeps_what_was_judged(tmp_path):
+    with pytest.raises(KeyboardInterrupt):
+        run(FakeApi(traces(3)), InterruptedLlm(5, [SUSPECT]), tmp_path)
+    assert [i.triage for i in load_newest(tmp_path).items] == [SUSPECT]
 
 
 def test_an_empty_batch_does_not_hide_the_one_before(tmp_path):
@@ -176,6 +192,13 @@ def test_the_command_exits_2_at_the_call_limit(environment, tmp_path, capsys):
     assert len(load_newest(tmp_path).items) == 1
 
 
+def test_the_command_exits_2_after_an_interrupt(environment, tmp_path, capsys):
+    environment(FakeApi(traces(2)), InterruptedLlm(5, [OK]))
+    assert command.main(["collect"]) == 2
+    assert "interrupted" in capsys.readouterr().out
+    assert len(load_newest(tmp_path).items) == 1
+
+
 def test_no_traces_is_said_and_is_no_failure(environment, capsys):
     environment(FakeApi([]), FakeLlm(5))
     assert command.main(["collect", "--days", "30"]) == 0
@@ -207,6 +230,37 @@ def test_a_setup_error_is_printed_as_its_type(monkeypatch, capsys):
     out, err = capsys.readouterr()
     assert "InvalidURL" in out
     assert "host.example" not in out + err
+
+
+def test_a_judge_setup_error_is_printed_as_its_type(environment, monkeypatch, capsys):
+    def fail(settings):
+        raise httpx.InvalidURL(SECRET)
+
+    environment(FakeApi([]), None)
+    monkeypatch.setattr(collect_module, "_judge", fail)
+    assert command.main(["collect"]) == 2
+    out, err = capsys.readouterr()
+    assert "InvalidURL" in out
+    assert "host.example" not in out + err
+
+
+def test_the_judge_uses_its_own_deployment_and_limit(monkeypatch, full_env):
+    models = []
+
+    def parse(*, model, **_):
+        models.append(model)
+        return SimpleNamespace(choices=[SimpleNamespace(message=SimpleNamespace(parsed=OK))])
+
+    sdk = SimpleNamespace(chat=SimpleNamespace(completions=SimpleNamespace(parse=parse)))
+    monkeypatch.setattr(collect_module, "build_sdk_client", lambda settings: sdk)
+    settings = load_settings(Path("config/settings.toml"), full_env)
+    limits = FeedbackSettings(flagged_max=1, random_size=1, judge_max_calls=2)
+    judge = collect_module._judge(settings.model_copy(update={"feedback": limits}))
+    for _ in range(2):
+        judge.chat_structured([], TriageVerdict)
+    with pytest.raises(CallLimitExceeded):
+        judge.chat_structured([], TriageVerdict)
+    assert models == [settings.eval.judge_deployment] * 2
 
 
 @pytest.mark.parametrize("days", ["0", "31", "x"])

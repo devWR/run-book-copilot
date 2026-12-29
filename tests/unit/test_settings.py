@@ -84,3 +84,10 @@ def test_eval_chunk_sizes_must_be_positive_and_unique(tmp_path, full_env, sizes)
 def test_loads_feedback_section(full_env):
     f = load_settings(TOML, full_env).feedback
     assert (f.flagged_max, f.random_size, f.judge_max_calls) == (10, 10, 25)
+
+
+def test_the_judge_limit_must_cover_both_groups(tmp_path, full_env):
+    load_settings(_variant(tmp_path, "judge_max_calls = 25", "judge_max_calls = 20"), full_env)
+    bad = _variant(tmp_path, "judge_max_calls = 25", "judge_max_calls = 19")
+    with pytest.raises(SettingsError, match="flagged_max \\+ random_size"):
+        load_settings(bad, full_env)

@@ -1,6 +1,7 @@
 """Eval gate: score the live configuration and exit non-zero when it regresses.
 
-uv run --env-file .env python -m evals.gate [--full] [--prompt-file PATH] [--langfuse]
+uv run --env-file .env python -m evals.gate [--full | --feedback] [--prompt-file PATH]
+    [--langfuse]
 """
 
 import argparse
@@ -28,7 +29,7 @@ from core.tracing import (
     set_output,
     untraced,
 )
-from evals.cases import EvalCase, load_cases
+from evals.cases import EvalCase, load_cases, load_feedback_cases
 from evals.corpus import corpus_version
 from evals.experiment import (
     GATE_DATASET,
@@ -184,7 +185,12 @@ class _RecordingIndex:
         return self.hits
 
 
-def _select(settings: Settings, full: bool) -> list[EvalCase]:
+def _select(settings: Settings, full: bool, feedback: bool = False) -> list[EvalCase]:
+    if feedback:
+        cases = load_feedback_cases()
+        if not cases:
+            raise ValueError("no feedback cases; collect and review some first")
+        return cases
     cases = load_cases()
     if full:
         return cases
@@ -220,13 +226,14 @@ def _fmt(value: float | None) -> str:
     return "n/a" if value is None else f"{value:.3f}"
 
 
-def print_table(scores: GateScores, thresholds: GateThresholds) -> None:
+def print_table(scores: GateScores, thresholds: GateThresholds | None) -> None:
+    t = thresholds
     rows = [
-        ("retrieval hit rate", scores.hit_rate, thresholds.hit_rate),
-        ("answered share", scores.answered_share, thresholds.answered_share),
-        ("ragas faithfulness", scores.ragas_faithfulness, thresholds.ragas_faithfulness),
-        ("deepeval faithfulness", scores.deepeval_faithfulness, thresholds.deepeval_faithfulness),
-        ("correct refusal rate", scores.correct_refusal_rate, thresholds.correct_refusal_rate),
+        ("retrieval hit rate", scores.hit_rate, t and t.hit_rate),
+        ("answered share", scores.answered_share, t and t.answered_share),
+        ("ragas faithfulness", scores.ragas_faithfulness, t and t.ragas_faithfulness),
+        ("deepeval faithfulness", scores.deepeval_faithfulness, t and t.deepeval_faithfulness),
+        ("correct refusal rate", scores.correct_refusal_rate, t and t.correct_refusal_rate),
         ("correctness (not gated)", scores.correctness, None),
     ]
     for name, value, threshold in rows:
@@ -237,7 +244,8 @@ def print_table(scores: GateScores, thresholds: GateThresholds) -> None:
 
 def _write_record(out_dir: Path, now: datetime, record: dict[str, Any]) -> Path:
     stamp = now.astimezone(UTC).strftime("%Y%m%dT%H%M%SZ")
-    path = out_dir / f"gate-{stamp}{'-full' if record['set'] == 'full' else ''}.json"
+    suffix = {"full": "-full", "feedback": "-feedback"}.get(record["set"], "")
+    path = out_dir / f"gate-{stamp}{suffix}.json"
     write_json(path, record)
     return path
 
@@ -246,6 +254,7 @@ def execute(
     settings: Settings,
     *,
     full: bool,
+    feedback: bool = False,
     prompt_text: str,
     prompt_source: str,
     index: VectorIndex,
@@ -258,9 +267,9 @@ def execute(
     langfuse: LangfuseApi | None = None,
     version: str = "unknown",
 ) -> int:
-    set_name = "full" if full else "smoke"
+    set_name = "feedback" if feedback else "full" if full else "smoke"
     try:
-        cases = _select(settings, full)
+        cases = _select(settings, full, feedback)
     except ValueError as e:
         print(f"gate not run: {e}")
         return EXIT_INCOMPLETE
@@ -303,20 +312,28 @@ def execute(
         if experiment is not None:
             experiment.mark_incomplete("the run was stopped early")
 
-    thresholds = _thresholds(settings.gate.full if full else settings.gate.smoke)
+    # Feedback cases come from failures, so their scores would always sink the thresholds.
+    thresholds = (
+        None if feedback else _thresholds(settings.gate.full if full else settings.gate.smoke)
+    )
     scores = summarize(outcomes)
-    verdict = evaluate(scores, thresholds)
+    verdict = None if thresholds is None else evaluate(scores, thresholds)
     incomplete = stop is not None or bool(errors)
-    exit_code = EXIT_INCOMPLETE if incomplete else verdict.exit_code
+    if incomplete or verdict is None:
+        exit_code = EXIT_INCOMPLETE if incomplete else 0
+    else:
+        exit_code = verdict.exit_code
 
     print_table(scores, thresholds)
+    if feedback:
+        print("feedback cases: reported, not gated")
     for error in errors:
         print(f"error in {error.case_id}: {error.message}")
     if stop:
         print(f"run stopped: {stop}")
     if incomplete:
         print("incomplete run: no score is trusted, re-run")
-    if not incomplete:
+    if not incomplete and verdict is not None:
         for failure in verdict.failures:
             print(f"FAIL {failure}")
 
@@ -336,8 +353,8 @@ def execute(
             "case_ids": [c.id for c in cases],
         },
         "scores": asdict(scores),
-        "thresholds": asdict(thresholds),
-        "failures": list(verdict.failures),
+        "thresholds": None if thresholds is None else asdict(thresholds),
+        "failures": [] if verdict is None else list(verdict.failures),
         "stopped": stop,
         "errors": [asdict(e) for e in errors],
         "outcomes": [asdict(o) for o in outcomes],
@@ -346,6 +363,8 @@ def execute(
         "trace_ids": None if experiment is None else trace_ids,
         "experiment_complete": None if experiment is None else False,
     }
+    if feedback:
+        record["feedback"] = True
     print(f"record written to {_write_record(out_dir, now, record)}")
     if experiment is not None:
         # Written first as incomplete: an interrupt while finishing must not lose the record.
@@ -387,7 +406,13 @@ def _client(sdk: Any, settings: Settings, deployment: str, max_calls: int) -> Ll
 
 def main(argv: Sequence[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--full", action="store_true", help="all 40 cases instead of the smoke set")
+    which = parser.add_mutually_exclusive_group()
+    which.add_argument("--full", action="store_true", help="all 40 cases instead of the smoke set")
+    which.add_argument(
+        "--feedback",
+        action="store_true",
+        help="only the cases from real questions; reported, never gated",
+    )
     parser.add_argument(
         "--prompt-file", type=Path, help="answer prompt to score instead of the live one"
     )
@@ -446,6 +471,7 @@ def _run(
         code = execute(
             settings,
             full=args.full,
+            feedback=args.feedback,
             prompt_text=prompt_text,
             prompt_source=prompt_source,
             index=AzureVectorIndex(settings.search, settings.azure_openai.embedding_dimensions),

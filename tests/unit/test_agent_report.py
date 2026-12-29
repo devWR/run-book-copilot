@@ -97,3 +97,31 @@ def test_load_records_reads_a_record_file_without_trace_id(tmp_path):
     path.write_text(json.dumps({"repeats": 1, "records": [row]}))
     records, repeats = load_records(path)
     assert repeats == 1 and records[0].trace_id is None
+
+
+def test_case_results_have_one_line_per_case_and_no_verdicts():
+    from evals.agent_report import format_case_results
+
+    records = [rec("f1-1", "f1", 0, True), rec("f1-1", "f1", 1, False), rec("f2-1", "f2", 0, False)]
+    text = format_case_results(records)
+    lines = text.splitlines()
+    assert len([line for line in lines if line.startswith(("f1-1", "f2-1"))]) == 2
+    assert "pass fail" in next(line for line in lines if line.startswith("f1-1"))
+    assert "milestone" not in text and "fault f1" not in text
+    assert "reported, not gated" in text
+
+
+def test_main_prints_case_results_for_a_feedback_record(tmp_path, capsys):
+    from dataclasses import asdict
+
+    from evals.agent_report import main
+
+    path = tmp_path / "agent-x-feedback.json"
+    path.write_text(
+        json.dumps(
+            {"repeats": 1, "feedback": True, "records": [asdict(rec("fb-1", "f1", 0, True))]}
+        )
+    )
+    assert main([str(path)]) == 0
+    out = capsys.readouterr().out
+    assert "fb-1" in out and "milestone" not in out

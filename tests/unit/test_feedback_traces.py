@@ -148,6 +148,24 @@ def test_a_child_named_like_a_root_is_ignored():
     assert roots([child, span("embeddings e")]) == []
 
 
+def test_a_trace_with_two_roots_is_listed_once():
+    spans = [root_span(), root_span(trace_id="t2"), root_span("invoke_agent")]
+    assert [(r.trace_id, r.source) for r in roots(spans)] == [("t1", "chat"), ("t2", "chat")]
+
+
+def test_citations_may_arrive_as_a_list():
+    top = root_span()
+    top["metadata"]["attributes.copilot.citations"] = CITED
+    assert [c.model_dump() for c in roots([top])[0].citations] == CITED
+
+
+@pytest.mark.parametrize("value", [7, {"chunk_id": "a", "quote": "b"}, [7]])
+def test_citations_of_another_type_are_no_citations(value):
+    top = root_span()
+    top["metadata"]["attributes.copilot.citations"] = value
+    assert roots([top])[0].citations == ()
+
+
 def test_a_root_without_an_id_is_ignored():
     assert roots([{**root_span(), "id": None}]) == []
 
