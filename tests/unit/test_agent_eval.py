@@ -992,6 +992,8 @@ def test_records_from_before_the_guards_still_load():
     for path in paths:
         records, repeats = load_records(path)
         assert records and format_report(records, repeats)
+        # Not known, which is not the same as none.
+        assert all(r.guard_events is None for r in records)
 
 
 def test_a_missing_shield_variable_exits_2_before_any_fault_or_model_call(
@@ -1017,3 +1019,20 @@ def test_the_record_says_which_guards_were_on(main_run, monkeypatch, capsys):
         "telemetry": False,
         "rules": True,
     }
+
+
+@pytest.mark.parametrize("unavailable", [False, True])
+def test_the_run_record_keeps_the_guard_events(tmp_path, unavailable):
+    from evals.agent_eval import write_record
+    from evals.agent_report import load_records
+
+    def with_events(case):
+        result = good_result()
+        result.guard_events, result.guard_unavailable = ("shield",), unavailable
+        return result
+
+    records = Env(run_one=with_events).run(cases_for("slow_query", per=1), repeats=1)
+    path = write_record(records, {"repeats": 1}, False, tmp_path, NOW)
+    [saved] = json.loads(path.read_text())["records"]
+    assert saved["guard_events"] == ["shield"]
+    assert load_records(path)[0][0].guard_events == ["shield"]

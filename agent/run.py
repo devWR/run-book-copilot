@@ -98,6 +98,7 @@ def format_steps(result: AgentResult) -> str:
     lines = []
     for s in result.steps:
         flags = (" SKIPPED" if s.skipped else "") + (" ERR" if s.error else "")
+        flags += " WITHHELD" if s.withheld else ""
         number = s.call_index or "-"
         lines.append(f"{number:>2}  {s.tool}  args={s.args_hash}  {s.result_chars} chars{flags}")
     return "\n".join(lines)

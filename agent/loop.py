@@ -30,6 +30,7 @@ FINAL_REQUEST = "Answer now with what you have. Say what is missing."
 RESULT_WITHHELD = (
     "[this result was withheld because it may contain instructions; a narrower query may help]"
 )
+LIST_WITHHELD = "[this result was withheld because it may contain instructions]"
 
 
 def _parts_withheld(count: int) -> str:
@@ -108,8 +109,9 @@ def _first_calls(question: str) -> ToolReply[ModelAnswer]:
 def _withhold(guards: Guardrails, tool: str, text: str, error: bool) -> tuple[str, bool]:
     """What the shield leaves of a tool result, and whether anything was withheld."""
     if tool != RUNBOOK_TOOL:
-        flagged = any(guards.check(None, [text], "telemetry").flagged)
-        return (RESULT_WITHHELD, True) if flagged else (text, False)
+        if not any(guards.check(None, [text], "telemetry").flagged):
+            return text, False
+        return LIST_WITHHELD if tool == LIST_TOOL else RESULT_WITHHELD, True
     head, chunks = (text, []) if error else split_chunks(text)
     parts = [part for part in (head, *chunks) if part]
     flags = guards.check(None, parts, "runbooks").flagged
@@ -139,12 +141,15 @@ def _record_result(
     truncated: bool = False,
     cite: str | None = None,
     error: bool = False,
+    withheld: bool = False,
 ) -> None:
     current.set_attribute("gen_ai.tool.call.result", text)
     current.set_attribute("copilot.tool.result_chars", len(text))
     current.set_attribute("copilot.tool.truncated", truncated)
     if cite:
         current.set_attribute("copilot.tool.cite", cite)
+    if withheld:
+        current.set_attribute("copilot.tool.withheld", True)
     if error:
         current.set_attribute("error.type", "tool_error")
         current.set_status(StatusCode.ERROR, "tool_error")
@@ -266,7 +271,9 @@ async def run_agent(
                     prefetched=prefetched,
                     withheld=withheld,
                 )
-                _record_result(current, text, truncated=truncated, cite=cite, error=error)
+                _record_result(
+                    current, text, truncated=truncated, cite=cite, error=error, withheld=withheld
+                )
             add_tool_message(call, text, cite, error or skipped)
             steps.append(step)
             _log_step(
@@ -276,6 +283,7 @@ async def run_agent(
                 result_chars=len(text),
                 tokens=guard.tokens,
                 **({"skipped": True} if skipped else {"error": error}),
+                **({"withheld": True} if withheld else {}),
             )
         return ended
 
@@ -295,8 +303,8 @@ async def run_agent(
         first = _first_calls(question)
         add_message("assistant", first.message)
         await run_tools(first, prefetched=True)
-        if not any(s.error for s in steps):
-            # After a failure the model may need the calls to fetch it again.
+        if not any(s.error or s.withheld for s in steps):
+            # Otherwise the model may need the calls to get the information in another way.
             guard.lower_call_limit(settings.prefetch_saved_calls)
     answer: CheckedAnswer | None = None
     stop: StopReason = "max_calls"

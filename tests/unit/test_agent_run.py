@@ -228,3 +228,36 @@ def test_cli_names_a_missing_shield_variable_and_starts_nothing(
     err = capsys.readouterr().err
     assert err == "missing environment variable CONTENT_SAFETY_API_KEY\n"
     assert opened == [] and made == []
+
+
+def _cli_output(monkeypatch, capsys, full_env, **fields):
+    step = Step(1, "query_metrics", "telemetry", "ab12cd34", 90, False, False, None, withheld=True)
+    plain = Step(2, "search_logs", "telemetry", "ff00ff00", 12, False, False, None)
+    result = AgentResult(refusal("no_valid_citation"), "answered", steps=[step, plain], **fields)
+
+    async def fake(*a, on_result, **k):
+        on_result(result)
+        return result
+
+    monkeypatch.setattr(cli, "run_question", fake)
+    assert cli.main(["q"], env=full_env) == 0
+    return capsys.readouterr().out
+
+
+def test_cli_shows_what_the_guards_did(monkeypatch, capsys, full_env):
+    out = _cli_output(
+        monkeypatch,
+        capsys,
+        full_env,
+        guard_events=("secret_rule", "shield"),
+        guard_unavailable=True,
+    )
+    first, second = out.splitlines()[:2]
+    assert first.endswith("WITHHELD") and "WITHHELD" not in second
+    assert "guards: secret_rule, shield\n" in out
+    assert out.count("the shield did not answer") == 1
+
+
+def test_cli_says_nothing_about_guards_that_did_nothing(monkeypatch, capsys, full_env):
+    out = _cli_output(monkeypatch, capsys, full_env)
+    assert "guards:" not in out and "shield" not in out

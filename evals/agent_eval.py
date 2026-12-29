@@ -79,6 +79,8 @@ class RunRecord:
     # None in records from before milestone 7, and for a run that ended with an error.
     usage: dict[str, Any] | None = None
     cost: dict[str, float] | None = None
+    # None in records from before milestone 8, and for a run that ended with an error.
+    guard_events: list[str] | None = None
 
 
 def _failed(case: AgentCase, repeat: int, baseline: bool, error: str) -> RunRecord:
@@ -112,6 +114,7 @@ def _with_measurements(
         model_calls=result.model_calls,
         total_tokens=result.total_tokens,
         wall_seconds=result.wall_seconds,
+        guard_events=list(result.guard_events),
         **cost_entry(result.usage, prices),
     )
 
@@ -149,6 +152,7 @@ def _score(
         judge_reason=reason,
         passed=case_passes(diagnosis_ok, answer, result.evidence),
         error=None,
+        guard_events=list(result.guard_events),
         **cost_entry(result.usage, prices),
     )
 

@@ -637,7 +637,9 @@ def test_a_flagged_telemetry_result_is_replaced_by_a_note(spans, tool, error):
     assert first.withheld and not first.error and first.cite is None
     assert result.evidence == {}
     message = llm.tool_calls_seen[1][0][-1]["content"]
-    assert message.startswith("<tool_result>") and "narrower query" in message
+    assert message.startswith("<tool_result>") and "withheld" in message
+    # list_services takes no query that could be narrower.
+    assert ("narrower query" in message) == (tool != "list_services")
     assert "from the model" not in message
     # An error may normally be tried again. A withheld one may not.
     assert second.skipped and len(box.calls) == 1
@@ -760,3 +762,32 @@ def test_without_guards_nothing_is_checked_or_removed():
     assert result.answer.answer == HOST and SECRET in result.evidence["query_metrics#1"]
     assert result.guard_events == () and not result.guard_unavailable
     assert not result.steps[0].withheld
+
+
+@pytest.mark.parametrize(
+    "outcomes",
+    [
+        {"list_services": ToolOutcome("ATTACK", False)},
+        {"search_runbooks": ToolOutcome(RUNBOOKS, False)},
+    ],
+    ids=["all", "one chunk"],
+)
+def test_a_withheld_prefetch_leaves_the_whole_limit(outcomes):
+    script = [tool_reply(metric_call(i)) for i in range(1, 8)]
+    llm = FakeLlm(8, [*script, answer_reply(REFUSED)])
+    cfg = prefetch_settings(prefetch_saved_calls=2)
+    assert run(llm, full_box(outcomes), cfg, guarded()).model_calls == 8
+
+
+def test_the_span_and_the_step_log_say_when_something_was_withheld(spans, caplog):
+    results = [ToolOutcome("ATTACK", False), ToolOutcome(METRIC, False)]
+    box = FakeToolBox({"query_metrics": lambda n: results[n - 1]})
+    llm = FakeLlm(8, [tool_reply(metric_call(1), metric_call(2)), answer_reply(REFUSED)])
+    with caplog.at_level(logging.INFO, logger="agent.steps"):
+        run(llm, box, guards=guarded())
+    first, second = [
+        s.attributes for s in spans.get_finished_spans() if s.name.startswith("execute_tool")
+    ]
+    assert first["copilot.tool.withheld"] is True and "copilot.tool.withheld" not in second
+    lines = [json.loads(r.getMessage()) for r in caplog.records if r.name == "agent.steps"]
+    assert lines[0]["withheld"] is True and "withheld" not in lines[1]
